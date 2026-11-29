@@ -73,6 +73,16 @@ def test_the_pill_says_saved_n_waiting_and_offline(
     ink.wait_strokes(sheet, 1)
 
 
+def test_the_pill_says_offline_with_nothing_waiting(
+    page: Page, app: App, ink: Ink, sock: Socket
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    sock.cut()
+    wait_pill(ink, "Offline")
+    sock.allow = True
+    wait_pill(ink, "Saved")
+
+
 def test_a_stroke_written_offline_survives_a_reload_and_reaches_b_once(
     page: Page, app: App, ink: Ink, sock: Socket, browser: Browser
 ) -> None:

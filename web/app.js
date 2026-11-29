@@ -199,13 +199,13 @@ function refreshStatus() {
   const q = current ? queueOf(current.id) : null;
   const waiting = q?.size ?? 0;
   const unsafe = q ? [...q.keys()].some((op) => unpersisted.has(op)) : false;
-  const state = unsafe ? "unsafe" : current?.refused ? "rejected" : !waiting ? "saved" : current?.live ? "saving" : "offline";
+  const state = unsafe ? "unsafe" : current?.refused ? "rejected" : current && !current.live ? "offline" : waiting ? "saving" : "saved";
   statusEl.dataset.state = state;
   statusEl.textContent =
     state === "unsafe" ? "Not saved on this device"
     : state === "rejected" ? "Not saved: " + current?.refused
     : state === "saving" ? waiting + " waiting"
-    : state === "offline" ? "Offline (" + waiting + " waiting)"
+    : state === "offline" ? "Offline" + (waiting ? " (" + waiting + " waiting)" : "")
     : "Saved";
 }
 
