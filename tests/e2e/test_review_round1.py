@@ -71,7 +71,7 @@ def test_page_deleted_before_its_ink_loads_is_removed(page: Page, app: App, ink:
 
     page.route(f"**/api/sheets/{sheet['id']}", handler)
     page.goto(f"/#/sheet/{sheet['id']}")
-    expect(page.get_by_text("no longer exists")).to_be_visible()
+    # The pages list sent on join removes it, or its ink GET answering 404; either way it goes.
     expect(page.locator(".page")).to_have_count(1)
 
 

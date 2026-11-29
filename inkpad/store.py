@@ -88,6 +88,7 @@ MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
 MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
 OP_TYPES = ("add", "erase", "restore")
+DRAW_MAX_POINTS = 32  # new points in one draw message: a frame of coalesced pen samples
 REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
@@ -344,6 +345,12 @@ class Store:
             sheet["updated"] = _now()
             self._write_sheet(sheet)
             return self._full(sheet)
+
+    def page_list(self, sheet_id: str) -> list[Json]:
+        """The sheet's pages as devices list them: id and background, in order."""
+        with self._lock:
+            pages = self._read_sheet(sheet_id)["pages"]
+            return [{"id": p["id"], "background": p["background"]} for p in pages]
 
     def delete_page(self, sheet_id: str, page_id: str) -> SheetView:
         with self._lock:
@@ -809,6 +816,42 @@ def _op_stroke(stroke: object) -> Stroke:
         if not (-PAGE_W <= x <= 2 * PAGE_W and -PAGE_H <= y <= 2 * PAGE_H and 0 <= pressure <= 1):
             raise InvalidError("point out of range")
     return clean
+
+
+def parse_draw(msg: object) -> Json:
+    """Validate a draw (new points of a stroke being written); rebuilt from its fields only."""
+    if not isinstance(msg, dict) or msg.get("type") != "draw":
+        raise InvalidError("expected a draw message")
+    page_id, first, points = msg.get("page"), msg.get("first"), msg.get("points")
+    if not _hex_id(page_id):
+        raise InvalidError("page must be 12 lowercase hex characters")
+    if (
+        not isinstance(first, int)
+        or isinstance(first, bool)
+        or not 0 <= first < MAX_POINTS_PER_STROKE
+    ):
+        raise InvalidError("first must be a point index")
+    if not isinstance(points, list) or len(points) > DRAW_MAX_POINTS:
+        raise InvalidError(f"at most {DRAW_MAX_POINTS} points per draw")
+    if first + len(points) > MAX_POINTS_PER_STROKE:
+        raise InvalidError("stroke too long")
+    part = _op_stroke(
+        {
+            "id": msg.get("id"),
+            "color": msg.get("color"),
+            "width": msg.get("width"),
+            "points": points,
+        }
+    )
+    return {
+        "type": "draw",
+        "page": page_id,
+        "id": part["id"],
+        "color": part["color"],
+        "width": part["width"],
+        "first": first,
+        "points": part["points"],
+    }
 
 
 def stroke_id(stroke: Json, occurrence: int) -> str:

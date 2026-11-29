@@ -207,11 +207,12 @@ def test_add_page_lands_after_its_page_when_another_device_deleted_a_page(
     first, second = (p["id"] for p in sheet["pages"])
     ink.open_sheet(sheet)
     app.client.delete(f"/api/sheets/{sheet['id']}/pages/{first}")
-    page.get_by_role("button", name="Add page after page 2").click()
-    expect(page.locator(".page")).to_have_count(3)
+    expect(page.locator(".page")).to_have_count(1)  # the delete reaches this device live
+    page.get_by_role("button", name="Add page after page 1").click()
+    expect(page.locator(".page")).to_have_count(2)
     after = app.client.get(f"/api/sheets/{sheet['id']}").json
     assert after["pages"][0]["id"] == second
-    ink.draw(STROKE_A, nth=2)  # the new page is last on screen, as on the server
+    ink.draw(STROKE_A, nth=1)  # the new page is last on screen, as on the server
     ink.wait_strokes(after, 1, nth=1)
 
 

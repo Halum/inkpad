@@ -6,6 +6,8 @@ const MAX_LIVE = 6;
 const PEN_SIZES = { thin: 3, medium: 6, thick: 10 };
 const ERASE_RADIUS = 16;
 const MAX_POINTS = 5000; // the server rejects longer strokes
+const DRAW_POINTS = 32; // most points in one draw message (the server's limit)
+const PROVISIONAL_MS = 4000; // a provisional stroke with no add by then is dropped (agent ADR 0016)
 const COLORS = { black: "#111111", blue: "#1a4fd6", red: "#c00000" };
 const PEN_NAMES = { black: "Black pen", blue: "Blue pen", red: "Red pen" };
 const MARK_COLOR = "rgba(255, 23, 68, 0.85)";
@@ -26,6 +28,9 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * An op on the socket. From this device it carries an op id; forwarded ops from others do not.
  * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Stroke } | { type: "erase", op?: string, page: string, id: string }} OpMsg
  */
+/** New points of a stroke being written, sent per frame and never saved: `first` is the index of points[0]. */
+/** @typedef {{ type: "draw", page: string, id: string, color: PenColor, width: number, first: number, points: number[][] }} DrawMsg */
+/** @typedef {{ stroke: Stroke, timer: number }} Provisional */
 /**
  * @typedef {object} PageState
  * @property {string} id
@@ -37,6 +42,7 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {object | null} loading token of the ink GET in flight
  * @property {OpMsg[] | null} buffer forwarded ops, and own ops acked, while that GET was in flight
  * @property {Stroke | null} active the stroke being written
+ * @property {Map<string, Provisional>} prov another device's strokes still being written, by stroke id
  * @property {(() => void) | null} onGone
  * @property {boolean} dropped
  * @property {HTMLElement | null} el
@@ -57,7 +63,8 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {IntersectionObserver | null} observer
  * @property {boolean} live the socket is open and its first message arrived
  * @property {string | null} refused why the server refused this device's last op
- * @property {(msg: OpMsg) => void} send
+ * @property {HTMLElement} list the element holding the page slots
+ * @property {(msg: OpMsg | DrawMsg) => void} send
  * @property {() => void} refreshTools
  * @property {() => void} stopLive
  */
@@ -115,6 +122,13 @@ function byId(id) {
 const bar = byId("bar");
 const view = byId("screen");
 const statusEl = h("div", { id: "status", role: "status" });
+/** How many devices have the sheet open, shown only when more than one (textContent, never HTML). */
+const hereEl = h("span", { id: "here", class: "hidden" });
+/** @param {number} n */
+function showCount(n) {
+  hereEl.replaceChildren(String(n), h("span", { class: "word" }, " here"));
+  hereEl.classList.toggle("hidden", !(n > 1));
+}
 
 // ---------------------------------------------------------------- save status
 
@@ -276,6 +290,7 @@ function redraw(s, p) {
   if (!p.canvas || !ctx) return;
   ctx.clearRect(0, 0, W, H);
   drawStrokes(ctx, p.strokes);
+  for (const pr of p.prov.values()) drawStrokes(ctx, [pr.stroke]);
   if (s.marksOn) drawMarks(ctx, s.marks[p.id] ?? []);
 }
 
@@ -308,11 +323,47 @@ function applyOp(p, msg) {
     return true;
   }
   const { stroke } = msg;
-  if (p.strokes.some((st) => st.id === stroke.id)) return false;
-  if (msg.type === "add" && p.erased.has(stroke.id)) return false;
+  const replaced = dropProv(p, stroke.id); // the real stroke takes over from the provisional one
+  if (p.strokes.some((st) => st.id === stroke.id)) return replaced;
+  if (msg.type === "add" && p.erased.has(stroke.id)) return replaced;
   p.erased.delete(stroke.id);
   p.strokes.push(stroke); // a restored stroke is drawn last, as on the server
   return true;
+}
+
+/** Forget a provisional stroke; true when there was one. */
+/** @param {PageState} p @param {string} id */
+function dropProv(p, id) {
+  const pr = p.prov.get(id);
+  if (!pr) return false;
+  clearTimeout(pr.timer);
+  p.prov.delete(id);
+  return true;
+}
+
+/** A draw from another device: its stroke so far, shown until the add arrives (or a few seconds pass). */
+/** @param {Session} s @param {DrawMsg} msg */
+function onDraw(s, msg) {
+  const p = s.pages.find((q) => q.id === msg.page);
+  if (!p || !p.loaded || p.buffer || !p.canvas) return;
+  if (p.erased.has(msg.id) || p.strokes.some((st) => st.id === msg.id)) return;
+  let pr = p.prov.get(msg.id);
+  if (!pr) {
+    pr = { stroke: { id: msg.id, color: msg.color, width: msg.width, points: [] }, timer: 0 };
+    p.prov.set(msg.id, pr);
+  }
+  const { stroke } = pr;
+  stroke.points.length = Math.min(stroke.points.length, msg.first);
+  const from = stroke.points.length;
+  stroke.points.push(...msg.points);
+  clearTimeout(pr.timer);
+  pr.timer = window.setTimeout(() => {
+    if (dropProv(p, msg.id)) redraw(s, p);
+  }, PROVISIONAL_MS);
+  const ctx = p.canvas.getContext("2d");
+  if (!ctx || from === 0) return redraw(s, p);
+  ctx.lineCap = "round";
+  for (let i = from; i < stroke.points.length; i++) drawSegment(ctx, stroke, /** @type {number[]} */ (stroke.points[i - 1]), /** @type {number[]} */ (stroke.points[i]));
 }
 
 /** Another device erased a stroke: Undo or Redo here must not bring it back. */
@@ -634,6 +685,28 @@ function attachDrawing(s, p, el) {
     return [round(((e.clientX - rect.left) * W) / rect.width), round(((e.clientY - rect.top) * H) / rect.height), pressure];
   };
 
+  // Live drawing: the points not yet sent go out once per animation frame, never saved.
+  let drawFrame = 0;
+  let drawId = "";
+  let drawn = 0;
+  const flushDraw = () => {
+    drawFrame = 0;
+    const stroke = active?.stroke;
+    if (!stroke || !s.live) return;
+    if (stroke.id !== drawId) {
+      drawId = stroke.id;
+      drawn = 0;
+    }
+    while (drawn < stroke.points.length) {
+      const points = stroke.points.slice(drawn, drawn + DRAW_POINTS);
+      s.send({ type: "draw", page: p.id, id: stroke.id, color: stroke.color, width: stroke.width, first: drawn, points });
+      drawn += points.length;
+    }
+  };
+  const scheduleDraw = () => {
+    if (!drawFrame) drawFrame = requestAnimationFrame(flushDraw);
+  };
+
   /** @param {Stroke} stroke */
   const commit = (stroke) => {
     s.undo.push({ type: "add", pageId: p.id, strokes: [stroke] });
@@ -671,6 +744,7 @@ function attachDrawing(s, p, el) {
         p.active = cur.stroke;
       }
     }
+    scheduleDraw();
   };
 
   /** Pen mode: the canvases own all touches, so fingers scroll by script. */
@@ -709,6 +783,7 @@ function attachDrawing(s, p, el) {
     p.active = stroke;
     active = { id: e.pointerId, stroke };
     redraw(s, p);
+    scheduleDraw();
   });
   el.addEventListener("pointermove", (e) => {
     if (!active || e.pointerId !== active.id || e.buttons === 0) return;
@@ -723,6 +798,8 @@ function attachDrawing(s, p, el) {
     const { stroke } = active;
     active = null;
     p.active = null;
+    cancelAnimationFrame(drawFrame); // the add that follows replaces the provisional stroke
+    drawFrame = 0;
     if (stroke) {
       const hit = scratchOut ? scratchTargets(stroke.points, p.strokes.filter((x) => x !== stroke)) : [];
       if (hit.length) {
@@ -838,6 +915,8 @@ function addPageEl(s, p, list, prev) {
 /** @param {Session} s @param {PageState} p */
 function removePage(s, p) {
   p.dropped = true;
+  for (const pr of p.prov.values()) clearTimeout(pr.timer);
+  p.prov.clear();
   freeCanvas(p);
   if (p.el) s.observer?.unobserve(p.el);
   s.visible.delete(p);
@@ -853,11 +932,30 @@ function removePage(s, p) {
   return slot;
 }
 
+/**
+ * Make the shown pages match the sheet's page list: remove pages that are gone (with any
+ * provisional stroke on them), add new ones in place; their ink is read when they come into view.
+ * @param {Session} s @param {PageReply[]} pages
+ */
+function applyPages(s, pages) {
+  const ids = new Set(pages.map((r) => r.id));
+  for (const p of [...s.pages]) if (!ids.has(p.id)) removePage(s, p)?.remove();
+  pages.forEach((raw, i) => {
+    if (s.pages.some((q) => q.id === raw.id)) return;
+    const q = newPage(raw, s.id);
+    s.pages.splice(i, 0, q);
+    addPageEl(s, q, s.list, s.pages[i - 1]?.el?.parentElement ?? undefined);
+    if (i === 0 && q.el?.parentElement) s.list.prepend(q.el.parentElement);
+  });
+  renumber(s);
+  s.refreshTools();
+}
+
 /** @param {PageReply} raw @param {string} sheetId @returns {PageState} */
 function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], erased: new Set(), loaded: false,
-    loading: null, buffer: null, active: null, onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
+    loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
   };
 }
 
@@ -1033,6 +1131,7 @@ function liveSocket(s) {
   const live = () => !stopped && current === s && document.visibilityState === "visible";
   const setLive = (/** @type {boolean} */ on) => {
     s.live = on;
+    if (!on) showCount(0); // unknown while the socket is down
     document.body.dataset.live = on ? "yes" : "no";
     refreshStatus();
   };
@@ -1053,7 +1152,7 @@ function liveSocket(s) {
     }
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]> }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[] }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -1074,6 +1173,12 @@ function liveSocket(s) {
         s.refused = msg.error ?? "refused by the server";
       }
       refreshStatus();
+    } else if (msg.type === "count") {
+      showCount(Number(msg.count));
+    } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
+      applyPages(s, msg.pages);
+    } else if (msg.type === "draw") {
+      onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
       onRemoteOp(s, /** @type {OpMsg} */ (msg));
     }
@@ -1136,13 +1241,13 @@ async function showSheet(id, token) {
   /** @type {Session} */
   const s = {
     id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", marksOn: true,
-    undo: [], redo: [], visible: new Set(), observer: null, live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
+    undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;
   refreshStatus();
   s.stopLive = liveSocket(s);
 
-  const list = h("div", { class: "pages" });
+  const { list } = s;
   const toolButtons = /** @type {[string, HTMLButtonElement][]} */ ([]);
   /** @param {string} label @param {string} tool @param {(Node | string)[]} kids @param {string} [cls] */
   const toolButton = (label, tool, kids, cls = "") => {
@@ -1203,7 +1308,7 @@ async function showSheet(id, token) {
 
   const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), statusEl);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), hereEl, statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 
