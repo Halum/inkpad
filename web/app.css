@@ -62,7 +62,7 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 #status { padding: 4px 12px; white-space: nowrap; border-radius: 999px; font-size: 15px; color: var(--text); background: #e8f3ea; }
 #status[data-state="unsaved"], #status[data-state="saving"] { background: #eef0f4; }
 #status[data-state="offline"] { background: #fdf0d5; color: #5c3d00; }#status[data-state="error"], #status[data-state="rejected"], #status[data-state="unsafe"] { background: #fbe4e4; color: #7d1014; }
-#here { padding: 2px 6px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+#here { padding: 0 1px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 /* Narrow bars show just the number; the word stays for screen readers. */
 @media (max-width: 1000px) {
   #here .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
