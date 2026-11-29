@@ -361,7 +361,8 @@ def test_a_stalled_device_never_holds_up_ops(app: App) -> None:
         start = time.monotonic()
         for _ in range(100):  # about 2.5 MB forwarded to a device that reads nothing
             ack(a, send(a, {"type": "add", "page": page, "stroke": {**big, "id": new_id()}}))
-        assert time.monotonic() - start < 20
+        # A held-up op waits for a socket timeout each, so minutes in all; slow CI took 23 s.
+        assert time.monotonic() - start < 60
 
 
 def test_a_server_failure_says_retry_and_a_refusal_does_not(app: App) -> None:
