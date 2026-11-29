@@ -6,6 +6,8 @@ const MAX_LIVE = 6;
 const PEN_SIZES = { thin: 3, medium: 6, thick: 10 };
 const ERASE_RADIUS = 16;
 const MAX_POINTS = 5000; // the server rejects longer strokes
+const DRAW_POINTS = 32; // most points in one draw message (the server's limit)
+const PROVISIONAL_MS = 4000; // a provisional stroke with no add by then is dropped (agent ADR 0016)
 const COLORS = { black: "#111111", blue: "#1a4fd6", red: "#c00000" };
 const PEN_NAMES = { black: "Black pen", blue: "Blue pen", red: "Red pen" };
 const MARK_COLOR = "rgba(255, 23, 68, 0.85)";
@@ -26,6 +28,9 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * An op on the socket. From this device it carries an op id; forwarded ops from others do not.
  * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Stroke } | { type: "erase", op?: string, page: string, id: string }} OpMsg
  */
+/** New points of a stroke being written, sent per frame and never saved: `first` is the index of points[0]. */
+/** @typedef {{ type: "draw", page: string, id: string, color: PenColor, width: number, first: number, points: number[][] }} DrawMsg */
+/** @typedef {{ stroke: Stroke, timer: number }} Provisional */
 /**
  * @typedef {object} PageState
  * @property {string} id
@@ -37,6 +42,7 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {object | null} loading token of the ink GET in flight
  * @property {OpMsg[] | null} buffer forwarded ops, and own ops acked, while that GET was in flight
  * @property {Stroke | null} active the stroke being written
+ * @property {Map<string, Provisional>} prov another device's strokes still being written, by stroke id
  * @property {(() => void) | null} onGone
  * @property {boolean} dropped
  * @property {HTMLElement | null} el
@@ -57,7 +63,8 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {IntersectionObserver | null} observer
  * @property {boolean} live the socket is open and its first message arrived
  * @property {string | null} refused why the server refused this device's last op
- * @property {(msg: OpMsg) => void} send
+ * @property {HTMLElement} list the element holding the page slots
+ * @property {(msg: OpMsg | DrawMsg) => void} send
  * @property {() => void} refreshTools
  * @property {() => void} stopLive
  */
@@ -115,24 +122,105 @@ function byId(id) {
 const bar = byId("bar");
 const view = byId("screen");
 const statusEl = h("div", { id: "status", role: "status" });
+/** How many devices have the sheet open, shown only when more than one (textContent, never HTML). */
+const hereEl = h("span", { id: "here", class: "hidden" });
+/** @param {number} n */
+function showCount(n) {
+  hereEl.replaceChildren(String(n), h("span", { class: "word" }, " here"));
+  hereEl.classList.toggle("hidden", !(n > 1));
+}
 
 // ---------------------------------------------------------------- save status
 
-/** Ops this device sent that the server has not acked yet, per sheet, in send order. */
-/** @type {Map<string, Map<string, OpMsg>>} */
+/**
+ * Ops this device sent that the server has not acked yet, per sheet, in send order. Each one is
+ * also kept in localStorage as `inkpad:op:<sheetId>:<opId>` = { seq, msg, v1? } until acked, so a
+ * reload or a closed tab loses nothing; `v1` names the old whole-page key an op was converted from.
+ * @type {Map<string, Map<string, OpMsg>>}
+ */
 const queues = new Map();
+const OP_KEY = "inkpad:op:";
+let lastSeq = 0;
+/** Ops that could not be written to localStorage: only memory holds them. */
+/** @type {Set<string>} */
+const unpersisted = new Set();
+/** Op id to the v1 key it was converted from. */
+/** @type {Map<string, string>} */
+const v1Of = new Map();
+
+/** @returns {string[]} */
+function storageKeys() {
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i) ?? "");
+  } catch {
+    /* storage unavailable: nothing is queued on disk */
+  }
+  return keys;
+}
+
 /** @param {string} sheetId */
 function queueOf(sheetId) {
   let q = queues.get(sheetId);
-  if (!q) queues.set(sheetId, (q = new Map()));
+  if (q) return q;
+  q = new Map();
+  queues.set(sheetId, q);
+  /** @type {{ seq: number, msg: OpMsg, v1?: string }[]} */
+  const stored = [];
+  for (const key of storageKeys().filter((k) => k.startsWith(OP_KEY + sheetId + ":"))) {
+    try {
+      stored.push(JSON.parse(localStorage.getItem(key) ?? ""));
+    } catch {
+      /* a damaged record is skipped */
+    }
+  }
+  for (const { msg, v1 } of stored.sort((a, b) => a.seq - b.seq)) {
+    if (!msg?.op) continue;
+    q.set(msg.op, msg);
+    if (v1) v1Of.set(msg.op, v1);
+  }
   return q;
 }
 
+/** @param {string} sheetId @param {OpMsg} msg @param {string} [v1] */
+function persistOp(sheetId, msg, v1) {
+  const op = /** @type {string} */ (msg.op);
+  lastSeq = Math.max(Date.now() * 1000, lastSeq + 1);
+  if (v1) v1Of.set(op, v1);
+  try {
+    localStorage.setItem(OP_KEY + sheetId + ":" + op, JSON.stringify({ seq: lastSeq, msg, v1 }));
+  } catch {
+    unpersisted.add(op);
+  }
+}
+
+/** The server acked an op, or refused it for good: forget it, and the v1 key once its ops are done. */
+/** @param {string} sheetId @param {string} op */
+function settle(sheetId, op) {
+  queueOf(sheetId).delete(op);
+  unpersisted.delete(op);
+  try {
+    localStorage.removeItem(OP_KEY + sheetId + ":" + op);
+    const v1 = v1Of.get(op);
+    v1Of.delete(op);
+    if (v1 && ![...v1Of.values()].includes(v1)) localStorage.removeItem(v1);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 function refreshStatus() {
-  const waiting = current ? queueOf(current.id).size : 0;
-  const state = current?.refused ? "rejected" : waiting ? "saving" : "saved";
+  const q = current ? queueOf(current.id) : null;
+  const waiting = q?.size ?? 0;
+  const unsafe = q ? [...q.keys()].some((op) => unpersisted.has(op)) : false;
+  const state = unsafe ? "unsafe" : current?.refused ? "rejected" : current && !current.live ? "offline" : waiting ? "saving" : "saved";
   statusEl.dataset.state = state;
-  statusEl.textContent = state === "rejected" ? "Not saved: " + current?.refused : state === "saving" ? "Saving" : "Saved";
+  statusEl.textContent =
+    state === "unsafe" ? "Not saved on this device"
+    : state === "rejected" ? "Not saved: " + current?.refused
+    : state === "saving" ? waiting + " waiting"
+    : state === "offline" ? "Offline" + (waiting ? " (" + waiting + " waiting)" : "")
+    : "Saved";
 }
 
 // ------------------------------------------------------------------ rendering
@@ -202,6 +290,7 @@ function redraw(s, p) {
   if (!p.canvas || !ctx) return;
   ctx.clearRect(0, 0, W, H);
   drawStrokes(ctx, p.strokes);
+  for (const pr of p.prov.values()) drawStrokes(ctx, [pr.stroke]);
   if (s.marksOn) drawMarks(ctx, s.marks[p.id] ?? []);
 }
 
@@ -215,6 +304,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =>
 function sendOp(s, msg) {
   msg.op = newId();
   queueOf(s.id).set(msg.op, msg);
+  persistOp(s.id, msg);
   s.send(msg);
   refreshStatus();
 }
@@ -233,11 +323,47 @@ function applyOp(p, msg) {
     return true;
   }
   const { stroke } = msg;
-  if (p.strokes.some((st) => st.id === stroke.id)) return false;
-  if (msg.type === "add" && p.erased.has(stroke.id)) return false;
+  const replaced = dropProv(p, stroke.id); // the real stroke takes over from the provisional one
+  if (p.strokes.some((st) => st.id === stroke.id)) return replaced;
+  if (msg.type === "add" && p.erased.has(stroke.id)) return replaced;
   p.erased.delete(stroke.id);
   p.strokes.push(stroke); // a restored stroke is drawn last, as on the server
   return true;
+}
+
+/** Forget a provisional stroke; true when there was one. */
+/** @param {PageState} p @param {string} id */
+function dropProv(p, id) {
+  const pr = p.prov.get(id);
+  if (!pr) return false;
+  clearTimeout(pr.timer);
+  p.prov.delete(id);
+  return true;
+}
+
+/** A draw from another device: its stroke so far, shown until the add arrives (or a few seconds pass). */
+/** @param {Session} s @param {DrawMsg} msg */
+function onDraw(s, msg) {
+  const p = s.pages.find((q) => q.id === msg.page);
+  if (!p || !p.loaded || p.buffer || !p.canvas) return;
+  if (p.erased.has(msg.id) || p.strokes.some((st) => st.id === msg.id)) return;
+  let pr = p.prov.get(msg.id);
+  if (!pr) {
+    pr = { stroke: { id: msg.id, color: msg.color, width: msg.width, points: [] }, timer: 0 };
+    p.prov.set(msg.id, pr);
+  }
+  const { stroke } = pr;
+  stroke.points.length = Math.min(stroke.points.length, msg.first);
+  const from = stroke.points.length;
+  stroke.points.push(...msg.points);
+  clearTimeout(pr.timer);
+  pr.timer = window.setTimeout(() => {
+    if (dropProv(p, msg.id)) redraw(s, p);
+  }, PROVISIONAL_MS);
+  const ctx = p.canvas.getContext("2d");
+  if (!ctx || from === 0) return redraw(s, p);
+  ctx.lineCap = "round";
+  for (let i = from; i < stroke.points.length; i++) drawSegment(ctx, stroke, /** @type {number[]} */ (stroke.points[i - 1]), /** @type {number[]} */ (stroke.points[i]));
 }
 
 /** Another device erased a stroke: Undo or Redo here must not bring it back. */
@@ -314,6 +440,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   penDown = false;
+  if (current) for (const msg of queueOf(current.id).values()) current.send(msg); // only goes out while the socket is open
 });
 
 // ----------------------------------------------------------------- sheet view
@@ -558,6 +685,28 @@ function attachDrawing(s, p, el) {
     return [round(((e.clientX - rect.left) * W) / rect.width), round(((e.clientY - rect.top) * H) / rect.height), pressure];
   };
 
+  // Live drawing: the points not yet sent go out once per animation frame, never saved.
+  let drawFrame = 0;
+  let drawId = "";
+  let drawn = 0;
+  const flushDraw = () => {
+    drawFrame = 0;
+    const stroke = active?.stroke;
+    if (!stroke || !s.live) return;
+    if (stroke.id !== drawId) {
+      drawId = stroke.id;
+      drawn = 0;
+    }
+    while (drawn < stroke.points.length) {
+      const points = stroke.points.slice(drawn, drawn + DRAW_POINTS);
+      s.send({ type: "draw", page: p.id, id: stroke.id, color: stroke.color, width: stroke.width, first: drawn, points });
+      drawn += points.length;
+    }
+  };
+  const scheduleDraw = () => {
+    if (!drawFrame) drawFrame = requestAnimationFrame(flushDraw);
+  };
+
   /** @param {Stroke} stroke */
   const commit = (stroke) => {
     s.undo.push({ type: "add", pageId: p.id, strokes: [stroke] });
@@ -595,6 +744,7 @@ function attachDrawing(s, p, el) {
         p.active = cur.stroke;
       }
     }
+    scheduleDraw();
   };
 
   /** Pen mode: the canvases own all touches, so fingers scroll by script. */
@@ -633,6 +783,7 @@ function attachDrawing(s, p, el) {
     p.active = stroke;
     active = { id: e.pointerId, stroke };
     redraw(s, p);
+    scheduleDraw();
   });
   el.addEventListener("pointermove", (e) => {
     if (!active || e.pointerId !== active.id || e.buttons === 0) return;
@@ -647,6 +798,8 @@ function attachDrawing(s, p, el) {
     const { stroke } = active;
     active = null;
     p.active = null;
+    cancelAnimationFrame(drawFrame); // the add that follows replaces the provisional stroke
+    drawFrame = 0;
     if (stroke) {
       const hit = scratchOut ? scratchTargets(stroke.points, p.strokes.filter((x) => x !== stroke)) : [];
       if (hit.length) {
@@ -762,6 +915,8 @@ function addPageEl(s, p, list, prev) {
 /** @param {Session} s @param {PageState} p */
 function removePage(s, p) {
   p.dropped = true;
+  for (const pr of p.prov.values()) clearTimeout(pr.timer);
+  p.prov.clear();
   freeCanvas(p);
   if (p.el) s.observer?.unobserve(p.el);
   s.visible.delete(p);
@@ -777,16 +932,188 @@ function removePage(s, p) {
   return slot;
 }
 
+/**
+ * Make the shown pages match the sheet's page list: remove pages that are gone (with any
+ * provisional stroke on them), add new ones in place; their ink is read when they come into view.
+ * @param {Session} s @param {PageReply[]} pages
+ */
+function applyPages(s, pages) {
+  const ids = new Set(pages.map((r) => r.id));
+  for (const p of [...s.pages]) if (!ids.has(p.id)) removePage(s, p)?.remove();
+  pages.forEach((raw, i) => {
+    if (s.pages.some((q) => q.id === raw.id)) return;
+    const q = newPage(raw, s.id);
+    s.pages.splice(i, 0, q);
+    addPageEl(s, q, s.list, s.pages[i - 1]?.el?.parentElement ?? undefined);
+    if (i === 0 && q.el?.parentElement) s.list.prepend(q.el.parentElement);
+  });
+  renumber(s);
+  s.refreshTools();
+}
+
 /** @param {PageReply} raw @param {string} sheetId @returns {PageState} */
 function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], erased: new Set(), loaded: false,
-    loading: null, buffer: null, active: null, onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
+    loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
   };
 }
 
 /** The WebSocket port, from /api/config; only plain http with a port uses it (else same-origin /ws). */
 let wsPort = 0;
+
+/** @param {string} sheetId @returns {Promise<string | null>} null when /api/config failed */
+async function socketUrl(sheetId) {
+  // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
+  const direct = location.protocol === "http:" && location.port !== "";
+  if (direct && !wsPort) {
+    try {
+      wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
+    } catch {
+      return null;
+    }
+  }
+  const host = direct ? location.hostname + ":" + wsPort : location.host;
+  return (location.protocol === "https:" ? "wss://" : "ws://") + host + "/ws?sheet=" + sheetId;
+}
+
+/** Sheets with a flush socket open for ops queued by an earlier load, by sheet id (value stops it). */
+/** @type {Map<string, () => void>} */
+const flushers = new Map();
+
+/** Send what is queued for every sheet but `except` (the one about to be shown, whose session sends it). */
+/** @param {string} [except] */
+function flushQueued(except) {
+  for (const id of new Set(storageKeys().map((k) => new RegExp("^" + OP_KEY + "([0-9a-f]{12}):").exec(k)?.[1]))) {
+    if (id && id !== except && !flushers.has(id) && queueOf(id).size) flushSheet(id);
+  }
+}
+
+/** A bare socket that sends a sheet's queued ops once registered, ends when all are settled. */
+/** @param {string} id */
+function flushSheet(id) {
+  const q = queueOf(id);
+  /** @type {WebSocket | null} */
+  let ws = null;
+  let timer = 0;
+  let retryMs = 1000;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    ws?.close();
+    flushers.delete(id);
+  };
+  flushers.set(id, stop);
+  const again = () => {
+    timer = window.setTimeout(() => void open(), retryMs);
+    retryMs = Math.min(retryMs * 2, 30000);
+  };
+  const open = async () => {
+    const url = await socketUrl(id);
+    if (stopped) return;
+    if (!url) return again();
+    const sock = new WebSocket(url);
+    ws = sock;
+    let sent = false;
+    sock.onmessage = (e) => {
+      let msg;
+      try {
+        msg = JSON.parse(String(e.data));
+      } catch {
+        return;
+      }
+      retryMs = 1000;
+      if (msg.type === "gone") stop(); // deleted sheet: the ops stay stored, nothing to retry now
+      else if (msg.type === "marks" && !sent) {
+        sent = true;
+        for (const m of q.values()) sock.send(JSON.stringify(m));
+      } else if ((msg.type === "ack" || msg.type === "error") && msg.op && q.has(msg.op)) {
+        if (msg.type === "ack" || !msg.retry) settle(id, msg.op);
+        if (!q.size) stop();
+      }
+    };
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null;
+      if (!stopped) again();
+    };
+  };
+  void open();
+}
+
+/** Same checksum as the server's stroke ids (hashlib.sha256), without crypto.subtle (needs https). */
+/** @param {string} text @returns {string} */
+function sha256(text) {
+  /** @type {number[]} */
+  const K = [];
+  /** @type {number[]} */
+  const init = [];
+  for (let n = 2; K.length < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (!prime) continue;
+    if (init.length < 8) init.push((Math.pow(n, 1 / 2) % 1) * 2 ** 32 | 0);
+    K.push((Math.pow(n, 1 / 3) % 1) * 2 ** 32 | 0);
+  }
+  const bytes = new TextEncoder().encode(text);
+  const words = new Array((((bytes.length + 8) >> 6) + 1) * 16).fill(0);
+  bytes.forEach((b, i) => (words[i >> 2] |= b << (24 - (i % 4) * 8)));
+  words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length % 4) * 8);
+  words[words.length - 1] = bytes.length * 8;
+  const rotr = (/** @type {number} */ x, /** @type {number} */ n) => (x >>> n) | (x << (32 - n));
+  const at = (/** @type {number[]} */ a, /** @type {number} */ i) => a[i] ?? 0;
+  let h = init;
+  for (let j = 0; j < words.length; j += 16) {
+    const w = words.slice(j, j + 16);
+    for (let t = 16; t < 64; t++) {
+      const a = at(w, t - 15);
+      const b = at(w, t - 2);
+      w[t] = (at(w, t - 16) + (rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3)) + at(w, t - 7) + (rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10))) | 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h.map((x) => x | 0);
+    for (let t = 0; t < 64; t++) {
+      const t1 = ((hh ?? 0) + (rotr(e ?? 0, 6) ^ rotr(e ?? 0, 11) ^ rotr(e ?? 0, 25)) + (((e ?? 0) & (f ?? 0)) ^ (~(e ?? 0) & (g ?? 0))) + at(K, t) + at(w, t)) | 0;
+      const t2 = ((rotr(a ?? 0, 2) ^ rotr(a ?? 0, 13) ^ rotr(a ?? 0, 22)) + (((a ?? 0) & (b ?? 0)) ^ ((a ?? 0) & (c ?? 0)) ^ ((b ?? 0) & (c ?? 0)))) | 0;
+      hh = g; g = f; f = e; e = ((d ?? 0) + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    const sum = [a, b, c, d, e, f, g, hh];
+    h = h.map((x, i) => (x + (sum[i] ?? 0)) | 0);
+  }
+  return h.map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+/**
+ * v1 kept a page's unsaved ink as an array under `inkpad:<sheetId>:<pageId>`. Turn each into add
+ * ops with the server's deterministic stroke ids (so strokes it already has are ignored); the old
+ * key goes once every one of its ops is settled.
+ */
+function migrateV1() {
+  for (const key of storageKeys().filter((k) => /^inkpad:[0-9a-f]{12}:[0-9a-f]{12}$/.test(k))) {
+    const [, sheetId = "", pageId = ""] = key.split(":");
+    const q = queueOf(sheetId); // loads ops converted by an earlier load
+    if ([...v1Of.values()].includes(key)) continue;
+    let strokes;
+    try {
+      strokes = JSON.parse(localStorage.getItem(key) ?? "");
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(strokes)) continue;
+    /** @type {Map<string, number>} */
+    const seen = new Map();
+    for (const st of strokes) {
+      const body = JSON.stringify([st?.color, st?.width, st?.points]);
+      const n = seen.get(body) ?? 0;
+      seen.set(body, n + 1);
+      const stroke = { id: sha256(body + "#" + n).slice(0, 12), color: st?.color, width: st?.width, points: st?.points };
+      const msg = /** @type {OpMsg} */ ({ type: "add", op: newId(), page: pageId, stroke });
+      q.set(/** @type {string} */ (msg.op), msg);
+      persistOp(sheetId, msg, key);
+    }
+    if (!strokes.length) localStorage.removeItem(key);
+  }
+}
 
 /**
  * The sheet's two-way socket, open while the sheet is shown and the tab visible: Claude's marks
@@ -804,7 +1131,9 @@ function liveSocket(s) {
   const live = () => !stopped && current === s && document.visibilityState === "visible";
   const setLive = (/** @type {boolean} */ on) => {
     s.live = on;
+    if (!on) showCount(0); // unknown while the socket is down
     document.body.dataset.live = on ? "yes" : "no";
+    refreshStatus();
   };
   s.send = (msg) => {
     if (s.live && ws) ws.send(JSON.stringify(msg));
@@ -823,7 +1152,7 @@ function liveSocket(s) {
     }
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]> }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[] }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -832,7 +1161,7 @@ function liveSocket(s) {
       stop(); // the sheet was deleted: nothing to listen for
     } else if (msg.type === "ack" && msg.op) {
       const acked = queueOf(s.id).get(msg.op);
-      queueOf(s.id).delete(msg.op);
+      settle(s.id, msg.op);
       // The page's GET may have read the ink before this op landed: replay it on top of the reply.
       if (acked) s.pages.find((q) => q.id === acked.page)?.buffer?.push(acked);
       s.refused = null;
@@ -840,10 +1169,16 @@ function liveSocket(s) {
     } else if (msg.type === "error") {
       // A refusal drops the op; a server failure (retry) keeps it for the next socket open.
       if (msg.op && queueOf(s.id).has(msg.op)) {
-        if (!msg.retry) queueOf(s.id).delete(msg.op);
+        if (!msg.retry) settle(s.id, msg.op);
         s.refused = msg.error ?? "refused by the server";
       }
       refreshStatus();
+    } else if (msg.type === "count") {
+      showCount(Number(msg.count));
+    } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
+      applyPages(s, msg.pages);
+    } else if (msg.type === "draw") {
+      onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
       onRemoteOp(s, /** @type {OpMsg} */ (msg));
     }
@@ -852,18 +1187,10 @@ function liveSocket(s) {
     timer = 0;
     if (!live() || ws) return;
     // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
-    const direct = location.protocol === "http:" && location.port !== "";
-    if (direct && !wsPort) {
-      try {
-        wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
-      } catch {
-        return retry();
-      }
-      if (!live() || ws) return;
-    }
-    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
-    const host = direct ? location.hostname + ":" + wsPort : location.host;
-    const sock = new WebSocket(scheme + host + "/ws?sheet=" + s.id);
+    const url = await socketUrl(s.id);
+    if (!url) return retry();
+    if (!live() || ws) return;
+    const sock = new WebSocket(url);
     ws = sock;
     sock.onmessage = (e) => {
       if (ws !== sock || current !== s) return;
@@ -914,13 +1241,13 @@ async function showSheet(id, token) {
   /** @type {Session} */
   const s = {
     id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", marksOn: true,
-    undo: [], redo: [], visible: new Set(), observer: null, live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
+    undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;
   refreshStatus();
   s.stopLive = liveSocket(s);
 
-  const list = h("div", { class: "pages" });
+  const { list } = s;
   const toolButtons = /** @type {[string, HTMLButtonElement][]} */ ([]);
   /** @param {string} label @param {string} tool @param {(Node | string)[]} kids @param {string} [cls] */
   const toolButton = (label, tool, kids, cls = "") => {
@@ -981,7 +1308,7 @@ async function showSheet(id, token) {
 
   const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), statusEl);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), hereEl, statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 
@@ -1080,12 +1407,15 @@ function navigate() {
     current = null;
   }
   const match = /^#\/sheet\/([0-9a-f]{12})$/.exec(location.hash);
+  flushers.get(match?.[1] ?? "")?.();
+  flushQueued(match?.[1]);
   const task = match ? showSheet(/** @type {string} */ (match[1]), token) : showList(token);
   task.catch((err) => {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });
 }
 
+migrateV1();
 refreshStatus();
 window.addEventListener("hashchange", navigate);
 navigate();

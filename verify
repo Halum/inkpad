@@ -5,6 +5,18 @@ cd "$(dirname "$0")"
 export TZ=UTC CI=true
 PY=.venv/bin/python
 
+echo "== node version matches .nvmrc"
+want="$(cat .nvmrc)"
+node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo none; }
+if [ "$(node_major)" != "$want" ]; then
+  # A version manager may shadow the right Node; switch to the pinned one rather than run on the wrong one.
+  for nvm_sh in "${NVM_DIR:-$HOME/.nvm}/nvm.sh" /opt/homebrew/opt/nvm/nvm.sh; do
+    if [ -s "$nvm_sh" ]; then . "$nvm_sh"; nvm install "$want" >/dev/null && nvm use "$want" >/dev/null; break; fi
+  done
+fi
+[ "$(node_major)" = "$want" ] || { echo "Node $want is required (.nvmrc), found $(node --version 2>/dev/null || echo none)" >&2; exit 1; }
+node --version
+
 echo "== runtime and dev pins match the venv"
 $PY - <<'PYEOF'
 import importlib.metadata as md, tomllib

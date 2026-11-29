@@ -1,10 +1,6 @@
 """Two devices on one sheet: strokes, erases, Undo and Redo reach the other device live."""
 
-from collections.abc import Iterator
 from typing import Any
-
-import pytest
-from playwright.sync_api import Browser
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
@@ -24,22 +20,6 @@ INK_AT_JS = """
   return false;
 }
 """
-
-
-@pytest.fixture
-def other(browser: Browser, app: App) -> Iterator[Ink]:
-    """A second device: its own browser context on the same server."""
-    context = browser.new_context(
-        viewport={"width": 820, "height": 1180},
-        has_touch=True,
-        base_url=f"http://127.0.0.1:{app.port}",
-    )
-    page = context.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
-    yield Ink(page, app)
-    context.close()
-    assert errors == []
 
 
 def shows(ink: Ink, at: list[int], want: bool = True) -> None:

@@ -25,7 +25,7 @@ The server is Python (standard library plus `websockets` and `Pillow`); the page
 
 - Python 3.12 or newer
 - `pdftoppm` from poppler, for PDF imports (`brew install poppler` or `apt install poppler-utils`)
-- For development only: Node.js (TypeScript check) and Playwright browsers
+- For development only: Node.js at the version in `.nvmrc` (TypeScript check; `./verify` switches to it through nvm when one is installed) and Playwright browsers
 
 ## Run it
 

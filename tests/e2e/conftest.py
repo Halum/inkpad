@@ -170,6 +170,22 @@ class Ink:
 
 
 @pytest.fixture
+def other(browser: Browser, app: App) -> Iterator[Ink]:
+    """A second device: its own browser context on the same server."""
+    context = browser.new_context(
+        viewport={"width": 820, "height": 1180},
+        has_touch=True,
+        base_url=f"http://127.0.0.1:{app.port}",
+    )
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    yield Ink(page, app)
+    context.close()
+    assert errors == []
+
+
+@pytest.fixture
 def ink(page: Page, app: App) -> Ink:
     return Ink(page, app)
 

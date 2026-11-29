@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from http import HTTPStatus
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from websockets.exceptions import ConnectionClosed
@@ -14,7 +15,16 @@ from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
 from inkpad.server import host_allowed, host_only
-from inkpad.store import ID_RE, InvalidError, Json, NotFoundError, Store, StoreError, parse_json
+from inkpad.store import (
+    ID_RE,
+    InvalidError,
+    Json,
+    NotFoundError,
+    Store,
+    StoreError,
+    parse_draw,
+    parse_json,
+)
 
 log = logging.getLogger("inkpad")
 
@@ -23,7 +33,10 @@ MAX_MESSAGE = 256 * 1024  # one stroke at the 5000-point limit is about 125 KB
 MAX_CONNECTIONS = 32  # two threads and one fd each; Sajjad needs a handful
 MAX_OUTBOUND = 64  # messages waiting for one device; past this it is closed and catches up
 
-Stamp = tuple[int, int] | None  # (mtime_ns, inode) of marks.json, None when absent
+DRAWS_PER_SECOND = 120  # per connection: two frames of a 60 Hz pen, past it draws are dropped
+DRAW_BURST = 30  # a short burst above the rate is fine
+
+Stamp = tuple[int, int] | None  # (mtime_ns, inode) of a watched file, None when absent
 
 
 class Member:
@@ -31,7 +44,9 @@ class Member:
 
     def __init__(self, conn: ServerConnection) -> None:
         self.conn = conn
-        self._out: deque[str] = deque()
+        self._out: deque[tuple[str, bool]] = deque()  # (text, is a draw)
+        self._tokens = float(DRAW_BURST)
+        self._refilled = time.monotonic()
         self._cond = threading.Condition()
         self._overflow = False
         self._closing = False
@@ -39,15 +54,31 @@ class Member:
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
 
-    def put(self, text: str) -> None:
+    def allow_draw(self) -> bool:
+        """Token bucket for the draws this device sends; only its own thread calls it."""
+        now = time.monotonic()
+        self._tokens = min(DRAW_BURST, self._tokens + (now - self._refilled) * DRAWS_PER_SECOND)
+        self._refilled = now
+        if self._tokens < 1:
+            return False
+        self._tokens -= 1
+        return True
+
+    def put(self, text: str, *, draw: bool = False) -> None:
+        """Queue a message. A full queue drops draws first (they are never saved or worth a
+        close); only when ops alone still do not fit is the device closed."""
         with self._cond:
             if self._overflow or self._stopped:
                 return
             if len(self._out) >= MAX_OUTBOUND:
+                if draw:
+                    return
+                self._out = deque(m for m in self._out if not m[1])
+            if len(self._out) >= MAX_OUTBOUND:
                 self._overflow = True
                 self._out.clear()
             else:
-                self._out.append(text)
+                self._out.append((text, draw))
             self._cond.notify()
 
     def finish(self) -> None:
@@ -72,7 +103,7 @@ class Member:
                         code = 1013  # try again later: the reconnect catches up
                     elif self._out:
                         code = 0
-                        text = self._out.popleft()
+                        text = self._out.popleft()[0]
                     elif self._closing:
                         code = 1000
                     else:
@@ -141,9 +172,9 @@ class LiveServer:
         same_host = origin_host in self.allowed or origin_host == host_only(host)
         return parts.scheme == "http" and port == self.http_port and same_host
 
-    def _stamp(self, sheet_id: str) -> Stamp:
+    def _stamp(self, sheet_id: str, name: str = "marks.json") -> Stamp:
         try:
-            st = (self.store.sheets / sheet_id / "marks.json").stat()
+            st = (self.store.sheets / sheet_id / name).stat()
         except FileNotFoundError:
             return None
         return (st.st_mtime_ns, st.st_ino)
@@ -168,14 +199,44 @@ class LiveServer:
         with contextlib.suppress(ConnectionClosed):  # the client left: nothing to log
             self._serve(conn, sheets[0])
 
+    def _pages(self, sheet_id: str) -> list[Json] | None:
+        try:
+            return self.store.page_list(sheet_id)
+        except StoreError:
+            return None  # deleted or damaged: the marks check says which
+
+    def _push_pages(self, member: Member, sheet_id: str, seen: dict[str, Any]) -> None:
+        """Send `pages` when the sheet's page list differs from the last one this device got."""
+        stamp = self._stamp(sheet_id, "sheet.json")
+        if stamp == seen["stamp"]:
+            return
+        seen["stamp"] = stamp  # changes with every op too, so the list is compared, not the stamp
+        listed = self._pages(sheet_id)
+        if listed is not None and listed != seen["pages"]:
+            seen["pages"] = listed
+            member.put(json.dumps({"type": "pages", "pages": listed}))
+
+    def _announce(self, sheet_id: str) -> None:
+        """Tell every device on the sheet how many connections are open; hub lock held."""
+        members = self._hub.get(sheet_id, set())
+        text = json.dumps({"type": "count", "count": len(members)})
+        for member in members:
+            member.put(text)
+
     def _serve(self, conn: ServerConnection, sheet_id: str) -> None:
         stamp = self._stamp(sheet_id)  # before reading, so a change in between is pushed again
+        pages = self._pages(sheet_id)
+        seen = {"stamp": self._stamp(sheet_id, "sheet.json"), "pages": pages}
         first = self._marks(sheet_id)
         member = Member(conn)
         with self._hub_lock:  # registered before the first message, so no op falls in between
             self._hub.setdefault(sheet_id, set()).add(member)
             if first is not None:
                 member.put(json.dumps(first))
+            if pages is not None and first != {"type": "gone"}:
+                member.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
+            if first != {"type": "gone"}:
+                self._announce(sheet_id)
         try:
             if first == {"type": "gone"}:
                 member.finish()
@@ -192,6 +253,8 @@ class LiveServer:
                     continue  # wall-clock checks, so a stream of ops never starves the marks
                 next_check = time.monotonic() + WATCH_SECONDS
                 gone = not (self.store.sheets / sheet_id / "sheet.json").exists()
+                if not gone:
+                    self._push_pages(member, sheet_id, seen)
                 new = self._stamp(sheet_id)
                 if gone or new != stamp:
                     stamp = new
@@ -207,6 +270,8 @@ class LiveServer:
                 members.discard(member)
                 if not members:
                     self._hub.pop(sheet_id, None)
+                else:
+                    self._announce(sheet_id)
             member.stop()
 
     def _receive(self, member: Member, sheet_id: str, raw: str | bytes) -> None:
@@ -214,6 +279,10 @@ class LiveServer:
         msg: object = None
         try:
             msg = parse_json(raw.encode() if isinstance(raw, str) else raw)
+            if isinstance(msg, dict) and msg.get("type") == "draw":
+                if member.allow_draw():  # over the rate: dropped without a word
+                    self._forward(sheet_id, parse_draw(msg), member)
+                return
             op_id = self.store.apply_op(
                 sheet_id, msg, lambda op: self._forward(sheet_id, op, member)
             )
@@ -229,10 +298,11 @@ class LiveServer:
 
     def _forward(self, sheet_id: str, op: Json, sender: Member) -> None:
         text = json.dumps(op)
+        draw = op["type"] == "draw"
         with self._hub_lock:
             for member in self._hub.get(sheet_id, ()):
                 if member is not sender:
-                    member.put(text)
+                    member.put(text, draw=draw)
 
 
 def _error(msg: object, reason: str, *, retry: bool = False) -> Json:
