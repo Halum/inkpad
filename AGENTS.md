@@ -1,0 +1,59 @@
+# Ink Pad
+
+A pencil notebook served to Sajjad's iPad as a web page. He writes German practice by hand with the Apple Pencil; everything is saved on this machine. Claude reads the saved pages from the data folder, gives feedback in the terminal and, when asked, writes marks that appear on the iPad as a red layer. Domain words (sheet, page, ink, stroke, marks, inbox, source, trash, check) are defined in GLOSSARY.md.
+
+## Commands
+
+- `./run` starts the server. Settings: `INKPAD_PORT` (default 8000), `INKPAD_WS_PORT` (default 8001, the two-way WebSocket for marks and ink ops), `INKPAD_DATA` (default `./data`), `INKPAD_HOST` (default 0.0.0.0).
+- Dev setup on a fresh machine: `python3 -m venv .venv && .venv/bin/pip install websockets Pillow pytest pytest-cov mypy ruff playwright` with the versions pinned in `pyproject.toml` (`dependencies` and `[dependency-groups] dev`), then `.venv/bin/python -m playwright install webkit chromium` and `npm install`.
+- `./verify` is the full check: ruff, ruff format, mypy --strict, `tsc --noEmit` (checkJs, strict), pytest with at least 80% coverage on the Python code, integration tests and Playwright e2e on WebKit and Chromium. It must pass before work is called done. The first line to read on failure is the last `==` heading it printed.
+- If the iPad reaches the Mac by a name other than its hostname or `.local` name, the server answers 421 until that name is listed in `INKPAD_ALLOWED_HOSTS` (comma separated).
+- Open on the iPad over HTTPS (iPad Safari upgrades plain `http://<host>.local:8000` to HTTPS, so that fails). Behind any proxy on 443 the page connects to same-origin `/ws`, so the proxy must send `/ws` to `INKPAD_WS_PORT` and everything else to `INKPAD_PORT`, and `INKPAD_ALLOWED_HOSTS` must list the public name. With Tailscale: `tailscale serve --bg 8000` and `tailscale serve --bg --set-path /ws http://127.0.0.1:8001/ws`, then `INKPAD_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net ./run`. With a Cloudflare Tunnel: one ingress rule with `path: ^/ws` to port 8001 before the hostname rule to port 8000. The server machine must be awake.
+
+## Stack
+
+Python standard library (ThreadingHTTPServer) plus two runtime dependencies pinned in `pyproject.toml`: `websockets` (the live socket) and `Pillow` (the server draws page PNGs), and `pdftoppm` (poppler) for PDFs. The page app is plain HTML, CSS and JavaScript in `web/`, type-checked by tsc, with no build step and no runtime JS dependencies. Server code is `inkpad/store.py` (filesystem, all rules, ink ops, the render worker), `inkpad/render.py` (draws one page with Pillow), `inkpad/server.py` (thin HTTP adapter and static files) and `inkpad/live.py` (WebSocket server on its own port, same process: each connection's own thread reads its ops and checks the sheet's `marks.json` every 0.5 s of wall-clock time; a second thread per connection drains its outbound queue, so a slow device delays nobody). Tests: `tests/integration/` (HTTP, sockets and files on disk) and `tests/e2e/` (real browsers, two devices on one sheet).
+
+## Data layout (what Claude reads and writes)
+
+Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, origin top left.
+
+- `data/inbox/`: drop PDFs and images here (.pdf, .png, .jpg, .jpeg). Each becomes a sheet on the next list load. Write a dotfile first, then rename it into place; files modified less than 2 s ago and dotfiles are skipped. Failed imports move to `data/inbox/failed/`.
+- `data/sheets/<sheetId>/sheet.json`: `{ id, name, created, updated, pages: [ { id, background } ] }`. Ids are 12 lowercase hex characters. Page order is the array order. `POST /api/sheets/<id>/pages` adds a blank page: with body `{ "after": "<pageId>" }` right after that page, otherwise at the end; an unknown `after` answers 404. Older files may still hold `pngStale` per page; it is read and ignored.
+- `data/sheets/<sheetId>/<pageId>.ink.json`: `{ strokes: [ { id, color, width, points: [[x, y, pressure], ...] } ], erased: [ids], ops: [op ids], rev }`, colors black, blue, red, strokes in drawing order. `erased` holds erased stroke ids and `ops` applied op ids (the last 10,000 of each), so resent ops change nothing. `rev` rises with every op that changes the page. Ink saved before stroke ids existed gets ids the first time the server reads the page (agent ADR 0009).
+- `data/sheets/<sheetId>/<pageId>.png`: the page as Sajjad left it, background plus ink, marks excluded, drawn by the server after every op and at start for any page whose PNG is missing or old. This is what Claude reads to check work. Freshness: the PNG's tEXt chunk `inkpad-rev` holds the rev it shows; it is current when it equals `rev` in ink.json (a page without ink.json has rev 0). Check with `.venv/bin/python -c "from PIL import Image; print(Image.open('<page>.png').info['inkpad-rev'])"`; if it lags, wait a second and read again.
+- `data/sheets/<sheetId>/bg-<pageId>.png|jpg` and `source.<ext>`: backgrounds and the moved source file.
+- `data/trash/`: deleted sheets and pages (page folders hold `page.json` with the page and its marks). Nothing is destroyed; restore by moving files back. An add or restore that reached the server after its page or sheet was deleted is appended to `late-ops.json` in that trash folder (a list of ops as below).
+
+### The socket (ink is written only here)
+
+`ws://<host>:<INKPAD_WS_PORT>/ws?sheet=<sheetId>`, or same-origin `/ws` behind tailscale serve. JSON text messages with a `type`; ids are 12 lowercase hex, points `[x, y, pressure]` with x in -1240..2480, y in -1754..3508, pressure 0..1, at most 5000 points per stroke; one message is at most 256 KiB (`max_size`, larger closes the socket with 1009), `max_queue` 4.
+
+- Server to device, first: `{ type: "marks", sheet, marks }`; the socket is registered before it is sent, so a device reads ink over HTTP only after this message and applies ops that arrive meanwhile on top. Again whenever marks.json changes; `{ type: "gone" }` and a close when the sheet is deleted.
+- Device to server: `{ type: "add", op, page, stroke: { id, color, width, points } }`, `{ type: "erase", op, page, id }`, `{ type: "restore", op, page, stroke }`. Replies: `{ type: "ack", op }` once ink.json is written (also for a resent op id, and for an add or restore kept in `late-ops.json`), or `{ type: "error", op?, error }` for a refused op (bad fields, page full, unknown page), which the device drops; `retry: true` marks a good op the server failed to save (damaged sheet.json, a write error), which the device keeps and sends again on the next socket open. An error never echoes the message.
+- Server to the sheet's other devices: the op without its `op` field, in the order it was applied. A device whose outbound queue passes 64 messages is closed with 1013 and catches up on reconnect.
+- The page app reads the ink of the pages it shows again on every socket open and resends its unacked ops, which it keeps in memory (not yet across a reload).
+
+### Writing marks
+
+Marks are Claude's corrections, shown in bright red over the ink. Write `data/sheets/<sheetId>/marks.json` to a temp file in the same folder (name starting with `.tmp-`), then rename it over `marks.json` so the server never reads a half-written file:
+
+```json
+{ "pages": { "<pageId>": [
+  { "kind": "stroke", "points": [[x, y], [x, y]], "width": 4 },
+  { "kind": "label", "x": 300, "y": 500, "text": "der Tisch", "size": 32 }
+] } }
+```
+
+Circles, underlines and strikes are all `stroke` marks. A label anchors at its baseline-left and holds at most 200 characters. Invalid items are dropped one by one, pageIds not in the sheet are dropped, and a malformed file means no marks (the server logs it, it never crashes). Replace the whole file on each check; marks stay until the next check. An open sheet receives new marks within about a second over the WebSocket; no reopen is needed.
+
+## Hard rules
+
+- Page PNGs never contain marks, and eraser and undo never touch marks.
+- Only the Pencil (and the mouse, for tests) draws; fingers scroll.
+- Deleting goes to the trash folder, never to the void. Do not remove files from `data/` by hand without asking.
+- Ink is written only over the socket, as add, erase and restore ops. `PUT .../ink` and `PUT .../png` answer 405, never 404 (a v1 tab treats 404 as "page deleted"). Claude never writes ink.json or page PNGs.
+- No auth and no CORS: the network is the lock. The WebSocket handshake is refused (403) unless its Host passes the same allow-list as HTTP and its Origin is the page's own origin: `http://<host>:<INKPAD_PORT>` with host a listed name or the same host as the Host header, or `https://<listed name>` on 443; above 32 open sockets it answers 503. Every mutating request must send `Content-Type: application/json` (DELETE included) or gets 415.
+- Render user and Claude text with `textContent` or `fillText`, never `innerHTML`.
+- Marks are #ff1744, the red pen is #c00000, so they stay distinguishable.
+- Keep the page free of a build step and runtime JS dependencies.

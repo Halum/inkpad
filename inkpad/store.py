@@ -1,0 +1,854 @@
+"""The store owns the data folder: sheets, pages, ink, page PNGs, marks, trash, inbox.
+
+Pure filesystem, no HTTP. One global lock guards every read-modify-write.
+"""
+
+import hashlib
+import io
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, TypedDict, TypeGuard
+
+from PIL import Image, PngImagePlugin
+
+from inkpad.render import draw_page
+
+log = logging.getLogger("inkpad")
+
+Json = dict[str, Any]
+
+
+class Page(TypedDict):
+    id: str
+    background: str | None  # sheet.json from before the server PNG may also hold pngStale
+
+
+class Sheet(TypedDict):
+    id: str
+    name: str
+    created: str
+    updated: str
+    pages: list[Page]
+
+
+class SheetView(Sheet):
+    marks: dict[str, list[Json]]
+
+
+class Stroke(TypedDict):
+    id: str
+    color: str
+    width: float
+    points: list[list[float]]
+
+
+class Ink(TypedDict):
+    """ink.json: strokes in drawing order, erased stroke ids, applied op ids, revision."""
+
+    strokes: list[Stroke]
+    erased: list[str]
+    ops: list[str]
+    rev: int
+
+
+class InkView(TypedDict):
+    strokes: list[Stroke]
+    erased: list[str]
+    rev: int
+
+
+ID_RE = re.compile(r"[0-9a-f]{12}")
+NAME_MAX = 120
+PAGE_W, PAGE_H = 1240, 1754
+BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
+COLORS = ("black", "blue", "red")
+MAX_STROKES = 20000
+MAX_POINTS_PER_STROKE = 5000
+MAX_POINTS_TOTAL = 1_000_000
+MAX_LABEL = 200
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+IMPORT_EXTS = (".pdf", ".png", ".jpg", ".jpeg")
+FRESH_SECONDS = 2
+MAX_PDF_PAGES = 200
+MAX_PIXELS = 25_000_000
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
+MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
+OP_TYPES = ("add", "erase", "restore")
+REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+
+
+class StoreError(Exception):
+    """Base class for errors the server maps to HTTP statuses."""
+
+
+class NotFoundError(StoreError):
+    pass
+
+
+class ConflictError(StoreError):
+    pass
+
+
+class InvalidError(StoreError):
+    pass
+
+
+class CorruptError(StoreError):
+    """A stored file is damaged; surfaced as a loud 500, never papered over."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _new_id() -> str:
+    return secrets.token_hex(6)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """Write temp file, fsync it, rename over path, fsync the directory (survives power loss)."""
+    tmp = path.with_name(f".tmp-{secrets.token_hex(6)}")
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    tmp.replace(path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(folder: Path) -> None:
+    """Make a create, rename or delete inside folder durable."""
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _dump(obj: object) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _reject_constant(token: str) -> float:
+    raise ValueError(f"{token} is not valid JSON")
+
+
+def parse_json(raw: bytes) -> object:
+    """Parse JSON, rejecting NaN and Infinity; any failure is an InvalidError."""
+    try:
+        return json.loads(raw, parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as exc:
+        raise InvalidError("invalid JSON") from exc
+
+
+def _clean_name(name: object) -> str:
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= NAME_MAX:
+        raise InvalidError(f"name must be 1..{NAME_MAX} characters")
+    return name.strip()
+
+
+def _check_id(ident: str) -> None:
+    if not ID_RE.fullmatch(ident):
+        raise NotFoundError("not found")
+
+
+class Store:
+    def __init__(
+        self, data: Path, *, pdftoppm: str | None = None, pdf_timeout: float = 120.0
+    ) -> None:
+        self.data = data.resolve()
+        self.sheets = self.data / "sheets"
+        self.trash = self.data / "trash"
+        self.inbox = self.data / "inbox"
+        self.failed = self.inbox / "failed"
+        self.processing = self.inbox / ".processing"
+        self.pdftoppm = pdftoppm
+        self.pdf_timeout = pdf_timeout
+        for folder in (self.sheets, self.trash, self.failed, self.processing):
+            folder.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
+        for tmp in list(self.data.rglob(".tmp-*")):
+            if tmp.is_dir():
+                shutil.rmtree(tmp, ignore_errors=True)
+            else:
+                tmp.unlink(missing_ok=True)
+        for stuck in self.processing.iterdir():  # a crash mid-import: try again
+            stuck.rename(_unique(self.inbox, stuck.name))
+        self._wake = threading.Condition(self._lock)
+        self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
+        self._closed = False
+        self._mark_stale_pages()
+        self._renderer = threading.Thread(target=self._render_loop, daemon=True)
+        self._renderer.start()
+
+    def close(self) -> None:
+        """Stop the render worker after the render in progress."""
+        with self._lock:
+            self._closed = True
+            self._wake.notify()
+        self._renderer.join(timeout=60)
+
+    # -- sheet.json ---------------------------------------------------------
+
+    def _sheet_dir(self, sheet_id: str) -> Path:
+        _check_id(sheet_id)
+        return self.sheets / sheet_id
+
+    def _read_sheet(self, sheet_id: str) -> Sheet:
+        path = self._sheet_dir(sheet_id) / "sheet.json"
+        try:
+            sheet = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError as exc:
+            raise NotFoundError("not found") from exc
+        except (OSError, ValueError) as exc:
+            # Not 404: the spec makes a client drop its unsaved copy on 404, and a damaged
+            # sheet may be repaired later.
+            log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
+            raise CorruptError("sheet.json is damaged") from exc
+        if not _valid_sheet(sheet):
+            log.error("damaged %s: missing or wrong-typed fields", path)
+            raise CorruptError("sheet.json is damaged")
+        sheet["id"] = sheet_id  # the folder name is the truth, never the file's own claim
+        return sheet
+
+    def _write_sheet(self, sheet: Sheet) -> None:
+        _atomic_write(self.sheets / sheet["id"] / "sheet.json", _dump(sheet))
+
+    def _full(self, sheet: Sheet) -> SheetView:
+        return {**sheet, "marks": self._load_marks(sheet)}
+
+    def _find_page(self, sheet: Sheet, page_id: str) -> tuple[int, Page]:
+        _check_id(page_id)
+        for index, page in enumerate(sheet["pages"]):
+            if page["id"] == page_id:
+                return index, page
+        raise NotFoundError("not found")
+
+    def _load_marks(self, sheet: Sheet) -> dict[str, list[Json]]:
+        """Claude's marks.json, validated item by item; any damage means fewer or no marks."""
+        path = self.sheets / sheet["id"] / "marks.json"
+        try:
+            data = parse_json(path.read_bytes())
+        except FileNotFoundError:
+            return {}
+        except (OSError, InvalidError) as exc:
+            self._warn_marks(path, str(exc))
+            return {}
+        pages = data.get("pages") if isinstance(data, dict) else None
+        if not isinstance(pages, dict):
+            self._warn_marks(path, "no pages object")
+            return {}
+        known = {page["id"] for page in sheet["pages"]}
+        marks: dict[str, list[Json]] = {}
+        for page_id, items in pages.items():
+            if page_id in known and isinstance(items, list):
+                kept = [mark for item in items if (mark := _valid_mark(item)) is not None]
+                if kept:
+                    marks[page_id] = kept
+        return marks
+
+    def _warn_marks(self, path: Path, why: str) -> None:
+        """Log a malformed marks file once per version; the live push rereads it on each change."""
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            mtime = -1
+        if self._bad_marks.get(path) != mtime:
+            self._bad_marks[path] = mtime
+            log.warning("ignoring malformed marks %s: %s", path, why)
+
+    # -- sheets -------------------------------------------------------------
+
+    def create_sheet(self, name: object = None) -> SheetView:
+        clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
+        with self._lock:
+            sheet_id = _new_id()
+            now = _now()
+            sheet: Sheet = {
+                "id": sheet_id,
+                "name": clean,
+                "created": now,
+                "updated": now,
+                "pages": [{"id": _new_id(), "background": None}],
+            }
+            (self.sheets / sheet_id).mkdir()
+            _fsync_dir(self.sheets)
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def list_sheets(self) -> list[Json]:
+        with self._lock:
+            self._import_inbox()
+            rows: list[Json] = []
+            for folder in self.sheets.iterdir():
+                if not ID_RE.fullmatch(folder.name):
+                    continue
+                try:
+                    sheet = self._read_sheet(folder.name)
+                except StoreError:  # damaged sheets are skipped, and logged by _read_sheet
+                    continue
+                rows.append(
+                    {
+                        "id": sheet["id"],
+                        "name": sheet["name"],
+                        "created": sheet["created"],
+                        "updated": sheet["updated"],
+                        "pageCount": len(sheet["pages"]),
+                    }
+                )
+        rows.sort(key=lambda r: r["id"])
+        rows.sort(key=lambda r: r["created"], reverse=True)
+        rows.sort(key=lambda r: r["updated"], reverse=True)
+        return rows
+
+    def get_sheet(self, sheet_id: str) -> SheetView:
+        with self._lock:
+            return self._full(self._read_sheet(sheet_id))
+
+    def rename_sheet(self, sheet_id: str, name: object) -> SheetView:
+        clean = _clean_name(name)
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            sheet["name"] = clean
+            sheet["updated"] = _now()
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def add_page(self, sheet_id: str, after: object = None) -> SheetView:
+        """Add a blank page right after page `after`, or at the end when `after` is None."""
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            if after is None:
+                at = len(sheet["pages"])
+            elif isinstance(after, str):
+                at = self._find_page(sheet, after)[0] + 1
+            else:
+                raise NotFoundError("not found")
+            sheet["pages"].insert(at, {"id": _new_id(), "background": None})
+            sheet["updated"] = _now()
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def delete_page(self, sheet_id: str, page_id: str) -> SheetView:
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            index, page = self._find_page(sheet, page_id)
+            if len(sheet["pages"]) == 1:
+                raise ConflictError("a sheet needs at least one page")
+            folder = self._sheet_dir(sheet_id)
+            dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page_id}"
+            dest.mkdir()
+            marks = self._load_marks(sheet).get(page_id, [])
+            page_json = {"sheetId": sheet_id, "index": index, "page": page, "marks": marks}
+            _atomic_write(dest / "page.json", _dump(page_json))
+            names = [f"{page_id}.ink.json", f"{page_id}.png"]
+            if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
+                names.append(page["background"])
+            for name in names:
+                if (folder / name).exists():
+                    (folder / name).replace(dest / name)
+            del sheet["pages"][index]
+            sheet["updated"] = _now()
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    # -- ink and page PNGs --------------------------------------------------
+
+    def _read_ink(self, sheet_id: str, page_id: str) -> Ink:
+        """The page's ink, under the lock; old strokes get ids (file rewritten)."""
+        path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
+        try:
+            raw = json.loads(path.read_text("utf-8"))
+            ink = _validate_ink(raw)  # same rules as on write, ranges excepted
+        except FileNotFoundError:
+            return {"strokes": [], "erased": [], "ops": [], "rev": 0}
+        except (OSError, ValueError, InvalidError) as exc:
+            log.error("corrupt ink file %s: %s", path, exc)  # noqa: TRY400
+            raise CorruptError("ink file for this page is corrupt") from exc
+        if any("id" not in stroke for stroke in raw["strokes"]):
+            _atomic_write(path, _dump(ink))
+        return ink
+
+    def get_ink(self, sheet_id: str, page_id: str) -> InkView:
+        with self._lock:
+            self._find_page(self._read_sheet(sheet_id), page_id)
+            ink = self._read_ink(sheet_id, page_id)
+            self._mark_if_stale(sheet_id, page_id, ink["rev"])
+            return {"strokes": ink["strokes"], "erased": ink["erased"], "rev": ink["rev"]}
+
+    def apply_op(self, sheet_id: str, msg: object, forward: Callable[[Json], None]) -> str:
+        """Apply one add, erase or restore; returns the op id to ack.
+
+        forward gets the op for the other devices, under the lock and after ink.json is written,
+        so every device receives ops in the order they were applied.
+        """
+        _check_id(sheet_id)
+        op_id, op = _parse_op(msg)
+        page_id = op["page"]
+        with self._lock:
+            try:
+                sheet = self._read_sheet(sheet_id)
+                self._find_page(sheet, page_id)
+            except NotFoundError:
+                if op["type"] == "erase":
+                    raise
+                self._keep_late(sheet_id, op)  # offline ink for a deleted page: never the void
+                return op_id
+            ink = self._read_ink(sheet_id, page_id)
+            if op_id in ink["ops"]:
+                return op_id  # a resend after a lost ack
+            changed = _apply(ink, op)
+            ink["ops"] = [*ink["ops"], op_id][-MAX_REMEMBERED:]
+            if changed:
+                ink["rev"] += 1
+            _atomic_write(self._sheet_dir(sheet_id) / f"{page_id}.ink.json", _dump(ink))
+            if changed:
+                sheet["updated"] = _now()
+                self._write_sheet(sheet)
+                forward(op)
+                self._dirty[(sheet_id, page_id)] = None
+                self._wake.notify()
+        return op_id
+
+    # -- page PNGs, drawn by one worker thread --------------------------------
+
+    def _png_rev(self, sheet_id: str, page_id: str) -> str | None:
+        try:
+            with Image.open(self.sheets / sheet_id / f"{page_id}.png") as im:
+                rev = im.info.get(REV_KEY)
+        except (OSError, ValueError, SyntaxError):
+            return None  # missing or unreadable: stale
+        return rev if isinstance(rev, str) else None
+
+    def _mark_if_stale(self, sheet_id: str, page_id: str, rev: int) -> None:
+        if self._png_rev(sheet_id, page_id) != str(rev):
+            self._dirty[(sheet_id, page_id)] = None
+            self._wake.notify()
+
+    def _mark_stale_pages(self) -> None:
+        """At start: every page whose PNG is missing or shows another rev is queued, not drawn."""
+        for folder in sorted(self.sheets.iterdir()):
+            if not ID_RE.fullmatch(folder.name):
+                continue
+            with self._lock:
+                try:
+                    sheet = self._read_sheet(folder.name)
+                    for page in sheet["pages"]:
+                        rev = self._read_ink(folder.name, page["id"])["rev"]
+                        self._mark_if_stale(folder.name, page["id"], rev)
+                except StoreError:
+                    continue  # logged by the reader; a damaged page stays as it is
+
+    def _render_loop(self) -> None:
+        while True:
+            with self._lock:
+                while not self._dirty and not self._closed:
+                    self._wake.wait()
+                if self._closed:
+                    return
+                sheet_id, page_id = next(iter(self._dirty))
+                del self._dirty[(sheet_id, page_id)]
+                try:
+                    _, page = self._find_page(self._read_sheet(sheet_id), page_id)
+                    ink = self._read_ink(sheet_id, page_id)
+                except StoreError:
+                    continue  # deleted meanwhile, or damaged (logged)
+                bg = page["background"]
+                background = self.sheets / sheet_id / bg if bg else None
+            try:  # outside the lock: ops keep flowing while a page is drawn
+                image = draw_page((PAGE_W, PAGE_H), background, ink["strokes"])
+                info = PngImagePlugin.PngInfo()
+                info.add_text(REV_KEY, str(ink["rev"]))
+                out = io.BytesIO()
+                image.save(out, "PNG", pnginfo=info)
+            except Exception:
+                log.exception("render failed for page %s/%s; the old PNG stays", sheet_id, page_id)
+                continue
+            with self._lock:
+                try:
+                    self._find_page(self._read_sheet(sheet_id), page_id)
+                except StoreError:
+                    continue  # deleted while drawing: nothing is written back
+                _atomic_write(self.sheets / sheet_id / f"{page_id}.png", out.getvalue())
+
+    def _keep_late(self, sheet_id: str, op: Json) -> None:
+        """Append an add or restore for a deleted page or sheet to late-ops.json in its trash."""
+        folders = sorted(self.trash.glob(f"*-{sheet_id}-{op['page']}")) or sorted(
+            self.trash.glob(f"*-{sheet_id}")
+        )
+        if not folders:
+            raise NotFoundError("not found")
+        path = folders[-1] / "late-ops.json"
+        try:
+            late = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError:
+            late = []
+        except (OSError, ValueError) as exc:
+            raise CorruptError("late-ops.json is damaged") from exc
+        if not isinstance(late, list):
+            raise CorruptError("late-ops.json is damaged")
+        _atomic_write(path, _dump([*late, op]))
+
+    def background_path(self, sheet_id: str, filename: str) -> Path:
+        _check_id(sheet_id)
+        path = self.sheets / sheet_id / filename
+        if not BG_RE.fullmatch(filename) or not path.is_file():
+            raise NotFoundError("not found")
+        return path
+
+    # -- inbox import -------------------------------------------------------
+
+    def _import_inbox(self) -> None:
+        """Import every settled file in the inbox. Runs under the lock; never raises."""
+        for entry in sorted(self.inbox.iterdir()):
+            if entry.name.startswith(".") or entry.suffix.lower() not in IMPORT_EXTS:
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                if time.time() - entry.stat().st_mtime < FRESH_SECONDS:
+                    continue
+                self._import_one(entry)
+            except OSError as exc:
+                log.warning("skipping inbox file %s: %s", entry, exc)
+
+    def _import_one(self, entry: Path) -> None:
+        claimed = _unique(self.processing, entry.name)
+        entry.rename(claimed)
+        work = Path(tempfile.mkdtemp(prefix=".tmp-", dir=self.data))
+        name = entry.stem[:NAME_MAX].strip() or "Untitled"
+        try:
+            if entry.suffix.lower() == ".pdf":
+                backgrounds = self._rasterise(claimed, work)
+            else:
+                backgrounds = [_image_background(claimed, work)]
+            self._build_sheet(name, backgrounds, claimed, entry.suffix.lower())
+            claimed.unlink()
+        except Exception:
+            log.exception("inbox import failed: %s", entry.name)
+            claimed.rename(_unique(self.failed, entry.name))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _rasterise(self, pdf: Path, work: Path) -> list[Path]:
+        exe = self.pdftoppm or shutil.which("pdftoppm")
+        if exe is None:
+            raise StoreError("pdftoppm not found")
+        # -l 201: never rasterise more than one page past the limit.
+        cmd = [
+            exe,
+            "-png",
+            "-scale-to",
+            str(PAGE_H),
+            "-l",
+            str(MAX_PDF_PAGES + 1),
+            str(pdf),
+            str(work / "p"),
+        ]
+        try:
+            done = subprocess.run(cmd, capture_output=True, timeout=self.pdf_timeout, check=False)  # noqa: S603
+        except subprocess.TimeoutExpired as exc:
+            raise StoreError("pdftoppm timed out") from exc
+        if done.returncode != 0:
+            raise StoreError(f"pdftoppm failed: {done.stderr[-200:]!r}")
+        numbered = [(int(m[1]), f) for f in work.iterdir() if (m := PDFTOPPM_OUT.fullmatch(f.name))]
+        if not numbered or len(numbered) > MAX_PDF_PAGES:
+            raise StoreError(f"PDF has {len(numbered)} usable pages")
+        return [f for _, f in sorted(numbered)]
+
+    def _build_sheet(self, name: str, backgrounds: list[Path], source: Path, ext: str) -> None:
+        sheet_id = _new_id()
+        building = self.sheets / f".tmp-{sheet_id}"
+        building.mkdir()
+        try:
+            pages: list[Page] = []
+            for bg in backgrounds:
+                page_id = _new_id()
+                filename = f"bg-{page_id}{bg.suffix}"
+                shutil.move(bg, building / filename)
+                pages.append({"id": page_id, "background": filename})
+            shutil.copyfile(source, building / f"source{ext}")
+            now = _now()
+            sheet: Sheet = {
+                "id": sheet_id,
+                "name": name,
+                "created": now,
+                "updated": now,
+                "pages": pages,
+            }
+            _atomic_write(building / "sheet.json", _dump(sheet))
+            building.rename(self.sheets / sheet_id)
+            _fsync_dir(self.sheets)
+        except Exception:
+            shutil.rmtree(building, ignore_errors=True)
+            raise
+
+    def delete_sheet(self, sheet_id: str) -> None:
+        with self._lock:
+            if not self._sheet_dir(sheet_id).is_dir():  # even a damaged sheet can be deleted
+                raise NotFoundError("not found")
+            self._sheet_dir(sheet_id).rename(self.trash / f"{_trash_stamp()}-{sheet_id}")
+
+
+def _unique(folder: Path, name: str) -> Path:
+    path = folder / name
+    if path.exists():
+        path = folder / f"{path.stem}-{secrets.token_hex(3)}{path.suffix}"
+    return path
+
+
+def _image_info(data: bytes) -> tuple[str, int, int]:
+    """Return (extension, width, height) of a PNG or JPEG, reading only the headers."""
+    if data.startswith(PNG_SIGNATURE) and data[12:16] == b"IHDR":
+        width, height = struct.unpack(">II", data[16:24])
+        return "png", width, height
+    if data.startswith(b"\xff\xd8"):
+        i = 2
+        while i + 9 <= len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker == 0xFF:
+                i += 1
+            elif marker in (0x00, 0x01) or 0xD0 <= marker <= 0xD9:
+                i += 2
+            elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                height, width = struct.unpack(">HH", data[i + 5 : i + 9])
+                return "jpg", width, height
+            else:
+                i += 2 + struct.unpack(">H", data[i + 2 : i + 4])[0]
+    raise StoreError("not a readable PNG or JPEG")
+
+
+def _image_background(src: Path, work: Path) -> Path:
+    if src.stat().st_size > MAX_IMAGE_BYTES:
+        raise StoreError("image over 20 MB")
+    data = src.read_bytes()
+    ext, width, height = _image_info(data)
+    if not 0 < width * height <= MAX_PIXELS:
+        raise StoreError(f"image size {width}x{height} out of range")
+    out = work / f"bg.{ext}"
+    out.write_bytes(data)
+    return out
+
+
+def _trash_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _is_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _valid_page(page: object) -> bool:
+    if not isinstance(page, dict):
+        return False
+    page_id, background = page.get("id"), page.get("background")
+    return (
+        isinstance(page_id, str)
+        and bool(ID_RE.fullmatch(page_id))
+        and (
+            background is None
+            or (isinstance(background, str) and bool(BG_RE.fullmatch(background)))
+        )
+        and isinstance(page.get("pngStale", False), bool)
+    )
+
+
+def _valid_sheet(sheet: object) -> TypeGuard[Sheet]:
+    if not isinstance(sheet, dict):
+        return False
+    pages = sheet.get("pages")
+    return (
+        all(isinstance(sheet.get(key), str) for key in ("name", "created", "updated"))
+        and isinstance(pages, list)
+        and len(pages) > 0
+        and all(_valid_page(page) for page in pages)
+    )
+
+
+def _in_range(value: object, low: float, high: float) -> bool:
+    return isinstance(value, int | float) and _is_number(value) and low <= value <= high
+
+
+def _valid_points(points: object, width: int) -> TypeGuard[list[list[float]]]:
+    return (
+        isinstance(points, list)
+        and 1 <= len(points) <= MAX_POINTS_PER_STROKE
+        and all(isinstance(p, list) and len(p) == width and all(map(_is_number, p)) for p in points)
+    )
+
+
+def _valid_mark(item: object) -> Json | None:
+    """Return a cleaned mark, or None when the item is invalid."""
+    if not isinstance(item, dict):
+        return None
+    if item.get("kind") == "stroke":
+        mark: Json = {"kind": "stroke", "points": item.get("points")}
+        if not _valid_points(mark["points"], 2):
+            return None
+        if "width" in item:
+            if not _in_range(item["width"], 1, 20):
+                return None
+            mark["width"] = item["width"]
+        return mark
+    if item.get("kind") == "label":
+        text = item.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= MAX_LABEL:
+            return None
+        if not (_is_number(item.get("x")) and _is_number(item.get("y"))):
+            return None
+        mark = {"kind": "label", "x": item["x"], "y": item["y"], "text": text}
+        if "size" in item:
+            if not _in_range(item["size"], 0, MAX_LABEL) or item["size"] == 0:
+                return None
+            mark["size"] = item["size"]
+        return mark
+    return None
+
+
+def _validate_stroke(stroke: object) -> Stroke:
+    if not isinstance(stroke, dict) or stroke.get("color") not in COLORS:
+        raise InvalidError("stroke color must be black, blue or red")
+    width = stroke.get("width")
+    if not _in_range(width, 1, 20):
+        raise InvalidError("stroke width must be a number 1..20")
+    points = stroke.get("points")
+    if not _valid_points(points, 3):
+        raise InvalidError(f"stroke points must be 1..{MAX_POINTS_PER_STROKE} [x, y, pressure]")
+    clean: Stroke = {"id": "", "color": stroke["color"], "width": stroke["width"], "points": points}
+    if "id" in stroke:
+        clean["id"] = stroke["id"]
+    return clean
+
+
+def _validate_strokes(body: object) -> list[Stroke]:
+    strokes = body.get("strokes") if isinstance(body, dict) else None
+    if not isinstance(strokes, list) or len(strokes) > MAX_STROKES:
+        raise InvalidError(f"strokes must be a list of at most {MAX_STROKES}")
+    total = 0
+    clean: list[Stroke] = []
+    for stroke in strokes:
+        checked = _validate_stroke(stroke)
+        total += len(checked["points"])
+        if total > MAX_POINTS_TOTAL:
+            raise InvalidError(f"at most {MAX_POINTS_TOTAL} points in total")
+        clean.append(checked)
+    return clean
+
+
+def _apply(ink: Ink, op: Json) -> bool:
+    """Apply an op to the ink in memory; False when it changes nothing (resend, unknown id)."""
+    if op["type"] == "erase":
+        index = next((i for i, s in enumerate(ink["strokes"]) if s["id"] == op["id"]), None)
+        if index is None:
+            return False
+        del ink["strokes"][index]
+        ink["erased"] = [*ink["erased"], op["id"]][-MAX_REMEMBERED:]
+        return True
+    stroke: Stroke = op["stroke"]
+    if op["type"] == "restore":
+        if stroke["id"] not in ink["erased"]:
+            return False
+        ink["erased"].remove(stroke["id"])
+    elif stroke["id"] in ink["erased"] or any(s["id"] == stroke["id"] for s in ink["strokes"]):
+        return False
+    total = sum(len(s["points"]) for s in ink["strokes"]) + len(stroke["points"])
+    if len(ink["strokes"]) >= MAX_STROKES or total > MAX_POINTS_TOTAL:
+        raise InvalidError("page is full: erase some ink or start a new page")
+    ink["strokes"].append(stroke)  # a restored stroke is drawn last, on every device too
+    return True
+
+
+def _hex_id(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(ID_RE.fullmatch(value))
+
+
+def _parse_op(msg: object) -> tuple[str, Json]:
+    """Validate an op from a device; returns (op id, the op as forwarded, fields rebuilt)."""
+    if not isinstance(msg, dict) or msg.get("type") not in OP_TYPES:
+        raise InvalidError("expected an add, erase or restore op")
+    op_id, page_id = msg.get("op"), msg.get("page")
+    if not _hex_id(op_id) or not _hex_id(page_id):
+        raise InvalidError("op and page must be 12 lowercase hex characters")
+    if msg["type"] == "erase":
+        if not _hex_id(msg.get("id")):
+            raise InvalidError("stroke id must be 12 lowercase hex characters")
+        return op_id, {"type": "erase", "page": page_id, "id": msg["id"]}
+    return op_id, {"type": msg["type"], "page": page_id, "stroke": _op_stroke(msg.get("stroke"))}
+
+
+def _op_stroke(stroke: object) -> Stroke:
+    """A stroke arriving in an op: stored-ink rules plus coordinate and pressure ranges."""
+    if not isinstance(stroke, dict) or not _hex_id(stroke.get("id")):
+        raise InvalidError("stroke id must be 12 lowercase hex characters")
+    clean = _validate_stroke(stroke)
+    for x, y, pressure in clean["points"]:
+        if not (-PAGE_W <= x <= 2 * PAGE_W and -PAGE_H <= y <= 2 * PAGE_H and 0 <= pressure <= 1):
+            raise InvalidError("point out of range")
+    return clean
+
+
+def stroke_id(stroke: Json, occurrence: int) -> str:
+    """Deterministic id for a stroke saved before ids existed (also computed by the page app)."""
+    key = json.dumps(
+        [stroke["color"], stroke["width"], stroke["points"]],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(f"{key}#{occurrence}".encode()).hexdigest()[:12]
+
+
+def _id_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(_hex_id(v) for v in value):
+        raise InvalidError("id lists must hold 12-hex ids")
+    return value
+
+
+def _validate_ink(raw: object) -> Ink:
+    strokes = _validate_strokes(raw)
+    if not isinstance(raw, dict):  # already refused by _validate_strokes; narrows the type
+        raise InvalidError("ink must be an object")
+    rev = raw.get("rev", 0)
+    if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+        raise InvalidError("rev must be a whole number")
+    seen: dict[str, int] = {}
+    for stroke, given in zip(strokes, raw["strokes"], strict=True):
+        if "id" in given:
+            if not _hex_id(given["id"]):
+                raise InvalidError("stroke id must be 12 lowercase hex characters")
+            stroke["id"] = given["id"]
+        else:
+            key = json.dumps([stroke["color"], stroke["width"], stroke["points"]])
+            seen[key] = seen.get(key, -1) + 1
+            stroke["id"] = stroke_id(dict(stroke), seen[key])
+    return {
+        "strokes": strokes,
+        "erased": _id_list(raw.get("erased")),
+        "ops": _id_list(raw.get("ops")),
+        "rev": rev,
+    }

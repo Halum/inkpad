@@ -1,0 +1,50 @@
+# Ink Pad
+
+A pencil notebook served to the iPad as a web page, where Sajjad writes by hand and Claude later reads and corrects the writing.
+
+## Language
+
+### Writing
+
+**Sheet**:
+One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: Notebook, document, board, worksheet
+
+**Page**:
+One A4 portrait surface of a sheet, with an optional background and the ink on it. _Avoid_: Canvas, slide
+
+**Background**:
+The printed content under a page's ink, taken from a source; blank pages have none. _Avoid_: Template, worksheet
+
+**Ink**:
+Everything written on a page with a pen, by anyone who has the sheet open. _Avoid_: Drawing, annotation, handwriting
+
+**Stroke**:
+One continuous line of ink, from Pencil down to Pencil up; the eraser removes whole strokes. _Avoid_: Path, line
+
+**Scratch-out**:
+A zigzag written back and forth over ink without lifting the Pencil; the strokes it covers are erased and the zigzag itself is not kept. One Undo brings them all back. Can be switched off per device. _Avoid_: Scribble, cross-out
+
+**Device**:
+One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. _Avoid_: Client, user, session
+
+### Getting work in and out
+
+**Inbox**:
+The folder where a source waits before it becomes a sheet. _Avoid_: Upload folder, queue
+
+**Source**:
+The PDF or image file a sheet's backgrounds were made from. _Avoid_: Worksheet, original, upload
+
+**Trash**:
+Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
+
+### Corrections
+
+**Check**:
+Claude reading a sheet's pages and giving feedback on them, in the terminal and optionally as marks. _Avoid_: Review, grading
+
+**Marks**:
+Claude's corrections drawn over a page, kept apart from the ink and shown or hidden as one layer. _Avoid_: Annotations, overlay, comments
+
+**Mark**:
+One red circle, underline or strike (all drawn as a line), or one short label, within the marks. _Avoid_: Correction, note

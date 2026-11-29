@@ -1,0 +1,292 @@
+"""Thin HTTP adapter over the store, plus static files for the page app."""
+
+import ipaddress
+import json
+import logging
+import mimetypes
+import re
+import socket
+from collections.abc import Callable, Iterable
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from inkpad.store import (
+    ConflictError,
+    InvalidError,
+    NotFoundError,
+    Store,
+    StoreError,
+    parse_json,
+)
+
+log = logging.getLogger("inkpad")
+
+APP_DIR = Path(__file__).resolve().parent.parent / "web"
+MAX_BODY = 20 * 1024 * 1024
+CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
+HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
+ID = "[0-9a-f]{12}"
+FILE_RE = re.compile(rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg))")
+
+Handler = Callable[[re.Match[str], object], tuple[int, object]]
+Route = tuple[str, re.Pattern[str], Handler, bool]
+
+
+def _obj(body: object) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise InvalidError("body must be a JSON object")
+    return body
+
+
+def host_only(value: str) -> str | None:
+    """The host name of a Host header with its port removed, or None if malformed."""
+    match = HOST_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    return (match["v6"] or match["name"]).lower().rstrip(".")
+
+
+def allowed_host_names(extra: Iterable[str] = ()) -> frozenset[str]:
+    """Names (besides IP literals) a request may use in its Host header."""
+    own = socket.gethostname().lower()
+    names = {"localhost", own}
+    if "." not in own:
+        names.add(f"{own}.local")
+    names.update(h.strip().lower().rstrip(".") for h in extra if h.strip())
+    return frozenset(names)
+
+
+def host_allowed(value: str, allowed: frozenset[str]) -> bool:
+    host = host_only(value)
+    if host is None:
+        return False
+    if host in allowed:
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def make_handler(
+    store: Store, app_dir: Path, allowed: frozenset[str], request_timeout: float, ws_port: int = 0
+) -> type[BaseHTTPRequestHandler]:
+    root = app_dir.resolve()
+
+    def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
+        return (method, re.compile(pattern), fn, wants_body)
+
+    routes: list[Route] = [
+        route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
+        route("GET", "/api/sheets", lambda m, b: (200, {"sheets": store.list_sheets()})),
+        route(
+            "POST",
+            "/api/sheets",
+            lambda m, b: (201, store.create_sheet(_obj(b).get("name") if b is not None else None)),
+            wants_body=True,
+        ),
+        route(
+            "GET", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, store.get_sheet(m["sheet"]))
+        ),
+        route(
+            "PATCH",
+            f"/api/sheets/(?P<sheet>{ID})",
+            lambda m, b: (200, store.rename_sheet(m["sheet"], _obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route("DELETE", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, _deleted(m["sheet"]))),
+        route(
+            "POST",
+            f"/api/sheets/(?P<sheet>{ID})/pages",
+            lambda m, b: (
+                200,
+                store.add_page(m["sheet"], _obj(b).get("after") if b is not None else None),
+            ),
+        ),
+        route(
+            "DELETE",
+            f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})",
+            lambda m, b: (200, store.delete_page(m["sheet"], m["page"])),
+        ),
+        route(
+            "GET",
+            f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/ink",
+            lambda m, b: (200, store.get_ink(m["sheet"], m["page"])),
+        ),
+        # Ink is written only over the socket. A v1 tab treats 404 as "page deleted" and drops
+        # its unsaved copy, so the old PUT /png path stays known and answers 405 like PUT /ink.
+        route("-", f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/png", lambda m, b: (405, {})),
+    ]
+
+    def _deleted(sheet_id: str) -> dict[str, bool]:
+        store.delete_sheet(sheet_id)
+        return {"ok": True}
+
+    class RequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+        server_version = "InkPad"
+        timeout = request_timeout  # a stalled client must not pin a thread forever
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            log.info("%s %s", self.address_string(), format % args)
+
+        def do_GET(self) -> None:
+            self._handle("GET")
+
+        def do_POST(self) -> None:
+            self._handle("POST")
+
+        def do_PUT(self) -> None:
+            self._handle("PUT")
+
+        def do_PATCH(self) -> None:
+            self._handle("PATCH")
+
+        def do_DELETE(self) -> None:
+            self._handle("DELETE")
+
+        def do_OPTIONS(self) -> None:
+            self._json(405, {"error": "method not allowed"})
+
+        def do_HEAD(self) -> None:
+            self._json(405, {"error": "method not allowed"})
+
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
+            if self.request_version == "HTTP/0.9":  # stdlib omits headers for 0.9
+                self.request_version = "HTTP/1.0"
+            self._json(code, {"error": message or HTTPStatus(code).phrase})
+
+        # -- plumbing -------------------------------------------------------
+
+        def _send(self, status: int, ctype: str, data: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _json(self, status: int, payload: object) -> None:
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            self._send(status, "application/json; charset=utf-8", data)
+
+        def _handle(self, method: str) -> None:
+            try:
+                host = self.headers.get("Host")
+                if host is not None and not host_allowed(host, allowed):
+                    self._json(421, {"error": "unexpected Host header"})
+                    return
+                path = urlsplit(self.path).path
+                if path.startswith("/api/"):
+                    self._api(method, path)
+                elif path.startswith("/files/") and method == "GET":
+                    self._file(path)
+                elif method == "GET":
+                    self._static(path)
+                else:
+                    self._json(405, {"error": "method not allowed"})
+            except ConnectionError:
+                # The client left mid-reply (tab closed, reload, Wi-Fi drop); nobody to answer.
+                log.debug("client disconnected during %s %s", method, self.path)
+                self.close_connection = True
+            except Exception:
+                log.exception("unhandled error")
+                self._json(500, {"error": "internal error"})
+
+        def _api(self, method: str, path: str) -> None:
+            found = [(r, m) for r in routes if (m := r[1].fullmatch(path))]
+            if not found:
+                self._json(404, {"error": "not found"})
+                return
+            hit = next(((r, m) for r, m in found if r[0] == method), None)
+            if hit is None:
+                self._json(405, {"error": "method not allowed"})
+                return
+            (_, _, fn, wants_body), match = hit
+            raw = b""
+            if method != "GET":
+                length_header = self.headers.get("Content-Length")
+                if length_header is not None:
+                    if not CONTENT_LENGTH_RE.fullmatch(length_header):
+                        self._json(400, {"error": "bad Content-Length"})
+                        return
+                    if int(length_header) > MAX_BODY:
+                        self._json(413, {"error": "body too large"})
+                        return
+                    try:
+                        raw = self.rfile.read(int(length_header))
+                    except TimeoutError:
+                        self._json(408, {"error": "request timed out"})
+                        return
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ctype != "application/json":
+                    self._json(415, {"error": "Content-Type must be application/json"})
+                    return
+                if wants_body and length_header is None:
+                    self._json(411, {"error": "Content-Length required"})
+                    return
+            try:
+                body = parse_json(raw) if raw else None
+                status, payload = fn(match, body)
+            except NotFoundError as exc:
+                self._json(404, {"error": str(exc)})
+            except ConflictError as exc:
+                self._json(409, {"error": str(exc)})
+            except InvalidError as exc:
+                self._json(400, {"error": str(exc)})
+            except StoreError as exc:
+                log.error("store error on %s %s: %s", method, path, exc)  # noqa: TRY400
+                self._json(500, {"error": str(exc)})
+            else:
+                self._json(status, payload)
+
+        def _file(self, path: str) -> None:
+            match = FILE_RE.fullmatch(path)
+            try:
+                if match is None:
+                    raise NotFoundError("not found")
+                target = store.background_path(match["sheet"], match["name"])
+                self._send(
+                    200,
+                    "image/png" if target.suffix == ".png" else "image/jpeg",
+                    target.read_bytes(),
+                )
+            except (NotFoundError, FileNotFoundError):
+                self._json(404, {"error": "not found"})
+
+        def _static(self, path: str) -> None:
+            rel = unquote(path).lstrip("/") or "index.html"
+            try:
+                target = (root / rel).resolve()
+            except (OSError, ValueError):
+                self._json(404, {"error": "not found"})
+                return
+            if not target.is_relative_to(root) or not target.is_file():
+                self._json(404, {"error": "not found"})
+                return
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if ctype.startswith("text/"):
+                ctype += "; charset=utf-8"
+            self._send(200, ctype, target.read_bytes())
+
+    return RequestHandler
+
+
+def make_server(
+    store: Store,
+    host: str,
+    port: int,
+    app_dir: Path = APP_DIR,
+    *,
+    allowed_hosts: Iterable[str] = (),
+    timeout: float = 30.0,
+    ws_port: int = 0,
+) -> ThreadingHTTPServer:
+    handler = make_handler(store, app_dir, allowed_host_names(allowed_hosts), timeout, ws_port)
+    return ThreadingHTTPServer((host, port), handler)

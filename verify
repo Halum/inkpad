@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Full local check: lint, format, types, tests with coverage. Exits non-zero on any failure.
+set -euo pipefail
+cd "$(dirname "$0")"
+export TZ=UTC CI=true
+PY=.venv/bin/python
+
+echo "== runtime and dev pins match the venv"
+$PY - <<'PYEOF'
+import importlib.metadata as md, tomllib
+with open("pyproject.toml", "rb") as f:
+    meta = tomllib.load(f)
+pins = [s.split("==") for s in meta["project"]["dependencies"] + meta["dependency-groups"]["dev"]]
+bad = [(n, v, md.version(n)) for n, v in pins if md.version(n) != v]
+assert not bad, f"pinned vs installed: {bad}"
+PYEOF
+echo "== ruff check"
+$PY -m ruff check .
+echo "== ruff format --check"
+$PY -m ruff format --check .
+echo "== mypy --strict"
+$PY -m mypy --strict
+echo "== tsc --noEmit"
+node_modules/.bin/tsc --noEmit
+echo "== pytest (integration + e2e on WebKit and Chromium, coverage)"
+$PY -m pytest
+echo "VERIFY OK"

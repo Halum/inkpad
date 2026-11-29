@@ -1,0 +1,9 @@
+# Scratch-out erases ink
+
+A zigzag over ink erases it, like Scribble on iPad. Page app only: the result is ordinary erase ops, the server and the data layout are unchanged.
+
+- Checked at pen up of a pen stroke (never the eraser tool), only while the Scratch toggle is on. The toggle is on by default, saved per device in localStorage key `inkpad.scratchOut` (the key exists, with value 0, only while it is off). Button name "Scratch out to erase", visible label "Scratch", in the Eraser group so the toolbar stays one row at 820 px; the sheet name ellipsizes instead (min width 0 from 700 px).
+- Zigzag test: the main direction is the principal axis of the stroke's points. Legs run between extremes of the projection on that axis; a reversal needs 20 units of travel back (`SCRATCH_MIN_LEG`), which ignores pen jitter. At least 5 legs (`SCRATCH_MIN_LEGS`), and at least 80 % of them (`SCRATCH_AXIS_SHARE`) within 30 degrees of the axis (`SCRATCH_AXIS_DEG`). A star has legs in five directions, a circle one or two reversals, an "m" or "w" or handwriting too few on-axis legs, so none qualifies.
+- Coverage: the swept area is the stroke's oriented bounding box (along and across the main direction) padded by 12 units (`SCRATCH_PAD`). A stroke on the page is a target when at least half of its points (`SCRATCH_COVER`) lie inside. Grazed strokes stay. With no target the zigzag is ordinary ink.
+- On a scratch-out the scratch stroke is dropped locally and no add op is sent; each target gets the normal erase op. Marks are never touched.
+- A Step now holds a list of strokes (`strokes`). One Undo restores every stroke the scratch erased, its Redo erases them again. A forwarded erase from another device removes that stroke from any step, and a step left with no strokes is dropped (as before for one stroke).

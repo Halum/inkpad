@@ -1,0 +1,11 @@
+# runtime data (sheets, inbox, trash): personal, never committed
+/data/
+.venv
+node_modules
+__pycache__/
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.worktrees/
+.DS_Store

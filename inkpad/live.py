@@ -1,0 +1,249 @@
+"""The two-way WebSocket: marks pushed to open sheets, stroke ops saved and forwarded."""
+
+import contextlib
+import json
+import logging
+import threading
+import time
+from collections import deque
+from http import HTTPStatus
+from urllib.parse import parse_qs, urlsplit
+
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
+from websockets.sync.server import Server, ServerConnection, serve
+
+from inkpad.server import host_allowed, host_only
+from inkpad.store import ID_RE, InvalidError, Json, NotFoundError, Store, StoreError, parse_json
+
+log = logging.getLogger("inkpad")
+
+WATCH_SECONDS = 0.5
+MAX_MESSAGE = 256 * 1024  # one stroke at the 5000-point limit is about 125 KB
+MAX_CONNECTIONS = 32  # two threads and one fd each; Sajjad needs a handful
+MAX_OUTBOUND = 64  # messages waiting for one device; past this it is closed and catches up
+
+Stamp = tuple[int, int] | None  # (mtime_ns, inode) of marks.json, None when absent
+
+
+class Member:
+    """One open socket: its own queue and sender thread, so a slow device delays nobody else."""
+
+    def __init__(self, conn: ServerConnection) -> None:
+        self.conn = conn
+        self._out: deque[str] = deque()
+        self._cond = threading.Condition()
+        self._overflow = False
+        self._closing = False
+        self._stopped = False
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def put(self, text: str) -> None:
+        with self._cond:
+            if self._overflow or self._stopped:
+                return
+            if len(self._out) >= MAX_OUTBOUND:
+                self._overflow = True
+                self._out.clear()
+            else:
+                self._out.append(text)
+            self._cond.notify()
+
+    def finish(self) -> None:
+        """Send what is queued, then close the socket."""
+        with self._cond:
+            self._closing = True
+            self._cond.notify()
+        self._thread.join(timeout=10)
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stopped = True
+            self._cond.notify()
+
+    def _drain(self) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            while True:
+                with self._cond:
+                    while not (self._out or self._overflow or self._closing or self._stopped):
+                        self._cond.wait()
+                    if self._overflow:
+                        code = 1013  # try again later: the reconnect catches up
+                    elif self._out:
+                        code = 0
+                        text = self._out.popleft()
+                    elif self._closing:
+                        code = 1000
+                    else:
+                        return
+                if code:
+                    self.conn.close(code)
+                    return
+                self.conn.send(text)
+
+
+class LiveServer:
+    """A websockets server; each connection's own thread reads its ops and watches its sheet."""
+
+    def __init__(
+        self, store: Store, host: str, port: int, allowed: frozenset[str], http_port: int = 0
+    ) -> None:
+        self.store = store
+        self.allowed = allowed
+        self.http_port = http_port  # the page's own port, for the Origin check
+        self._hub: dict[str, set[Member]] = {}
+        self._hub_lock = threading.Lock()  # taken inside the store lock, never the other way
+        self.server: Server = serve(
+            self._handle,
+            host,
+            port,
+            process_request=self._check,
+            max_size=MAX_MESSAGE,
+            max_queue=4,
+            compression=None,
+            open_timeout=3,  # a client that never finishes the handshake holds a thread
+        )
+        self.port: int = self.server.socket.getsockname()[1]
+
+    def serve_forever(self) -> None:
+        self.server.serve_forever()
+
+    def shutdown(self) -> None:
+        self.server.shutdown()
+
+    def _check(self, conn: ServerConnection, request: Request) -> Response | None:
+        """Refuse other sites' pages (cross-site WebSocket hijacking) and rebound host names."""
+        host = request.headers.get("Host")
+        origin = request.headers.get("Origin")
+        if host is None or origin is None or not host_allowed(host, self.allowed):
+            return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
+        if not self._origin_ok(origin, host):
+            return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
+        if len(self.server.connections) >= MAX_CONNECTIONS:
+            return conn.respond(HTTPStatus.SERVICE_UNAVAILABLE, "too many connections\n")
+        return None
+
+    def _origin_ok(self, origin: str, host: str) -> bool:
+        """Only the page's own origin may write ink: http://<host>:<port> or https://<name>."""
+        parts = urlsplit(origin)
+        origin_host = host_only(parts.netloc)
+        try:
+            port = parts.port
+        except ValueError:
+            return False
+        if origin_host is None:
+            return False
+        if parts.scheme == "https":  # behind tailscale serve on 443, always a listed name
+            return port in (None, 443) and origin_host in self.allowed
+        # Unlike Host, an IP-literal Origin passes only when it is the address the page itself
+        # used, so a page served from any other IP cannot connect.
+        same_host = origin_host in self.allowed or origin_host == host_only(host)
+        return parts.scheme == "http" and port == self.http_port and same_host
+
+    def _stamp(self, sheet_id: str) -> Stamp:
+        try:
+            st = (self.store.sheets / sheet_id / "marks.json").stat()
+        except FileNotFoundError:
+            return None
+        return (st.st_mtime_ns, st.st_ino)
+
+    def _marks(self, sheet_id: str) -> Json | None:
+        """The marks message, gone when the sheet was deleted, None when sheet.json is damaged."""
+        try:
+            marks = self.store.get_sheet(sheet_id)["marks"]
+        except NotFoundError:
+            return {"type": "gone"}
+        except StoreError:
+            return None  # keep the socket, the next change may fix it
+        return {"type": "marks", "sheet": sheet_id, "marks": marks}
+
+    def _handle(self, conn: ServerConnection) -> None:
+        """Blocking here only ever delays this one client; websockets logs any crash."""
+        url = urlsplit(conn.request.path if conn.request else "")
+        sheets = parse_qs(url.query).get("sheet", [])
+        if url.path not in ("/ws", "/ws/") or len(sheets) != 1 or not ID_RE.fullmatch(sheets[0]):
+            conn.close(1008, "expected /ws?sheet=<id>")
+            return
+        with contextlib.suppress(ConnectionClosed):  # the client left: nothing to log
+            self._serve(conn, sheets[0])
+
+    def _serve(self, conn: ServerConnection, sheet_id: str) -> None:
+        stamp = self._stamp(sheet_id)  # before reading, so a change in between is pushed again
+        first = self._marks(sheet_id)
+        member = Member(conn)
+        with self._hub_lock:  # registered before the first message, so no op falls in between
+            self._hub.setdefault(sheet_id, set()).add(member)
+            if first is not None:
+                member.put(json.dumps(first))
+        try:
+            if first == {"type": "gone"}:
+                member.finish()
+                return
+            next_check = time.monotonic() + WATCH_SECONDS
+            while True:
+                try:
+                    raw = conn.recv(timeout=max(0.0, next_check - time.monotonic()))
+                except TimeoutError:
+                    pass
+                else:
+                    self._receive(member, sheet_id, raw)
+                if time.monotonic() < next_check:
+                    continue  # wall-clock checks, so a stream of ops never starves the marks
+                next_check = time.monotonic() + WATCH_SECONDS
+                gone = not (self.store.sheets / sheet_id / "sheet.json").exists()
+                new = self._stamp(sheet_id)
+                if gone or new != stamp:
+                    stamp = new
+                    msg = self._marks(sheet_id)
+                    if msg is not None:
+                        member.put(json.dumps(msg))
+                    if msg == {"type": "gone"}:
+                        member.finish()
+                        return
+        finally:
+            with self._hub_lock:
+                members = self._hub.get(sheet_id, set())
+                members.discard(member)
+                if not members:
+                    self._hub.pop(sheet_id, None)
+            member.stop()
+
+    def _receive(self, member: Member, sheet_id: str, raw: str | bytes) -> None:
+        """Apply one op: ack to the sender, the op to everyone else; a bad op gets an error."""
+        msg: object = None
+        try:
+            msg = parse_json(raw.encode() if isinstance(raw, str) else raw)
+            op_id = self.store.apply_op(
+                sheet_id, msg, lambda op: self._forward(sheet_id, op, member)
+            )
+        except (InvalidError, NotFoundError) as exc:
+            member.put(json.dumps(_error(msg, str(exc))))
+        except StoreError:  # not the op's fault: the device keeps it and sends it again
+            member.put(json.dumps(_error(msg, "not saved", retry=True)))
+        except Exception:
+            log.exception("op failed on sheet %s", sheet_id)
+            member.put(json.dumps(_error(msg, "internal error", retry=True)))
+        else:
+            member.put(json.dumps({"type": "ack", "op": op_id}))
+
+    def _forward(self, sheet_id: str, op: Json, sender: Member) -> None:
+        text = json.dumps(op)
+        with self._hub_lock:
+            for member in self._hub.get(sheet_id, ()):
+                if member is not sender:
+                    member.put(text)
+
+
+def _error(msg: object, reason: str, *, retry: bool = False) -> Json:
+    """An error reply; it names the op id when that is well formed, never echoes the message.
+
+    retry: the server failed to save a good op, so the device keeps it instead of dropping it.
+    """
+    reply: Json = {"type": "error", "error": reason}
+    if retry:
+        reply["retry"] = True
+    op_id = msg.get("op") if isinstance(msg, dict) else None
+    if isinstance(op_id, str) and ID_RE.fullmatch(op_id):
+        reply["op"] = op_id
+    return reply

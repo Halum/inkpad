@@ -1,0 +1,106 @@
+# Ink Pad
+
+A pencil notebook for the iPad that runs as a web page from a small server you host. You write by hand with the Apple Pencil (or an Android stylus); every stroke is saved on the server, page by page, as JSON and as a PNG. An AI assistant such as Claude (or a teacher, or a script) reads those PNGs, checks the handwriting, and writes corrections back as a red layer that appears on the iPad within a second.
+
+It was built for practising a language by hand: drop a worksheet PDF into the inbox, write the answers on the iPad, ask Claude to check them.
+
+## Features
+
+- Sheets of A4 pages, blank or made from a PDF or image dropped into `data/inbox/`
+- Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
+- Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
+- Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
+- The server draws each page PNG itself, so what the checker reads always matches the saved ink
+- Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
+
+## How it fits together
+
+```
+iPad Safari  --HTTPS-->  proxy (Tailscale serve, Cloudflare Tunnel, ...)  -->  ./run  (HTTP :8000, WebSocket :8001)
+                                                                                 |
+                                                                              data/   sheets, page PNGs, ink, marks
+                                                                                 |
+                                                         checker reads <pageId>.png, writes marks.json
+```
+
+The server is Python (standard library plus `websockets` and `Pillow`); the page app is plain HTML, CSS and JavaScript with no build step. The data layout, the socket protocol and how to write marks are documented in [AGENTS.md](AGENTS.md); words like sheet, page, stroke and marks are defined in [GLOSSARY.md](GLOSSARY.md); design decisions are in [docs/adr/agent/](docs/adr/agent/).
+
+## Requirements
+
+- Python 3.12 or newer
+- `pdftoppm` from poppler, for PDF imports (`brew install poppler` or `apt install poppler-utils`)
+- For development only: Node.js (TypeScript check) and Playwright browsers
+
+## Run it
+
+```bash
+git clone https://github.com/Halum/inkpad.git
+cd inkpad
+python3 -m venv .venv
+.venv/bin/pip install websockets==17.4 Pillow==13.0.0
+./run
+```
+
+The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps everything in `./data`. Settings, all optional:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INKPAD_PORT` | 8000 | HTTP port |
+| `INKPAD_WS_PORT` | 8001 | WebSocket port |
+| `INKPAD_DATA` | `./data` | data folder |
+| `INKPAD_HOST` | 0.0.0.0 | address to bind |
+| `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
+
+## Open it on the iPad
+
+iPad Safari needs HTTPS, so put a proxy in front that sends `/ws` to port 8001 and everything else to port 8000, and list the name you use in `INKPAD_ALLOWED_HOSTS`.
+
+With Tailscale on the server machine:
+
+```bash
+tailscale serve --bg 8000
+tailscale serve --bg --set-path /ws http://127.0.0.1:8001/ws
+INKPAD_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net ./run
+```
+
+With a Cloudflare Tunnel, two ingress rules, the `/ws` one first:
+
+```yaml
+ingress:
+  - hostname: ink.example.com
+    path: ^/ws
+    service: http://localhost:8001
+  - hostname: ink.example.com
+    service: http://localhost:8000
+```
+
+then `INKPAD_ALLOWED_HOSTS=ink.example.com ./run`.
+
+## Security
+
+There is no login. Anyone who can reach the server can read, write and delete every sheet. The server refuses foreign Host headers (DNS rebinding) and cross-site WebSocket connections, caps socket counts and message sizes, and never deletes data (deleting moves it to `data/trash/`), but access control is up to you: keep it on a private network such as a tailnet, or put an authenticating proxy (for example Cloudflare Access) in front of a public name.
+
+## Check a page (for Claude or any checker)
+
+1. Read `data/sheets/<sheetId>/<pageId>.png`: the background plus the handwriting, without marks.
+2. Write `data/sheets/<sheetId>/marks.json` (write a `.tmp-` file in the same folder, then rename it over), for example:
+
+```json
+{ "pages": { "<pageId>": [
+  { "kind": "stroke", "points": [[300, 480], [520, 480]], "width": 4 },
+  { "kind": "label", "x": 540, "y": 490, "text": "ist (sein)", "size": 32 }
+] } }
+```
+
+Coordinates are page units, 1240 x 1754 (A4 at 150 dpi), origin top left. Open devices show the marks within about a second. Full rules in [AGENTS.md](AGENTS.md).
+
+## Development
+
+```bash
+.venv/bin/pip install websockets==17.4 Pillow==13.0.0 pytest==9.2.0 pytest-cov==7.1.0 ruff==0.17.6 mypy==2.4.1 playwright==1.65.2
+.venv/bin/python -m playwright install webkit chromium
+npm install
+./verify
+```
+
+`./verify` runs ruff, ruff format, mypy --strict, `tsc --noEmit`, and the integration and end-to-end tests (WebKit and Chromium) with at least 80% coverage. CI runs the same script on every push.

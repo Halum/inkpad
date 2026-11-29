@@ -1,0 +1,1091 @@
+// Ink Pad page app: hash routes #/ (sheet list) and #/sheet/<id>. No build step.
+
+const W = 1240;
+const H = 1754;
+const MAX_LIVE = 6;
+const PEN_SIZES = { thin: 3, medium: 6, thick: 10 };
+const ERASE_RADIUS = 16;
+const MAX_POINTS = 5000; // the server rejects longer strokes
+const COLORS = { black: "#111111", blue: "#1a4fd6", red: "#c00000" };
+const PEN_NAMES = { black: "Black pen", blue: "Blue pen", red: "Red pen" };
+const MARK_COLOR = "rgba(255, 23, 68, 0.85)";
+// Scratch-out detection (agent ADR 0013): a zigzag along one axis over existing ink.
+const SCRATCH_MIN_LEGS = 5; // legs between direction reversals (4 reversals)
+const SCRATCH_MIN_LEG = 20; // a reversal needs this much travel back along the axis, in page units
+const SCRATCH_AXIS_DEG = 30; // a leg counts as on-axis within this angle of the main direction
+const SCRATCH_AXIS_SHARE = 0.8; // share of legs that must be on-axis
+const SCRATCH_COVER = 0.5; // share of a stroke's points inside the swept box for it to be a target
+const SCRATCH_PAD = 12; // the swept box grows by this much on every side
+
+/** @typedef {"black" | "blue" | "red"} PenColor */
+/** @typedef {{ id: string, color: PenColor, width: number, points: number[][] }} Stroke */
+/** @typedef {{ kind: "stroke", points: number[][], width?: number } | { kind: "label", x: number, y: number, text: string, size?: number }} Mark */
+/** One Undo or Redo entry: something this device did. */
+/** @typedef {{ type: "add" | "erase", pageId: string, strokes: Stroke[] }} Step */
+/**
+ * An op on the socket. From this device it carries an op id; forwarded ops from others do not.
+ * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Stroke } | { type: "erase", op?: string, page: string, id: string }} OpMsg
+ */
+/**
+ * @typedef {object} PageState
+ * @property {string} id
+ * @property {string} sheetId
+ * @property {string | null} background
+ * @property {Stroke[]} strokes
+ * @property {Set<string>} erased ids of strokes erased on this page, so a late add stays out
+ * @property {boolean} loaded
+ * @property {object | null} loading token of the ink GET in flight
+ * @property {OpMsg[] | null} buffer forwarded ops, and own ops acked, while that GET was in flight
+ * @property {Stroke | null} active the stroke being written
+ * @property {(() => void) | null} onGone
+ * @property {boolean} dropped
+ * @property {HTMLElement | null} el
+ * @property {HTMLCanvasElement | null} canvas
+ * @property {HTMLImageElement | null} img
+ * @property {HTMLElement | null} caption
+ */
+/**
+ * @typedef {object} Session
+ * @property {string} id
+ * @property {PageState[]} pages
+ * @property {Record<string, Mark[]>} marks
+ * @property {PenColor | "eraser"} tool
+ * @property {boolean} marksOn
+ * @property {Step[]} undo
+ * @property {Step[]} redo
+ * @property {Set<PageState>} visible
+ * @property {IntersectionObserver | null} observer
+ * @property {boolean} live the socket is open and its first message arrived
+ * @property {string | null} refused why the server refused this device's last op
+ * @property {(msg: OpMsg) => void} send
+ * @property {() => void} refreshTools
+ * @property {() => void} stopLive
+ */
+
+/** @typedef {{ id: string, background: string | null }} PageReply */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]> }} SheetReply */
+/** @typedef {{ id: string, name: string, updated: string, pageCount: number }} SheetSummary */
+/** @typedef {{ strokes: Stroke[], erased: string[], rev: number }} InkReply */
+
+class ApiError extends Error {
+  /** @param {string} message @param {number} status */
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * @param {string} method
+ * @param {string} path
+ * @param {unknown} [body]
+ * @returns {Promise<unknown>}
+ */
+async function api(method, path, body) {
+  /** @type {RequestInit} */
+  const init = { method };
+  if (method !== "GET") init.headers = { "Content-Type": "application/json" };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  const reply = await fetch(path, init);
+  if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
+  return reply.json();
+}
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, string>} [attrs]
+ * @param {...(Node | string)} kids
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  el.append(...kids);
+  return el;
+}
+
+/** @param {string} id @returns {HTMLElement} */
+function byId(id) {
+  const el = document.getElementById(id);
+  if (!el) throw new Error("missing #" + id);
+  return el;
+}
+
+const bar = byId("bar");
+const view = byId("screen");
+const statusEl = h("div", { id: "status", role: "status" });
+
+// ---------------------------------------------------------------- save status
+
+/** Ops this device sent that the server has not acked yet, per sheet, in send order. */
+/** @type {Map<string, Map<string, OpMsg>>} */
+const queues = new Map();
+/** @param {string} sheetId */
+function queueOf(sheetId) {
+  let q = queues.get(sheetId);
+  if (!q) queues.set(sheetId, (q = new Map()));
+  return q;
+}
+
+function refreshStatus() {
+  const waiting = current ? queueOf(current.id).size : 0;
+  const state = current?.refused ? "rejected" : waiting ? "saving" : "saved";
+  statusEl.dataset.state = state;
+  statusEl.textContent = state === "rejected" ? "Not saved: " + current?.refused : state === "saving" ? "Saving" : "Saved";
+}
+
+// ------------------------------------------------------------------ rendering
+
+/** @param {number[]} pt */
+function pressureOf(pt) {
+  const raw = pt[2];
+  if (raw === undefined || raw === 0) return 0.5;
+  return Math.min(1, Math.max(0, raw));
+}
+
+/** @param {CanvasRenderingContext2D} ctx @param {Stroke[]} strokes */
+function drawStrokes(ctx, strokes) {
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const stroke of strokes) {
+    ctx.strokeStyle = ctx.fillStyle = COLORS[stroke.color];
+    const pts = stroke.points;
+    const first = pts[0];
+    if (!first) continue;
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(first[0] ?? 0, first[1] ?? 0, (stroke.width * (0.3 + 1.4 * pressureOf(first))) / 2, 0, 7);
+      ctx.fill();
+      continue;
+    }
+    for (let i = 1; i < pts.length; i++) drawSegment(ctx, stroke, /** @type {number[]} */ (pts[i - 1]), /** @type {number[]} */ (pts[i]));
+  }
+}
+
+/** @param {CanvasRenderingContext2D} ctx @param {Stroke} stroke @param {number[]} a @param {number[]} b */
+function drawSegment(ctx, stroke, a, b) {
+  ctx.strokeStyle = COLORS[stroke.color];
+  ctx.lineWidth = stroke.width * (0.3 + 1.4 * pressureOf(b));
+  ctx.beginPath();
+  ctx.moveTo(a[0] ?? 0, a[1] ?? 0);
+  ctx.lineTo(b[0] ?? 0, b[1] ?? 0);
+  ctx.stroke();
+}
+
+/** @param {CanvasRenderingContext2D} ctx @param {Mark[]} marks */
+function drawMarks(ctx, marks) {
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const mark of marks) {
+    if (mark.kind === "stroke") {
+      ctx.strokeStyle = MARK_COLOR;
+      ctx.lineWidth = mark.width ?? 4;
+      ctx.beginPath();
+      mark.points.forEach((pt, i) => (i ? ctx.lineTo(pt[0] ?? 0, pt[1] ?? 0) : ctx.moveTo(pt[0] ?? 0, pt[1] ?? 0)));
+      ctx.stroke();
+    } else {
+      ctx.font = "600 " + (mark.size ?? 32) + "px sans-serif";
+      ctx.textBaseline = "alphabetic";
+      ctx.lineWidth = Math.max(4, (mark.size ?? 32) / 5);
+      ctx.strokeStyle = "#ffffff";
+      ctx.strokeText(mark.text, mark.x, mark.y);
+      ctx.fillStyle = MARK_COLOR;
+      ctx.fillText(mark.text, mark.x, mark.y);
+    }
+  }
+}
+
+/** @param {Session} s @param {PageState} p */
+function redraw(s, p) {
+  const ctx = p.canvas?.getContext("2d");
+  if (!p.canvas || !ctx) return;
+  ctx.clearRect(0, 0, W, H);
+  drawStrokes(ctx, p.strokes);
+  if (s.marksOn) drawMarks(ctx, s.marks[p.id] ?? []);
+}
+
+// ---------------------------------------------------------------------- ops
+
+const inkUrl = (/** @type {PageState} */ p) => "/api/sheets/" + p.sheetId + "/pages/" + p.id + "/ink";
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Queue an op of this device and send it if the socket is live; it is resent until acked. */
+/** @param {Session} s @param {OpMsg} msg */
+function sendOp(s, msg) {
+  msg.op = newId();
+  queueOf(s.id).set(msg.op, msg);
+  s.send(msg);
+  refreshStatus();
+}
+
+/**
+ * Apply an op to a page in memory by the server's rules: an add of a known or erased id, a
+ * restore of a stroke already shown and an erase of an unknown id change nothing.
+ * @param {PageState} p @param {OpMsg} msg @returns {boolean} true when the page changed
+ */
+function applyOp(p, msg) {
+  if (msg.type === "erase") {
+    const i = p.strokes.findIndex((st) => st.id === msg.id);
+    if (i < 0) return false;
+    p.strokes.splice(i, 1);
+    p.erased.add(msg.id);
+    return true;
+  }
+  const { stroke } = msg;
+  if (p.strokes.some((st) => st.id === stroke.id)) return false;
+  if (msg.type === "add" && p.erased.has(stroke.id)) return false;
+  p.erased.delete(stroke.id);
+  p.strokes.push(stroke); // a restored stroke is drawn last, as on the server
+  return true;
+}
+
+/** Another device erased a stroke: Undo or Redo here must not bring it back. */
+/** @param {Session} s @param {string} id */
+function dropSteps(s, id) {
+  const without = (/** @type {Step[]} */ steps) => {
+    for (const st of steps) st.strokes = st.strokes.filter((x) => x.id !== id);
+    return steps.filter((st) => st.strokes.length);
+  };
+  s.undo = without(s.undo);
+  s.redo = without(s.redo);
+  s.refreshTools();
+}
+
+/** @param {Session} s @param {PageState} p @param {OpMsg} msg */
+function applyRemote(s, p, msg) {
+  const changed = applyOp(p, msg);
+  if (changed && msg.type === "erase") dropSteps(s, msg.id);
+  return changed;
+}
+
+/** An op forwarded from another device. */
+/** @param {Session} s @param {OpMsg} msg */
+function onRemoteOp(s, msg) {
+  const p = s.pages.find((q) => q.id === msg.page);
+  if (!p) return;
+  if (p.buffer) p.buffer.push(msg); // replayed on top of the GET reply
+  else if (p.loaded && applyRemote(s, p, msg)) redraw(s, p);
+}
+
+/**
+ * Read a page's ink while the socket is live. Ops forwarded meanwhile are buffered and replayed
+ * on top of the reply, then this device's unacked ops, so no stroke falls in between.
+ * @param {Session} s @param {PageState} p
+ */
+function fetchInk(s, p) {
+  const token = {};
+  p.loading = token;
+  p.buffer = [];
+  api("GET", inkUrl(p))
+    .then((reply) => {
+      if (p.loading !== token) return; // a newer read superseded this one
+      const ink = /** @type {InkReply} */ (reply);
+      const buffered = p.buffer ?? [];
+      p.loading = null;
+      p.buffer = null;
+      p.strokes = ink.strokes;
+      p.erased = new Set(ink.erased);
+      for (const msg of buffered) if (msg.op) applyOp(p, msg); else applyRemote(s, p, msg); // own acked ops carry their op id
+      for (const msg of queueOf(s.id).values()) if (msg.page === p.id) applyOp(p, msg);
+      if (p.active && !p.strokes.includes(p.active)) p.strokes.push(p.active);
+      p.loaded = true;
+      if (p.el) p.el.dataset.ink = "loaded";
+      redraw(s, p);
+    })
+    .catch((err) => {
+      if (p.loading !== token) return;
+      p.loading = null;
+      p.buffer = null;
+      if (err instanceof ApiError && err.status === 404) {
+        p.dropped = true; // deleted elsewhere: nothing to retry
+        p.onGone?.();
+        return;
+      }
+      if (p.el) p.el.dataset.ink = "error";
+      window.setTimeout(() => {
+        if (current === s && s.live && p.canvas && !p.loading && !p.dropped) fetchInk(s, p);
+      }, 3000);
+    });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") penDown = false; // the pen's pointerup may never arrive
+});
+window.addEventListener("pagehide", () => {
+  penDown = false;
+});
+
+// ----------------------------------------------------------------- sheet view
+
+/** @param {unknown} err */
+const errorText = (err) => String(err instanceof Error ? err.message : err);
+
+/** Wrap a click handler so a failed request tells the user instead of vanishing. */
+/** @param {() => Promise<void>} fn */
+const guarded = (fn) => async () => {
+  try {
+    await fn();
+  } catch (err) {
+    alert(errorText(err));
+  }
+};
+
+let route = 0;
+/** @type {Session | null} */
+let current = null;
+
+const PEN_MODE_KEY = "inkpad.penMode";
+let penMode = false;
+try {
+  penMode = localStorage.getItem(PEN_MODE_KEY) === "1";
+} catch {
+  /* storage blocked: pen mode lasts for the session only */
+}
+/** Shown in the sheet toolbar while pen mode is on; a tap turns it off. */
+const penModeButton = h("button", { type: "button", "aria-pressed": "true" }, "Pen mode");
+penModeButton.addEventListener("click", () => setPenMode(false));
+
+/** @param {boolean} on */
+function setPenMode(on) {
+  penMode = on;
+  document.body.classList.toggle("pen-mode", on);
+  penModeButton.classList.toggle("hidden", !on);
+  try {
+    if (on) localStorage.setItem(PEN_MODE_KEY, "1");
+    else localStorage.removeItem(PEN_MODE_KEY);
+  } catch {
+    /* session only */
+  }
+}
+document.body.classList.toggle("pen-mode", penMode);
+penModeButton.classList.toggle("hidden", !penMode);
+
+const SCRATCH_KEY = "inkpad.scratchOut";
+let scratchOut = true; // on by default, saved per device like pen mode and pen size
+try {
+  scratchOut = localStorage.getItem(SCRATCH_KEY) !== "0";
+} catch {
+  /* storage blocked: on */
+}
+
+/** @typedef {keyof typeof PEN_SIZES} PenSize */
+const PEN_SIZE_KEY = "inkpad.penSize";
+/** @type {PenSize} */
+let penSize = "thin";
+try {
+  const saved = localStorage.getItem(PEN_SIZE_KEY);
+  if (saved && saved in PEN_SIZES) penSize = /** @type {PenSize} */ (saved);
+} catch {
+  /* storage blocked: thin */
+}
+
+/**
+ * The Pencil's latest touch while it touches the screen: iPad PointerEvent.pressure is a constant 0.12,
+ * Touch.force is real. The floor 0.01 keeps a light touch from reading as 0, which means "no pressure".
+ * @type {{ force: number, x: number, y: number } | null}
+ */
+let stylus = null;
+/** @param {TouchEvent} e */
+function readStylus(e) {
+  const t = Array.from(e.touches).find((t) => "touchType" in t && t.touchType === "stylus");
+  stylus = t ? { force: Math.round(Math.min(1, Math.max(0.01, t.force)) * 100) / 100, x: t.clientX, y: t.clientY } : null;
+}
+
+/** iPad marks Pencil touches (touchType "stylus"): there a cancelled stroke is a system gesture. */
+let stylusSeen = false;
+/** The pen is touching the screen anywhere; cleared wherever it lifts. */
+let penDown = false;
+document.addEventListener(
+  "touchstart",
+  (e) => {
+    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") stylusSeen = true;
+    if (stylusSeen && penMode) setPenMode(false); // iPad: fingers never draw, pen mode is not needed
+  },
+  { capture: true, passive: true },
+);
+document.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "pen") penDown = true;
+}, true);
+const penLifted = (/** @type {PointerEvent} */ e) => {
+  if (e.pointerType === "pen") penDown = false;
+};
+document.addEventListener("pointerup", penLifted, true);
+document.addEventListener("pointercancel", penLifted, true);
+
+/** @param {Session} s @param {PageState} p */
+function makeLive(s, p) {
+  if (p.canvas || !p.el) return;
+  const canvas = h("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  p.canvas = canvas;
+  p.el.append(canvas);
+  if (p.background) {
+    const img = h("img", { alt: "", src: "/files/" + p.sheetId + "/" + p.background });
+    p.img = img;
+    p.el.prepend(img);
+  }
+  redraw(s, p);
+  if (s.live && !p.loaded && !p.loading) fetchInk(s, p); // else the socket's first message does it
+}
+
+/** @param {PageState} p */
+function freeCanvas(p) {
+  if (p.canvas) {
+    p.canvas.width = 0;
+    p.canvas.height = 0;
+    p.canvas.remove();
+    p.canvas = null;
+  }
+  p.img?.remove();
+  p.img = null;
+}
+
+/** @param {Session} s */
+function reconcile(s) {
+  const mid = window.innerHeight / 2;
+  const near = [...s.visible]
+    .filter((p) => p.el)
+    .sort((a, b) => dist(a, mid) - dist(b, mid))
+    .slice(0, MAX_LIVE);
+  for (const p of s.pages) if (!near.includes(p)) freeCanvas(p);
+  for (const p of near) makeLive(s, p);
+}
+/** @param {PageState} p @param {number} mid */
+function dist(p, mid) {
+  const r = p.el?.getBoundingClientRect();
+  return r ? Math.abs((r.top + r.bottom) / 2 - mid) : Infinity;
+}
+
+/** @param {number[]} pt @param {number[][]} pts */
+function nearStroke(pt, pts) {
+  const [px = 0, py = 0] = pt;
+  for (let i = 0; i < pts.length; i++) {
+    const [ax = 0, ay = 0] = pts[i] ?? [];
+    const [bx = ax, by = ay] = pts[i + 1] ?? pts[i] ?? [];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+    if (Math.hypot(px - (ax + t * dx), py - (ay + t * dy)) <= ERASE_RADIUS) return true;
+  }
+  return false;
+}
+
+/**
+ * The strokes a scratch-out erases: [] when pts is not a zigzag along one axis or covers no ink.
+ * @param {number[][]} pts @param {Stroke[]} others
+ * @returns {Stroke[]}
+ */
+function scratchTargets(pts, others) {
+  if (pts.length < 2) return [];
+  const n = pts.length;
+  const mx = pts.reduce((a, q) => a + (q[0] ?? 0), 0) / n;
+  const my = pts.reduce((a, q) => a + (q[1] ?? 0), 0) / n;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const q of pts) {
+    const dx = (q[0] ?? 0) - mx, dy = (q[1] ?? 0) - my;
+    sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+  }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const ux = Math.cos(th), uy = Math.sin(th); // main direction; the normal is (-uy, ux)
+  const along = (/** @type {number[]} */ q) => ((q[0] ?? 0) - mx) * ux + ((q[1] ?? 0) - my) * uy;
+  const across = (/** @type {number[]} */ q) => -((q[0] ?? 0) - mx) * uy + ((q[1] ?? 0) - my) * ux;
+  // Legs run between extremes of the axis projection; a reversal needs SCRATCH_MIN_LEG of travel back.
+  /** @type {number[][]} */
+  const legs = [];
+  let from = /** @type {number[]} */ (pts[0]), ext = from, dir = 0;
+  for (const q of pts) {
+    const d = along(q) - along(ext);
+    if (dir === 0 ? Math.abs(d) >= SCRATCH_MIN_LEG : d * dir > 0) { dir = Math.sign(d); ext = q; }
+    else if (dir !== 0 && -d * dir >= SCRATCH_MIN_LEG) {
+      legs.push([(ext[0] ?? 0) - (from[0] ?? 0), (ext[1] ?? 0) - (from[1] ?? 0)]);
+      from = ext; ext = q; dir = -dir;
+    }
+  }
+  legs.push([(ext[0] ?? 0) - (from[0] ?? 0), (ext[1] ?? 0) - (from[1] ?? 0)]);
+  if (legs.length < SCRATCH_MIN_LEGS) return [];
+  const cos = Math.cos((SCRATCH_AXIS_DEG * Math.PI) / 180);
+  const onAxis = legs.filter(([x = 0, y = 0]) => Math.abs(x * ux + y * uy) >= cos * Math.hypot(x, y)).length;
+  if (onAxis < SCRATCH_AXIS_SHARE * legs.length) return [];
+  const a = pts.map(along), c = pts.map(across);
+  const [a0, a1] = [Math.min(...a) - SCRATCH_PAD, Math.max(...a) + SCRATCH_PAD];
+  const [c0, c1] = [Math.min(...c) - SCRATCH_PAD, Math.max(...c) + SCRATCH_PAD];
+  return others.filter((st) => {
+    const inside = st.points.filter((q) => along(q) >= a0 && along(q) <= a1 && across(q) >= c0 && across(q) <= c1).length;
+    return inside >= SCRATCH_COVER * st.points.length;
+  });
+}
+
+/** @param {Session} s @param {PageState} p @param {number[]} pt */
+function eraseAt(s, p, pt) {
+  let hit = false;
+  for (let i = p.strokes.length - 1; i >= 0; i--) {
+    const stroke = /** @type {Stroke} */ (p.strokes[i]);
+    if (!nearStroke(pt, stroke.points)) continue;
+    applyOp(p, { type: "erase", page: p.id, id: stroke.id });
+    s.undo.push({ type: "erase", pageId: p.id, strokes: [stroke] });
+    sendOp(s, { type: "erase", page: p.id, id: stroke.id });
+    hit = true;
+  }
+  if (hit) {
+    s.redo.length = 0;
+    redraw(s, p);
+    s.refreshTools();
+  }
+}
+
+/** @param {Session} s @param {PageState} p @param {HTMLElement} el */
+function attachDrawing(s, p, el) {
+  /** @type {{ id: number, stroke: Stroke | null } | null} */
+  let active = null;
+
+  /** Client position of the last recorded point, to match it with the stylus touch that belongs to it. */
+  let lastXY = [0, 0];
+  /** The last point is a pen point recorded before any stylus reading: the next stylus touch gives its force. */
+  let pending = false;
+  /** @param {PointerEvent} e @returns {number[]} */
+  const point = (e) => {
+    const rect = el.getBoundingClientRect();
+    const round = (/** @type {number} */ v) => Math.round(v * 10) / 10;
+    lastXY = [e.clientX, e.clientY];
+    const pen = e.pointerType === "pen";
+    pending = pen && !stylus;
+    const raw = Math.round(e.pressure * 100) / 100;
+    // The 0.01 floor keeps a light pen from reading as 0, which means "no pressure".
+    const pressure = pen && stylus ? stylus.force : pen && e.pressure > 0 ? Math.max(0.01, raw) : raw;
+    return [round(((e.clientX - rect.left) * W) / rect.width), round(((e.clientY - rect.top) * H) / rect.height), pressure];
+  };
+
+  /** @param {Stroke} stroke */
+  const commit = (stroke) => {
+    s.undo.push({ type: "add", pageId: p.id, strokes: [stroke] });
+    s.redo.length = 0;
+    sendOp(s, { type: "add", page: p.id, stroke });
+    s.refreshTools();
+  };
+
+  /** @param {PointerEvent} e */
+  const extend = (e) => {
+    const cur = active;
+    if (!cur) return;
+    // All coalesced samples share the latest stylus force: touches carry one force per frame.
+    const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+    for (const ev of events.length ? events : [e]) {
+      const pt = point(ev);
+      const stroke = cur.stroke;
+      if (!stroke) {
+        eraseAt(s, p, pt);
+        continue;
+      }
+      const pts = stroke.points;
+      const prev = pts[pts.length - 1];
+      pts.push(pt);
+      const ctx = p.canvas?.getContext("2d");
+      if (ctx && prev) {
+        ctx.lineCap = "round";
+        drawSegment(ctx, stroke, prev, pt);
+      }
+      if (pts.length >= MAX_POINTS) {
+        // Too long for the server: close this stroke and continue from its last point.
+        commit(stroke);
+        cur.stroke = { id: newId(), color: stroke.color, width: stroke.width, points: [pt] };
+        p.strokes.push(cur.stroke);
+        p.active = cur.stroke;
+      }
+    }
+  };
+
+  /** Pen mode: the canvases own all touches, so fingers scroll by script. */
+  /** @type {{ id: number, x: number, y: number } | null} */
+  let finger = null;
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" && penMode) finger = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!finger || e.pointerId !== finger.id || penDown || active) return; // a palm while writing
+    window.scrollBy(finger.x - e.clientX, finger.y - e.clientY);
+    finger.x = e.clientX;
+    finger.y = e.clientY;
+  });
+  const fingerUp = (/** @type {PointerEvent} */ e) => {
+    if (finger && e.pointerId === finger.id) finger = null;
+  };
+  el.addEventListener("pointerup", fingerUp);
+  el.addEventListener("pointercancel", fingerUp);
+  el.addEventListener("pointerdown", (e) => {
+    if (active || e.pointerType === "touch" || !p.loaded || !p.canvas) return;
+    e.preventDefault();
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic pointers cannot be captured */
+    }
+    if (s.tool === "eraser") {
+      active = { id: e.pointerId, stroke: null };
+      eraseAt(s, p, point(e));
+      return;
+    }
+    /** @type {Stroke} */
+    const stroke = { id: newId(), color: s.tool, width: PEN_SIZES[penSize], points: [point(e)] };
+    p.strokes.push(stroke);
+    p.active = stroke;
+    active = { id: e.pointerId, stroke };
+    redraw(s, p);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!active || e.pointerId !== active.id || e.buttons === 0) return;
+    e.preventDefault();
+    extend(e);
+  });
+  /** @param {PointerEvent} e */
+  const finish = (e) => {
+    if (!active || e.pointerId !== active.id) return;
+    // Android: the browser took the stroke for a pan. Never on iPad, where it means a system gesture.
+    if (e.type === "pointercancel" && e.pointerType === "pen" && !stylusSeen) setPenMode(true);
+    const { stroke } = active;
+    active = null;
+    p.active = null;
+    if (stroke) {
+      const hit = scratchOut ? scratchTargets(stroke.points, p.strokes.filter((x) => x !== stroke)) : [];
+      if (hit.length) {
+        p.strokes.splice(p.strokes.indexOf(stroke), 1); // the scratch itself is never saved
+        for (const t of hit) {
+          applyOp(p, { type: "erase", page: p.id, id: t.id });
+          sendOp(s, { type: "erase", page: p.id, id: t.id });
+        }
+        s.undo.push({ type: "erase", pageId: p.id, strokes: hit });
+        s.redo.length = 0;
+        s.refreshTools();
+      } else commit(stroke);
+      redraw(s, p); // keeps the marks on top of the new ink
+    }
+  };
+  el.addEventListener("pointerup", finish);
+  el.addEventListener("pointercancel", finish);
+  el.addEventListener("lostpointercapture", penLifted);
+
+  // The Pencil must never scroll the page; fingers keep native scrolling. iOS marks stylus touches
+  // (touchType); Android Chrome does not, but fires pointerdown (pointerType "pen") before touchstart.
+  /** @param {TouchEvent} e */
+  const blockStylus = (e) => {
+    readStylus(e);
+    // The pointer event may come before its touch: give the point recorded at this spot (or with no
+    // stylus reading yet) the touch's force. The live segment keeps its provisional width until the
+    // redraw when the stroke ends.
+    const last = active?.stroke?.points.at(-1);
+    const near = stylus && Math.abs(stylus.x - (lastXY[0] ?? 0)) <= 1 && Math.abs(stylus.y - (lastXY[1] ?? 0)) <= 1;
+    if (last && stylus && (pending || near)) {
+      last[2] = stylus.force;
+      pending = false;
+    }
+    if (penDown) e.preventDefault();
+    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") e.preventDefault();
+  };
+  el.addEventListener("touchstart", blockStylus, { passive: false });
+  el.addEventListener("touchmove", blockStylus, { passive: false });
+  el.addEventListener("touchend", readStylus);
+  el.addEventListener("touchcancel", readStylus);
+}
+
+/** @param {Session} s */
+function renumber(s) {
+  s.pages.forEach((p, i) => {
+    const label = p.caption?.querySelector("span");
+    if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
+    const [add, del] = p.caption?.querySelectorAll("button") ?? [];
+    add?.setAttribute("aria-label", "Add page after page " + (i + 1));
+    if (del) {
+      del.setAttribute("aria-label", "Delete page " + (i + 1));
+      /** @type {HTMLButtonElement} */ (del).disabled = s.pages.length === 1;
+    }
+  });
+}
+
+/** @param {Session} s @param {PageState} p */
+function removeOps(s, p) {
+  s.undo = s.undo.filter((op) => op.pageId !== p.id);
+  s.redo = s.redo.filter((op) => op.pageId !== p.id);
+}
+
+/** @param {Session} s @param {PageState} p @param {HTMLElement} list @param {Element} [prev] the slot to follow, default the end */
+function addPageEl(s, p, list, prev) {
+  const el = h("div", { class: "page" });
+  if (p.loaded) el.dataset.ink = "loaded";
+  const del = h("button", { type: "button", class: "danger" }, "Delete page");
+  const add = h("button", { type: "button" }, "Add page");
+  const caption = h("div", { class: "caption" }, h("span"), h("div", { class: "actions" }, add, del));
+  p.el = el;
+  p.caption = caption;
+  const slot = h("div", { class: "slot" }, el, caption);
+  if (prev) prev.after(slot);
+  else list.append(slot);
+  attachDrawing(s, p, el);
+  add.addEventListener("click", async () => {
+    let reply;
+    try {
+      reply = /** @type {SheetReply} */ (await api("POST", "/api/sheets/" + p.sheetId + "/pages", { after: p.id }));
+    } catch (err) {
+      alert(errorText(err));
+      return;
+    }
+    // Position comes from p, not the reply's index: other devices may have changed the sheet.
+    const raw = reply.pages[reply.pages.findIndex((r) => r.id === p.id) + 1];
+    const slot = p.el?.parentElement;
+    if (!raw || !slot || current !== s || s.pages.some((q) => q.id === raw.id)) return;
+    const q = newPage(raw, p.sheetId);
+    q.loaded = true;
+    s.pages.splice(s.pages.indexOf(p) + 1, 0, q);
+    addPageEl(s, q, list, slot);
+    renumber(s);
+  });
+  del.addEventListener("click", async () => {
+    const n = s.pages.indexOf(p) + 1;
+    if (!confirm("Delete page " + n + "? It moves to the trash folder.")) return;
+    try {
+      await api("DELETE", "/api/sheets/" + p.sheetId + "/pages/" + p.id);
+    } catch (err) {
+      alert(errorText(err));
+      return;
+    }
+    removePage(s, p)?.remove();
+  });
+  p.onGone = () => {
+    if (current !== s) return;
+    removePage(s, p)?.replaceChildren(h("p", { class: "empty", role: "alert" }, "This page no longer exists. It was deleted elsewhere."));
+  };
+  s.observer?.observe(el);
+}
+
+/** Forget a page everywhere; returns the slot element that held it. */
+/** @param {Session} s @param {PageState} p */
+function removePage(s, p) {
+  p.dropped = true;
+  freeCanvas(p);
+  if (p.el) s.observer?.unobserve(p.el);
+  s.visible.delete(p);
+  const i = s.pages.indexOf(p);
+  if (i >= 0) s.pages.splice(i, 1);
+  delete s.marks[p.id];
+  removeOps(s, p);
+  const slot = p.el?.parentElement;
+  p.el = null;
+  renumber(s);
+  s.refreshTools();
+  reconcile(s);
+  return slot;
+}
+
+/** @param {PageReply} raw @param {string} sheetId @returns {PageState} */
+function newPage(raw, sheetId) {
+  return {
+    id: raw.id, sheetId, background: raw.background, strokes: [], erased: new Set(), loaded: false,
+    loading: null, buffer: null, active: null, onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
+  };
+}
+
+/** The WebSocket port, from /api/config; only plain http with a port uses it (else same-origin /ws). */
+let wsPort = 0;
+
+/**
+ * The sheet's two-way socket, open while the sheet is shown and the tab visible: Claude's marks
+ * and other devices' ops come in, this device's ops go out. Every open catches up: once the first
+ * message arrives (the server has registered this socket), the ink of shown pages is read again
+ * and the unacked ops are resent.
+ * @param {Session} s @returns {() => void} stops it for good
+ */
+function liveSocket(s) {
+  /** @type {WebSocket | null} */
+  let ws = null;
+  let timer = 0;
+  let retryMs = 1000;
+  let stopped = false;
+  const live = () => !stopped && current === s && document.visibilityState === "visible";
+  const setLive = (/** @type {boolean} */ on) => {
+    s.live = on;
+    document.body.dataset.live = on ? "yes" : "no";
+  };
+  s.send = (msg) => {
+    if (s.live && ws) ws.send(JSON.stringify(msg));
+  };
+  const retry = () => {
+    if (!live() || timer) return;
+    timer = window.setTimeout(open, retryMs);
+    retryMs = Math.min(retryMs * 2, 30000);
+  };
+  const ready = () => {
+    setLive(true);
+    for (const p of s.pages) {
+      if (p.dropped) continue;
+      if (p.canvas) fetchInk(s, p);
+      else p.loaded = false; // read again when it is next shown
+    }
+    for (const msg of queueOf(s.id).values()) s.send(msg);
+  };
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]> }} msg */
+  const onMessage = (msg) => {
+    if (msg.type === "marks") {
+      s.marks = msg.marks ?? {};
+      for (const p of s.pages) redraw(s, p); // redraw skips pages without a live canvas
+    } else if (msg.type === "gone") {
+      stop(); // the sheet was deleted: nothing to listen for
+    } else if (msg.type === "ack" && msg.op) {
+      const acked = queueOf(s.id).get(msg.op);
+      queueOf(s.id).delete(msg.op);
+      // The page's GET may have read the ink before this op landed: replay it on top of the reply.
+      if (acked) s.pages.find((q) => q.id === acked.page)?.buffer?.push(acked);
+      s.refused = null;
+      refreshStatus();
+    } else if (msg.type === "error") {
+      // A refusal drops the op; a server failure (retry) keeps it for the next socket open.
+      if (msg.op && queueOf(s.id).has(msg.op)) {
+        if (!msg.retry) queueOf(s.id).delete(msg.op);
+        s.refused = msg.error ?? "refused by the server";
+      }
+      refreshStatus();
+    } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
+      onRemoteOp(s, /** @type {OpMsg} */ (msg));
+    }
+  };
+  const open = async () => {
+    timer = 0;
+    if (!live() || ws) return;
+    // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
+    const direct = location.protocol === "http:" && location.port !== "";
+    if (direct && !wsPort) {
+      try {
+        wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
+      } catch {
+        return retry();
+      }
+      if (!live() || ws) return;
+    }
+    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
+    const host = direct ? location.hostname + ":" + wsPort : location.host;
+    const sock = new WebSocket(scheme + host + "/ws?sheet=" + s.id);
+    ws = sock;
+    sock.onmessage = (e) => {
+      if (ws !== sock || current !== s) return;
+      retryMs = 1000; // reset on a message, not on open: a server may accept and close at once
+      let msg;
+      try {
+        msg = JSON.parse(String(e.data));
+      } catch {
+        return;
+      }
+      if (!s.live) ready();
+      onMessage(msg);
+    };
+    sock.onclose = (e) => {
+      if (ws !== sock) return;
+      ws = null;
+      setLive(false);
+      if (e.code === 1008) stop(); // the server says this URL is wrong: retrying cannot help
+      else retry();
+    };
+  };
+  const close = () => {
+    clearTimeout(timer);
+    timer = 0;
+    const sock = ws;
+    ws = null;
+    setLive(false);
+    sock?.close();
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") void open();
+    else close();
+  };
+  const stop = () => {
+    stopped = true;
+    close();
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+  void open();
+  return stop;
+}
+
+/** @param {string} id @param {number} token */
+async function showSheet(id, token) {
+  const data = /** @type {SheetReply} */ (await api("GET", "/api/sheets/" + id));
+  if (token !== route) return;
+  /** @type {Session} */
+  const s = {
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", marksOn: true,
+    undo: [], redo: [], visible: new Set(), observer: null, live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
+  };
+  current = s;
+  refreshStatus();
+  s.stopLive = liveSocket(s);
+
+  const list = h("div", { class: "pages" });
+  const toolButtons = /** @type {[string, HTMLButtonElement][]} */ ([]);
+  /** @param {string} label @param {string} tool @param {(Node | string)[]} kids @param {string} [cls] */
+  const toolButton = (label, tool, kids, cls = "") => {
+    const b = h("button", { type: "button", class: cls, "aria-label": label }, ...kids);
+    b.addEventListener("click", () => {
+      s.tool = /** @type {Session["tool"]} */ (tool);
+      s.refreshTools();
+    });
+    toolButtons.push([tool, b]);
+    return b;
+  };
+  const pens = /** @type {PenColor[]} */ (["black", "blue", "red"]).map((c) =>
+    toolButton(PEN_NAMES[c], c, [h("span", { class: "swatch", style: "background:" + COLORS[c] })], "pen"),
+  );
+  const sizes = /** @type {[PenSize, HTMLButtonElement][]} */ (Object.entries(PEN_SIZES).map(([size, px]) => {
+    const label = size[0]?.toUpperCase() + size.slice(1);
+    const b = h("button", { type: "button", class: "size", "aria-label": label }, h("span", { class: "dot", style: `width:${px + 2}px;height:${px + 2}px` }));
+    b.addEventListener("click", () => {
+      penSize = /** @type {PenSize} */ (size);
+      try {
+        localStorage.setItem(PEN_SIZE_KEY, size);
+      } catch {
+        /* session only */
+      }
+      s.refreshTools();
+    });
+    return [size, b];
+  }));
+  const eraser = toolButton("Eraser", "eraser", ["Eraser"]);
+  const scratch = h("button", { type: "button", "aria-label": "Scratch out to erase" }, "Scratch");
+  scratch.addEventListener("click", () => {
+    scratchOut = !scratchOut;
+    try {
+      if (scratchOut) localStorage.removeItem(SCRATCH_KEY);
+      else localStorage.setItem(SCRATCH_KEY, "0");
+    } catch {
+      /* session only */
+    }
+    s.refreshTools();
+  });
+  const undo = h("button", { type: "button" }, "Undo");
+  const redo = h("button", { type: "button" }, "Redo");
+  const marks = h("button", { type: "button", "aria-pressed": "true" }, "Marks");
+  s.refreshTools = () => {
+    for (const [tool, b] of toolButtons) b.setAttribute("aria-pressed", String(tool === s.tool));
+    for (const [size, b] of sizes) b.setAttribute("aria-pressed", String(size === penSize));
+    scratch.setAttribute("aria-pressed", String(scratchOut));
+    undo.disabled = s.undo.length === 0;
+    redo.disabled = s.redo.length === 0;
+  };
+  undo.addEventListener("click", () => step(s, s.undo, s.redo, true));
+  redo.addEventListener("click", () => step(s, s.redo, s.undo, false));
+  marks.addEventListener("click", () => {
+    s.marksOn = !s.marksOn;
+    marks.setAttribute("aria-pressed", String(s.marksOn));
+    for (const p of s.pages) redraw(s, p);
+  });
+
+  const back = h("a", { class: "btn", href: "#/" }, "Sheets");
+  const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
+  bar.replaceChildren(back, h("h1", {}, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), statusEl);
+  view.replaceChildren(list);
+  s.refreshTools();
+
+  s.observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const p = s.pages.find((q) => q.el === entry.target);
+        if (!p) continue;
+        if (entry.isIntersecting) s.visible.add(p);
+        else s.visible.delete(p);
+      }
+      reconcile(s);
+    },
+    { rootMargin: "100% 0px" },
+  );
+  for (const p of s.pages) addPageEl(s, p, list);
+  renumber(s);
+}
+
+/**
+ * Undo of an add erases the stroke, its Redo restores it; Undo of an erase restores, its Redo erases.
+ * @param {Session} s @param {Step[]} from @param {Step[]} to @param {boolean} undoing
+ */
+function step(s, from, to, undoing) {
+  const st = from.pop();
+  const p = st && s.pages.find((q) => q.id === st.pageId);
+  if (!st || !p) return;
+  for (const stroke of st.strokes) {
+    /** @type {OpMsg} */
+    const msg = (st.type === "add") === undoing
+      ? { type: "erase", page: p.id, id: stroke.id }
+      : { type: "restore", page: p.id, stroke };
+    if (msg.type === "restore") p.erased.add(stroke.id); // restore applies only to an erased id
+    applyOp(p, msg);
+    sendOp(s, msg);
+  }
+  to.push(st);
+  redraw(s, p);
+  s.refreshTools();
+}
+
+// ------------------------------------------------------------------ list view
+
+const localDate = () => {
+  const d = new Date();
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+};
+
+/** @param {number} token */
+async function showList(token) {
+  const { sheets } = /** @type {{ sheets: SheetSummary[] }} */ (await api("GET", "/api/sheets"));
+  if (token !== route) return;
+  const create = h("button", { type: "button", class: "primary" }, "New sheet");
+  create.addEventListener("click", guarded(async () => {
+    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
+    location.hash = "#/sheet/" + sheet.id;
+  }));
+  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, create);
+
+  if (!sheets.length) {
+    view.replaceChildren(h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));
+    return;
+  }
+  const ul = h("ul", { class: "sheets" });
+  for (const sheet of sheets) {
+    const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
+    const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
+    const rename = h("button", { type: "button", "aria-label": "Rename " + sheet.name }, "Rename");
+    const del = h("button", { type: "button", class: "danger", "aria-label": "Delete " + sheet.name }, "Delete");
+    rename.addEventListener("click", guarded(async () => {
+      const name = prompt("Rename sheet", sheet.name)?.trim();
+      if (!name) return;
+      await api("PATCH", "/api/sheets/" + sheet.id, { name });
+      void showList(route);
+    }));
+    del.addEventListener("click", guarded(async () => {
+      if (!confirm('Delete "' + sheet.name + '"? It moves to the trash folder.')) return;
+      await api("DELETE", "/api/sheets/" + sheet.id);
+      void showList(route);
+    }));
+    ul.append(h("li", { class: "sheet" }, open, rename, del));
+  }
+  view.replaceChildren(ul);
+}
+
+// ---------------------------------------------------------------------- router
+
+function navigate() {
+  const token = ++route;
+  if (current) {
+    current.stopLive();
+    current.observer?.disconnect();
+    for (const p of current.pages) freeCanvas(p);
+    current = null;
+  }
+  const match = /^#\/sheet\/([0-9a-f]{12})$/.exec(location.hash);
+  const task = match ? showSheet(/** @type {string} */ (match[1]), token) : showList(token);
+  task.catch((err) => {
+    view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
+  });
+}
+
+refreshStatus();
+window.addEventListener("hashchange", navigate);
+navigate();

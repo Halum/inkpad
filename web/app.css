@@ -1,0 +1,85 @@
+:root {
+  --desk: #d9dee5;
+  --bar: #ffffff;
+  --text: #1c2430;
+  --muted: #566170;
+  --line: #c4ccd6;
+  --hair: rgba(28, 36, 48, .12);
+  --step: rgba(28, 36, 48, .06);
+  --accent: #1a4fd6;
+  --danger: #a4161a;
+  --touch: 52px;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--desk);
+  color: var(--text);
+  font: 17px/1.4 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+}
+#bar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  min-height: 60px; padding: 8px;
+  background: var(--bar); border-bottom: 1px solid var(--line);
+}
+#screen { padding: 20px 16px 48px; }
+h1 { margin: 0 8px 0 0; font-size: 20px; font-weight: 600; flex: 1 1 0; min-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button, .btn {
+  min-width: var(--touch); min-height: var(--touch); padding: 0 16px;
+  font: inherit; color: var(--text); background: #fff;
+  border: 1px solid var(--hair); border-radius: 12px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  text-decoration: none; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+button:hover { background: #f4f6f8; }
+button:active { background: #e9edf1; }
+button:disabled { color: #6b7684; background: #eef1f4; cursor: default; }
+button[aria-pressed="true"], button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+button.pen, button.size { border-radius: 50%; }
+button.pen[aria-pressed="true"], button.size[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #fff, 0 0 0 0 transparent; border-color: var(--accent); border-width: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover { background: #1745b8; }
+button.danger { color: var(--danger); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height: 44px; padding: 0; }
+#bar button, #bar .btn { min-height: 44px; padding: 0 8px; font-size: 16px; }
+#bar button.pen, #bar button.size { padding: 0; }
+.group { display: flex; align-items: center; gap: 2px; }
+#bar h1 + .group, #bar .group + .group { padding-left: 6px; border-left: 1px solid var(--hair); }
+#bar h1 { margin: 0; min-width: 4em; }
+@media (min-width: 700px) { #bar h1 { min-width: 0; } }
+#status { margin-left: auto; padding: 2px 8px; font-size: 14px; }
+.dot { border-radius: 50%; display: inline-block; background: currentColor; vertical-align: middle; }
+.swatch { width: 24px; height: 24px; border-radius: 50%; display: inline-block; }
+.spacer { flex: 1; }
+#status { padding: 4px 12px; white-space: nowrap; border-radius: 999px; font-size: 15px; color: var(--text); background: #e8f3ea; }
+#status[data-state="unsaved"], #status[data-state="saving"] { background: #eef0f4; }
+#status[data-state="error"], #status[data-state="rejected"] { background: #fbe4e4; color: #7d1014; }
+.hidden { display: none !important; }
+
+.sheets { list-style: none; margin: 0 auto; padding: 0; max-width: 720px; display: grid; gap: 12px; }
+.sheet { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 14px; padding: 8px 8px 8px 16px; }
+.sheet .open { flex: 1; min-height: var(--touch); display: grid; align-content: center; color: inherit; text-decoration: none; min-width: 0; }
+.sheet .name { font-weight: 500; overflow-wrap: anywhere; }
+.sheet .meta { color: var(--muted); font-size: 15px; }
+.empty { max-width: 720px; margin: 40px auto; color: var(--muted); }
+
+.pages { display: grid; gap: 28px; justify-items: center; }
+.slot { width: min(100%, 900px); }
+.page {
+  position: relative; width: 100%; aspect-ratio: 1240 / 1754; background: #fff;
+  box-shadow: 0 1px 2px rgba(20, 30, 45, .18), 0 8px 24px rgba(20, 30, 45, .10);
+  touch-action: pan-x pan-y pinch-zoom;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.page img, .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page img { object-fit: contain; pointer-events: none; }
+.page canvas { touch-action: pan-x pan-y pinch-zoom; }
+/* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */
+.pen-mode .page, .pen-mode .page canvas { touch-action: none; }
+.caption .actions { display: flex; gap: 8px; }
+.caption { display: flex; align-items: center; justify-content: space-between; color: var(--muted); padding-top: 8px; }

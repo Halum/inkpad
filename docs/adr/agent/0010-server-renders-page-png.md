@@ -1,0 +1,5 @@
+# The server draws the page PNG
+
+Status: agent decision, awaiting review
+
+With several devices writing, a PNG uploaded by whichever device saved last could lag or show older ink, so the PNG Claude reads is now drawn by the server with Pillow (a second pinned runtime dependency). One worker thread renders a set of dirty pages: an applied op marks its page dirty, and at start and on every ink read a page is marked dirty when its PNG is missing or shows another revision. ink.json carries `rev`, raised by every op that changes the page, and the PNG stores the rev it shows in a tEXt chunk `inkpad-rev`; the worker reads ink and rev under the store lock, draws outside it, rechecks under the lock that the page still exists and writes atomically. Drawing follows the screen: white page, background contained and centred, ink on a 2x canvas with each segment as a line of the screen's pressure width plus a filled circle at each point (round caps and joins), then LANCZOS down to 1240 x 1754. Close to the screen, not pixel-identical. Marks are never drawn. A render error is logged and the old PNG stays.

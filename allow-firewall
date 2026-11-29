@@ -1,0 +1,11 @@
+#!/bin/bash
+# One-time: let the macOS firewall accept iPad connections to the Python that ./run uses.
+set -euo pipefail
+cd "$(dirname "$0")"
+PY="$(.venv/bin/python -c 'import sys,os;print(os.path.realpath(sys.executable))')"
+APP="$(dirname "$PY")/../Resources/Python.app/Contents/MacOS/Python"
+[ -x "$APP" ] || APP="$PY"
+FW=/usr/libexec/ApplicationFirewall/socketfilterfw
+sudo "$FW" --add "$APP"
+sudo "$FW" --unblockapp "$APP"
+"$FW" --listapps | grep -A1 "$(basename "$(dirname "$(dirname "$(dirname "$APP")")")")" || true
