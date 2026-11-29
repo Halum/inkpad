@@ -21,7 +21,7 @@ body {
 }
 #bar {
   position: sticky; top: 0; z-index: 10;
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto;
   min-height: 60px; padding: 8px;
   background: var(--bar); border-bottom: 1px solid var(--line);
 }
@@ -50,8 +50,9 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 #bar button.pen, #bar button.size { padding: 0; }
 .group { display: flex; align-items: center; gap: 2px; }
 #bar h1 + .group, #bar .group + .group { padding-left: 6px; border-left: 1px solid var(--hair); }
-#bar h1 { margin: 0; min-width: 4em; }
-@media (min-width: 700px) { #bar h1 { min-width: 0; } }
+#bar h1 { margin: 0; min-width: 0; }
+/* One row whatever the font: the name ellipsizes first, then the bar scrolls sideways. */
+#bar > :not(h1) { flex-shrink: 0; }
 #status { margin-left: auto; padding: 2px 8px; font-size: 14px; }
 .dot { border-radius: 50%; display: inline-block; background: currentColor; vertical-align: middle; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; display: inline-block; }
