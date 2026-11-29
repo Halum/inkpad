@@ -961,8 +961,8 @@ async function showSheet(id, token) {
     }
     s.refreshTools();
   });
-  const undo = h("button", { type: "button" }, "Undo");
-  const redo = h("button", { type: "button" }, "Redo");
+  const undo = h("button", { type: "button", "aria-label": "Undo", class: "glyph" }, "↶");
+  const redo = h("button", { type: "button", "aria-label": "Redo", class: "glyph" }, "↷");
   const marks = h("button", { type: "button", "aria-pressed": "true" }, "Marks");
   s.refreshTools = () => {
     for (const [tool, b] of toolButtons) b.setAttribute("aria-pressed", String(tool === s.tool));
@@ -979,9 +979,9 @@ async function showSheet(id, token) {
     for (const p of s.pages) redraw(s, p);
   });
 
-  const back = h("a", { class: "btn", href: "#/" }, "Sheets");
+  const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  bar.replaceChildren(back, h("h1", {}, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), statusEl);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 
