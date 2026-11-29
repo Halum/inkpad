@@ -118,21 +118,95 @@ const statusEl = h("div", { id: "status", role: "status" });
 
 // ---------------------------------------------------------------- save status
 
-/** Ops this device sent that the server has not acked yet, per sheet, in send order. */
-/** @type {Map<string, Map<string, OpMsg>>} */
+/**
+ * Ops this device sent that the server has not acked yet, per sheet, in send order. Each one is
+ * also kept in localStorage as `inkpad:op:<sheetId>:<opId>` = { seq, msg, v1? } until acked, so a
+ * reload or a closed tab loses nothing; `v1` names the old whole-page key an op was converted from.
+ * @type {Map<string, Map<string, OpMsg>>}
+ */
 const queues = new Map();
+const OP_KEY = "inkpad:op:";
+let lastSeq = 0;
+/** Ops that could not be written to localStorage: only memory holds them. */
+/** @type {Set<string>} */
+const unpersisted = new Set();
+/** Op id to the v1 key it was converted from. */
+/** @type {Map<string, string>} */
+const v1Of = new Map();
+
+/** @returns {string[]} */
+function storageKeys() {
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i) ?? "");
+  } catch {
+    /* storage unavailable: nothing is queued on disk */
+  }
+  return keys;
+}
+
 /** @param {string} sheetId */
 function queueOf(sheetId) {
   let q = queues.get(sheetId);
-  if (!q) queues.set(sheetId, (q = new Map()));
+  if (q) return q;
+  q = new Map();
+  queues.set(sheetId, q);
+  /** @type {{ seq: number, msg: OpMsg, v1?: string }[]} */
+  const stored = [];
+  for (const key of storageKeys().filter((k) => k.startsWith(OP_KEY + sheetId + ":"))) {
+    try {
+      stored.push(JSON.parse(localStorage.getItem(key) ?? ""));
+    } catch {
+      /* a damaged record is skipped */
+    }
+  }
+  for (const { msg, v1 } of stored.sort((a, b) => a.seq - b.seq)) {
+    if (!msg?.op) continue;
+    q.set(msg.op, msg);
+    if (v1) v1Of.set(msg.op, v1);
+  }
   return q;
 }
 
+/** @param {string} sheetId @param {OpMsg} msg @param {string} [v1] */
+function persistOp(sheetId, msg, v1) {
+  const op = /** @type {string} */ (msg.op);
+  lastSeq = Math.max(Date.now() * 1000, lastSeq + 1);
+  if (v1) v1Of.set(op, v1);
+  try {
+    localStorage.setItem(OP_KEY + sheetId + ":" + op, JSON.stringify({ seq: lastSeq, msg, v1 }));
+  } catch {
+    unpersisted.add(op);
+  }
+}
+
+/** The server acked an op, or refused it for good: forget it, and the v1 key once its ops are done. */
+/** @param {string} sheetId @param {string} op */
+function settle(sheetId, op) {
+  queueOf(sheetId).delete(op);
+  unpersisted.delete(op);
+  try {
+    localStorage.removeItem(OP_KEY + sheetId + ":" + op);
+    const v1 = v1Of.get(op);
+    v1Of.delete(op);
+    if (v1 && ![...v1Of.values()].includes(v1)) localStorage.removeItem(v1);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 function refreshStatus() {
-  const waiting = current ? queueOf(current.id).size : 0;
-  const state = current?.refused ? "rejected" : waiting ? "saving" : "saved";
+  const q = current ? queueOf(current.id) : null;
+  const waiting = q?.size ?? 0;
+  const unsafe = q ? [...q.keys()].some((op) => unpersisted.has(op)) : false;
+  const state = unsafe ? "unsafe" : current?.refused ? "rejected" : !waiting ? "saved" : current?.live ? "saving" : "offline";
   statusEl.dataset.state = state;
-  statusEl.textContent = state === "rejected" ? "Not saved: " + current?.refused : state === "saving" ? "Saving" : "Saved";
+  statusEl.textContent =
+    state === "unsafe" ? "Not saved on this device"
+    : state === "rejected" ? "Not saved: " + current?.refused
+    : state === "saving" ? waiting + " waiting"
+    : state === "offline" ? "Offline (" + waiting + " waiting)"
+    : "Saved";
 }
 
 // ------------------------------------------------------------------ rendering
@@ -215,6 +289,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =>
 function sendOp(s, msg) {
   msg.op = newId();
   queueOf(s.id).set(msg.op, msg);
+  persistOp(s.id, msg);
   s.send(msg);
   refreshStatus();
 }
@@ -314,6 +389,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   penDown = false;
+  if (current) for (const msg of queueOf(current.id).values()) current.send(msg); // only goes out while the socket is open
 });
 
 // ----------------------------------------------------------------- sheet view
@@ -788,6 +864,159 @@ function newPage(raw, sheetId) {
 /** The WebSocket port, from /api/config; only plain http with a port uses it (else same-origin /ws). */
 let wsPort = 0;
 
+/** @param {string} sheetId @returns {Promise<string | null>} null when /api/config failed */
+async function socketUrl(sheetId) {
+  // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
+  const direct = location.protocol === "http:" && location.port !== "";
+  if (direct && !wsPort) {
+    try {
+      wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
+    } catch {
+      return null;
+    }
+  }
+  const host = direct ? location.hostname + ":" + wsPort : location.host;
+  return (location.protocol === "https:" ? "wss://" : "ws://") + host + "/ws?sheet=" + sheetId;
+}
+
+/** Sheets with a flush socket open for ops queued by an earlier load, by sheet id (value stops it). */
+/** @type {Map<string, () => void>} */
+const flushers = new Map();
+
+/** Send what is queued for every sheet but `except` (the one about to be shown, whose session sends it). */
+/** @param {string} [except] */
+function flushQueued(except) {
+  for (const id of new Set(storageKeys().map((k) => new RegExp("^" + OP_KEY + "([0-9a-f]{12}):").exec(k)?.[1]))) {
+    if (id && id !== except && !flushers.has(id) && queueOf(id).size) flushSheet(id);
+  }
+}
+
+/** A bare socket that sends a sheet's queued ops once registered, ends when all are settled. */
+/** @param {string} id */
+function flushSheet(id) {
+  const q = queueOf(id);
+  /** @type {WebSocket | null} */
+  let ws = null;
+  let timer = 0;
+  let retryMs = 1000;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    ws?.close();
+    flushers.delete(id);
+  };
+  flushers.set(id, stop);
+  const again = () => {
+    timer = window.setTimeout(() => void open(), retryMs);
+    retryMs = Math.min(retryMs * 2, 30000);
+  };
+  const open = async () => {
+    const url = await socketUrl(id);
+    if (stopped) return;
+    if (!url) return again();
+    const sock = new WebSocket(url);
+    ws = sock;
+    let sent = false;
+    sock.onmessage = (e) => {
+      let msg;
+      try {
+        msg = JSON.parse(String(e.data));
+      } catch {
+        return;
+      }
+      retryMs = 1000;
+      if (msg.type === "gone") stop(); // deleted sheet: the ops stay stored, nothing to retry now
+      else if (msg.type === "marks" && !sent) {
+        sent = true;
+        for (const m of q.values()) sock.send(JSON.stringify(m));
+      } else if ((msg.type === "ack" || msg.type === "error") && msg.op && q.has(msg.op)) {
+        if (msg.type === "ack" || !msg.retry) settle(id, msg.op);
+        if (!q.size) stop();
+      }
+    };
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null;
+      if (!stopped) again();
+    };
+  };
+  void open();
+}
+
+/** Same checksum as the server's stroke ids (hashlib.sha256), without crypto.subtle (needs https). */
+/** @param {string} text @returns {string} */
+function sha256(text) {
+  /** @type {number[]} */
+  const K = [];
+  /** @type {number[]} */
+  const init = [];
+  for (let n = 2; K.length < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (!prime) continue;
+    if (init.length < 8) init.push((Math.pow(n, 1 / 2) % 1) * 2 ** 32 | 0);
+    K.push((Math.pow(n, 1 / 3) % 1) * 2 ** 32 | 0);
+  }
+  const bytes = new TextEncoder().encode(text);
+  const words = new Array((((bytes.length + 8) >> 6) + 1) * 16).fill(0);
+  bytes.forEach((b, i) => (words[i >> 2] |= b << (24 - (i % 4) * 8)));
+  words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length % 4) * 8);
+  words[words.length - 1] = bytes.length * 8;
+  const rotr = (/** @type {number} */ x, /** @type {number} */ n) => (x >>> n) | (x << (32 - n));
+  const at = (/** @type {number[]} */ a, /** @type {number} */ i) => a[i] ?? 0;
+  let h = init;
+  for (let j = 0; j < words.length; j += 16) {
+    const w = words.slice(j, j + 16);
+    for (let t = 16; t < 64; t++) {
+      const a = at(w, t - 15);
+      const b = at(w, t - 2);
+      w[t] = (at(w, t - 16) + (rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3)) + at(w, t - 7) + (rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10))) | 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h.map((x) => x | 0);
+    for (let t = 0; t < 64; t++) {
+      const t1 = ((hh ?? 0) + (rotr(e ?? 0, 6) ^ rotr(e ?? 0, 11) ^ rotr(e ?? 0, 25)) + (((e ?? 0) & (f ?? 0)) ^ (~(e ?? 0) & (g ?? 0))) + at(K, t) + at(w, t)) | 0;
+      const t2 = ((rotr(a ?? 0, 2) ^ rotr(a ?? 0, 13) ^ rotr(a ?? 0, 22)) + (((a ?? 0) & (b ?? 0)) ^ ((a ?? 0) & (c ?? 0)) ^ ((b ?? 0) & (c ?? 0)))) | 0;
+      hh = g; g = f; f = e; e = ((d ?? 0) + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    const sum = [a, b, c, d, e, f, g, hh];
+    h = h.map((x, i) => (x + (sum[i] ?? 0)) | 0);
+  }
+  return h.map((x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+/**
+ * v1 kept a page's unsaved ink as an array under `inkpad:<sheetId>:<pageId>`. Turn each into add
+ * ops with the server's deterministic stroke ids (so strokes it already has are ignored); the old
+ * key goes once every one of its ops is settled.
+ */
+function migrateV1() {
+  for (const key of storageKeys().filter((k) => /^inkpad:[0-9a-f]{12}:[0-9a-f]{12}$/.test(k))) {
+    const [, sheetId = "", pageId = ""] = key.split(":");
+    const q = queueOf(sheetId); // loads ops converted by an earlier load
+    if ([...v1Of.values()].includes(key)) continue;
+    let strokes;
+    try {
+      strokes = JSON.parse(localStorage.getItem(key) ?? "");
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(strokes)) continue;
+    /** @type {Map<string, number>} */
+    const seen = new Map();
+    for (const st of strokes) {
+      const body = JSON.stringify([st?.color, st?.width, st?.points]);
+      const n = seen.get(body) ?? 0;
+      seen.set(body, n + 1);
+      const stroke = { id: sha256(body + "#" + n).slice(0, 12), color: st?.color, width: st?.width, points: st?.points };
+      const msg = /** @type {OpMsg} */ ({ type: "add", op: newId(), page: pageId, stroke });
+      q.set(/** @type {string} */ (msg.op), msg);
+      persistOp(sheetId, msg, key);
+    }
+    if (!strokes.length) localStorage.removeItem(key);
+  }
+}
+
 /**
  * The sheet's two-way socket, open while the sheet is shown and the tab visible: Claude's marks
  * and other devices' ops come in, this device's ops go out. Every open catches up: once the first
@@ -805,6 +1034,7 @@ function liveSocket(s) {
   const setLive = (/** @type {boolean} */ on) => {
     s.live = on;
     document.body.dataset.live = on ? "yes" : "no";
+    refreshStatus();
   };
   s.send = (msg) => {
     if (s.live && ws) ws.send(JSON.stringify(msg));
@@ -832,7 +1062,7 @@ function liveSocket(s) {
       stop(); // the sheet was deleted: nothing to listen for
     } else if (msg.type === "ack" && msg.op) {
       const acked = queueOf(s.id).get(msg.op);
-      queueOf(s.id).delete(msg.op);
+      settle(s.id, msg.op);
       // The page's GET may have read the ink before this op landed: replay it on top of the reply.
       if (acked) s.pages.find((q) => q.id === acked.page)?.buffer?.push(acked);
       s.refused = null;
@@ -840,7 +1070,7 @@ function liveSocket(s) {
     } else if (msg.type === "error") {
       // A refusal drops the op; a server failure (retry) keeps it for the next socket open.
       if (msg.op && queueOf(s.id).has(msg.op)) {
-        if (!msg.retry) queueOf(s.id).delete(msg.op);
+        if (!msg.retry) settle(s.id, msg.op);
         s.refused = msg.error ?? "refused by the server";
       }
       refreshStatus();
@@ -852,18 +1082,10 @@ function liveSocket(s) {
     timer = 0;
     if (!live() || ws) return;
     // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
-    const direct = location.protocol === "http:" && location.port !== "";
-    if (direct && !wsPort) {
-      try {
-        wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
-      } catch {
-        return retry();
-      }
-      if (!live() || ws) return;
-    }
-    const scheme = location.protocol === "https:" ? "wss://" : "ws://";
-    const host = direct ? location.hostname + ":" + wsPort : location.host;
-    const sock = new WebSocket(scheme + host + "/ws?sheet=" + s.id);
+    const url = await socketUrl(s.id);
+    if (!url) return retry();
+    if (!live() || ws) return;
+    const sock = new WebSocket(url);
     ws = sock;
     sock.onmessage = (e) => {
       if (ws !== sock || current !== s) return;
@@ -1080,12 +1302,15 @@ function navigate() {
     current = null;
   }
   const match = /^#\/sheet\/([0-9a-f]{12})$/.exec(location.hash);
+  flushers.get(match?.[1] ?? "")?.();
+  flushQueued(match?.[1]);
   const task = match ? showSheet(/** @type {string} */ (match[1]), token) : showList(token);
   task.catch((err) => {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });
 }
 
+migrateV1();
 refreshStatus();
 window.addEventListener("hashchange", navigate);
 navigate();

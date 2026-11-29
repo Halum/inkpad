@@ -122,7 +122,7 @@ def test_strokes_written_while_the_socket_is_down_are_sent_when_it_is_back(
     page.wait_for_selector("body[data-live='no']", state="attached")
     ink.draw(STROKE_A)
     ink.draw(STROKE_B)
-    expect(page.get_by_role("status")).to_have_attribute("data-state", "saving")
+    expect(page.get_by_role("status")).to_have_attribute("data-state", "offline")
     page.wait_for_timeout(500)
     assert ink.strokes(sheet) == []
     again = LiveServer(
