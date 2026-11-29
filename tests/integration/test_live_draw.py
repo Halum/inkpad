@@ -39,7 +39,9 @@ def test_draw_is_forwarded_to_the_other_device_and_never_saved(app: App) -> None
         msg = _draw(page, sid)
         a.send(json.dumps({**msg, "junk": "x"}))
         assert recv(b) == msg  # rebuilt from its own fields only
-        assert [m for m in _drain(a) if m["type"] != "count"] == []  # no ack, no echo
+        assert [
+            m for m in _drain(a) if m["type"] not in ("count", "pages")
+        ] == []  # no ack, no echo
     assert not app.page_path(sheet["id"], page, ".ink.json").exists()
 
 
@@ -61,7 +63,7 @@ def test_a_malformed_draw_gets_an_error_and_nothing_is_forwarded(
         reply = recv(a)
         assert reply["type"] == "error"
         assert "junk" not in str(reply)
-        assert [m for m in _drain(b) if m["type"] != "count"] == []
+        assert [m for m in _drain(b) if m["type"] not in ("count", "pages")] == []
         send(a, {"type": "add", "op": new_id(), "page": page, "stroke": stroke()})  # still alive
         assert recv(a)["type"] == "ack"
 
@@ -79,27 +81,30 @@ def test_a_draw_flood_beyond_the_rate_is_dropped(app: App) -> None:
         assert recv(a)["type"] == "ack"  # the flood is not an error and not a disconnect
 
 
+def _next_of(ws: ClientConnection, kind: str) -> Any:
+    while (msg := recv_any(ws, 5))["type"] != kind:
+        pass
+    return msg
+
+
 def test_count_goes_to_everyone_on_join_and_leave(app: App) -> None:
     sheet = app.new_sheet()
     with open_ws(app, sheet) as a:
-        assert recv_any(a) == {"type": "count", "count": 1}
+        assert _next_of(a, "count") == {"type": "count", "count": 1}
         with open_ws(app, sheet) as b:
-            assert recv_any(a) == {"type": "count", "count": 2}
-            assert recv_any(b) == {"type": "count", "count": 2}
-        assert recv_any(a) == {"type": "count", "count": 1}
+            assert _next_of(a, "count") == {"type": "count", "count": 2}
+            assert _next_of(b, "count") == {"type": "count", "count": 2}
+        assert _next_of(a, "count") == {"type": "count", "count": 1}
 
 
-def test_pages_follow_add_and_delete_page(app: App) -> None:
+def test_pages_come_on_join_and_follow_add_and_delete_page(app: App) -> None:
     sheet = app.new_sheet()
     first = sheet["pages"][0]["id"]
     with open_ws(app, sheet) as a:
+        assert _next_of(a, "pages")["pages"] == [{"id": first, "background": None}]
         added = app.client.post(f"/api/sheets/{sheet['id']}/pages", {"after": first}).json
         want = [{"id": p["id"], "background": p["background"]} for p in added["pages"]]
-        while (msg := recv(a, 5))["type"] != "pages":
-            pass
-        assert msg == {"type": "pages", "pages": want}
         assert len(want) == 2
+        assert _next_of(a, "pages") == {"type": "pages", "pages": want}
         assert app.client.delete(f"/api/sheets/{sheet['id']}/pages/{want[1]['id']}").status == 200
-        while (msg := recv(a, 5))["type"] != "pages":
-            pass
-        assert msg["pages"] == want[:1]
+        assert _next_of(a, "pages")["pages"] == want[:1]

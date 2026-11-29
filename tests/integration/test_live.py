@@ -32,8 +32,8 @@ def _write_marks(app: App, sheet: dict[str, Any], items: list[dict[str, Any]]) -
 
 
 def _next(ws: ClientConnection) -> Any:
-    """The next message that is not a device count."""
-    while (msg := json.loads(ws.recv(timeout=2)))["type"] == "count":
+    """The next message that is not a device count or a page list."""
+    while (msg := json.loads(ws.recv(timeout=2)))["type"] in ("count", "pages"):
         pass
     return msg
 

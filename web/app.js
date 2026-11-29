@@ -1151,12 +1151,6 @@ function liveSocket(s) {
       else p.loaded = false; // read again when it is next shown
     }
     for (const msg of queueOf(s.id).values()) s.send(msg);
-    // Pages added or deleted while the socket was down.
-    api("GET", "/api/sheets/" + s.id)
-      .then((reply) => {
-        if (current === s) applyPages(s, /** @type {SheetReply} */ (reply).pages);
-      })
-      .catch(() => {});
   };
   /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[] }} msg */
   const onMessage = (msg) => {

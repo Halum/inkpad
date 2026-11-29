@@ -225,13 +225,16 @@ class LiveServer:
 
     def _serve(self, conn: ServerConnection, sheet_id: str) -> None:
         stamp = self._stamp(sheet_id)  # before reading, so a change in between is pushed again
-        seen = {"stamp": self._stamp(sheet_id, "sheet.json"), "pages": self._pages(sheet_id)}
+        pages = self._pages(sheet_id)
+        seen = {"stamp": self._stamp(sheet_id, "sheet.json"), "pages": pages}
         first = self._marks(sheet_id)
         member = Member(conn)
         with self._hub_lock:  # registered before the first message, so no op falls in between
             self._hub.setdefault(sheet_id, set()).add(member)
             if first is not None:
                 member.put(json.dumps(first))
+            if pages is not None and first != {"type": "gone"}:
+                member.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
             if first != {"type": "gone"}:
                 self._announce(sheet_id)
         try:

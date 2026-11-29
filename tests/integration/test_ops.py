@@ -44,8 +44,8 @@ def recv_any(ws: ClientConnection, timeout: float = 3) -> Any:
 
 
 def recv(ws: ClientConnection, timeout: float = 3) -> Any:
-    """The next message that is not a device count (those come with every join and leave)."""
-    while (msg := recv_any(ws, timeout))["type"] == "count":
+    """The next message that is not a device count or a page list (sent on join and on change)."""
+    while (msg := recv_any(ws, timeout))["type"] in ("count", "pages"):
         pass
     return msg
 
