@@ -118,6 +118,10 @@ class Ink:
         self.page.wait_for_selector(".page[data-ink='loaded'] canvas")
 
     def draw(self, pts: Sequence[Sequence[float]], kind: str = "pen", nth: int = 0) -> None:
+        # Only pages near the viewport get a live canvas: scroll to the page and wait for it.
+        target = self.page.locator(".page").nth(nth)
+        target.scroll_into_view_if_needed()
+        target.locator("canvas").wait_for(state="attached")
         self.page.evaluate(DRAW_JS, [pts, kind, nth])
 
     def wait_for(self, check: Callable[[], bool], timeout: float = 12.0) -> None:
