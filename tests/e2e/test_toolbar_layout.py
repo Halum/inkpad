@@ -55,8 +55,6 @@ def test_sheet_name_is_readable_in_portrait(page: Page, app: App, ink: Ink) -> N
     assert max(centers) - min(centers) < 2, centers
 
 
-
-
 def test_sheet_name_keeps_room_with_a_much_wider_font(page: Page, app: App, ink: Ink) -> None:
     ink.open_sheet(app.new_sheet("A fairly long sheet name for the toolbar"))
     page.add_style_tag(content='#bar { font-family: "DejaVu Sans", sans-serif !important; }')
