@@ -94,6 +94,10 @@ There is no login. Anyone who can reach the server can read, write and delete ev
 
 Coordinates are page units, 1240 x 1754 (A4 at 150 dpi), origin top left. Open devices show the marks within about a second. Full rules in [AGENTS.md](AGENTS.md).
 
+## For AI agents
+
+[skills/inkpad/SKILL.md](skills/inkpad/SKILL.md) is an agent skill for operating Ink Pad: finding sheets, checking pages, writing marks, importing worksheets and managing pages. Copy it into your agent's skills folder and fill in the two values at its top.
+
 ## Development
 
 ```bash
