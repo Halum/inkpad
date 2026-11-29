@@ -5,6 +5,7 @@ on:
     branches: [main, develop, "feature/**", "hotfix/**"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
 jobs:
@@ -12,13 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: npm
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
@@ -26,7 +27,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install websockets==17.4 Pillow==13.0.0 pytest==9.2.0 pytest-cov==7.1.0 ruff==0.17.6 mypy==2.4.1 playwright==1.65.2
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-1.65.2
