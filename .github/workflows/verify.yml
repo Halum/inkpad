@@ -2,11 +2,15 @@ name: verify
 
 on:
   push:
-    branches: [main, develop, "feature/**", "hotfix/**"]
+    branches: [develop, "feature/**", "hotfix/**"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
