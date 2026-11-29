@@ -21,6 +21,9 @@ Everything written on a page with a pen, by anyone who has the sheet open. _Avoi
 **Stroke**:
 One continuous line of ink, from Pencil down to Pencil up; the eraser removes whole strokes. _Avoid_: Path, line
 
+**Provisional stroke**:
+A stroke another device is still writing, drawn from its live draw messages until the saved stroke arrives; the eraser ignores it and it is dropped after a few seconds without the saved stroke. _Avoid_: Ghost stroke
+
 **Scratch-out**:
 A zigzag written back and forth over ink without lifting the Pencil; the strokes it covers are erased and the zigzag itself is not kept. One Undo brings them all back. Can be switched off per device. _Avoid_: Scribble, cross-out
 

@@ -32,7 +32,10 @@ def _write_marks(app: App, sheet: dict[str, Any], items: list[dict[str, Any]]) -
 
 
 def _next(ws: ClientConnection) -> Any:
-    return json.loads(ws.recv(timeout=2))
+    """The next message that is not a device count."""
+    while (msg := json.loads(ws.recv(timeout=2)))["type"] == "count":
+        pass
+    return msg
 
 
 def test_config_names_the_websocket_port(app: App) -> None:
@@ -150,7 +153,7 @@ def test_a_big_client_message_closes_the_socket(app: App) -> None:
         _next(ws)
         ws.send("x" * (256 * 1024 + 1))
         with pytest.raises(ConnectionClosed) as err:
-            ws.recv(timeout=2)
+            _next(ws)  # skips the count that came with the join
     assert err.value.rcvd is not None
     assert err.value.rcvd.code == 1009
 

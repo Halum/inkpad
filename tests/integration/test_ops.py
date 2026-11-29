@@ -39,8 +39,15 @@ def open_ws(app: App, sheet: dict[str, Any]) -> Iterator[ClientConnection]:
         yield ws
 
 
-def recv(ws: ClientConnection, timeout: float = 3) -> Any:
+def recv_any(ws: ClientConnection, timeout: float = 3) -> Any:
     return json.loads(ws.recv(timeout=timeout))
+
+
+def recv(ws: ClientConnection, timeout: float = 3) -> Any:
+    """The next message that is not a device count (those come with every join and leave)."""
+    while (msg := recv_any(ws, timeout))["type"] == "count":
+        pass
+    return msg
 
 
 def ack(ws: ClientConnection, op: str) -> None:
