@@ -24,7 +24,8 @@ def test_sheet_toolbar_stays_one_row_with_a_much_wider_font(page: Page, app: App
     """The layout must not depend on the installed font (CI has no Avenir Next)."""
     sheet = app.new_sheet("A fairly long sheet name for the toolbar")
     ink.open_sheet(sheet)
-    page.add_style_tag(content='#bar { font-family: "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em; }')
+    wide = '#bar { font-family: "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em; }'
+    page.add_style_tag(content=wide)
     centers: list[float] = page.evaluate(CENTERS_JS)
     assert len(centers) >= 10
     assert max(centers) - min(centers) < 2, centers
