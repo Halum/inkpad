@@ -15,13 +15,9 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 
 ## How it fits together
 
-```
-iPad Safari  --HTTPS-->  proxy (Tailscale serve, Cloudflare Tunnel, ...)  -->  ./run  (HTTP :8000, WebSocket :8001)
-                                                                                 |
-                                                                              data/   sheets, page PNGs, ink, marks
-                                                                                 |
-                                                         checker reads <pageId>.png, writes marks.json
-```
+![Devices reach the Ink Pad server through an HTTPS proxy: / goes to the HTTP port, /ws to the WebSocket port; the server saves ink and draws page PNGs into data/, which a checker such as Claude reads and answers with marks](docs/architecture.svg)
+
+The diagram's source is [docs/architecture.excalidraw](docs/architecture.excalidraw); open it on excalidraw.com to edit.
 
 The server is Python (standard library plus `websockets` and `Pillow`); the page app is plain HTML, CSS and JavaScript with no build step. The data layout, the socket protocol and how to write marks are documented in [AGENTS.md](AGENTS.md); words like sheet, page, stroke and marks are defined in [GLOSSARY.md](GLOSSARY.md); design decisions are in [docs/adr/agent/](docs/adr/agent/).
 
