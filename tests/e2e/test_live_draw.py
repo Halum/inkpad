@@ -57,22 +57,25 @@ def test_the_eraser_ignores_a_provisional_stroke(app: App, ink: Ink, other: Ink)
     shows(other, STROKE[0])
 
 
-def test_the_count_shows_only_with_more_than_one_device(app: App, ink: Ink, other: Ink) -> None:
+def test_the_indicator_shows_one_device_then_two(app: App, ink: Ink, other: Ink) -> None:
     sheet = app.new_sheet()
     ink.open_sheet(sheet)
     ink.page.wait_for_selector("body[data-live='yes']", state="attached")
-    assert not ink.page.locator("#here").is_visible()
+    here = ink.page.locator("#here")
+    assert here.is_visible()
+    assert "1 device" in str(here.text_content())
+    assert here.get_attribute("data-live") == "yes"
     other.open_sheet(sheet)
-    ink.page.wait_for_function("document.querySelector('#here').textContent === '2 here'")
-    assert ink.page.locator("#here").is_visible()
+    ink.page.wait_for_function("document.querySelector('#here').textContent === '2 devices'")
+    other.page.wait_for_function("document.querySelector('#here').textContent === '2 devices'")
     other.page.close()
-    ink.page.wait_for_function("!document.querySelector('#here').offsetParent")
+    ink.page.wait_for_function("document.querySelector('#here').textContent === '1 device'")
 
 
 def test_the_toolbar_stays_one_row_with_the_count_shown(app: App, ink: Ink, other: Ink) -> None:
     sheet = app.new_sheet("A fairly long sheet name for the toolbar")
     open_both(ink, other, sheet)
-    ink.page.wait_for_function("document.querySelector('#here').offsetParent")
+    ink.page.wait_for_function("document.querySelector('#here').textContent === '2 devices'")
     ink.page.add_style_tag(content='#bar { font-family: "DejaVu Sans", sans-serif !important; }')
     box: Any = ink.page.locator("#bar h1").bounding_box()
     assert box
