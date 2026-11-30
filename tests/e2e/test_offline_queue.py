@@ -147,11 +147,15 @@ def test_a_v1_local_copy_is_uploaded_once_and_removed(page: Page, app: App, ink:
     fresh = {"color": "blue", "width": 5, "points": [[200, 200, 0.5], [260, 240, 0.5]]}
     app.page_path(sid, pid, ".ink.json").write_text(json.dumps({"strokes": [known]}))
     page.goto("/")
+    page.wait_for_selector(".sheet")  # let the list finish loading before leaving it
     page.evaluate(
         "([k, v]) => localStorage.setItem(k, v)",
         [f"inkpad:{sid}:{pid}", json.dumps([known, fresh])],
     )
     page.goto(f"/#/sheet/{sid}")
+    # Reload only once the socket is live: the page looks up the socket's port with a fetch first,
+    # and a reload that cancels it is logged by WebKit as a page error ("access control checks").
+    page.wait_for_selector("#here[data-live='yes']")
     page.reload()
     ink.wait_strokes(sheet, 2)
     ink.wait_for(lambda: page.evaluate(V1_KEYS_JS) == 0)
