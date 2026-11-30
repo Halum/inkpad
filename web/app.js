@@ -214,12 +214,40 @@ function refreshStatus() {
   const unsafe = q ? [...q.keys()].some((op) => unpersisted.has(op)) : false;
   const state = unsafe ? "unsafe" : current?.refused ? "rejected" : current && !current.live ? "offline" : waiting ? "saving" : "saved";
   statusEl.dataset.state = state;
-  statusEl.textContent =
+  const label =
     state === "unsafe" ? "Not saved on this device"
     : state === "rejected" ? "Not saved: " + current?.refused
     : state === "saving" ? waiting + " waiting"
     : state === "offline" ? "Offline" + (waiting ? " (" + waiting + " waiting)" : "")
     : "Saved";
+  // A fixed-size icon, so the toolbar never shifts; the words stay for screen readers and a long press.
+  statusEl.setAttribute("aria-label", label);
+  statusEl.title = label;
+  if (statusEl.dataset.icon !== state) {
+    statusEl.dataset.icon = state;
+    statusEl.replaceChildren(statusIcon(state));
+  }
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+/** @type {Record<string, string[]>} path data per icon: check, three dots, cloud with a slash, warning triangle */
+const ICONS = {
+  saved: ["M5 12.5l4.5 4.5L19 7.5"],
+  saving: ["M6 12h.01M12 12h.01M18 12h.01"],
+  offline: ["M7 18h9.5a3.5 3.5 0 0 0 .9-6.9A5.5 5.5 0 0 0 7.2 9.6 4.2 4.2 0 0 0 7 18z", "M4 4l16 16"],
+  warn: ["M12 4l9 16H3z", "M12 10v4M12 17.5h.01"],
+};
+/** @param {string} state */
+function statusIcon(state) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ICONS[state === "saved" || state === "saving" || state === "offline" ? state : "warn"] ?? []) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
 }
 
 // ------------------------------------------------------------------ rendering
@@ -764,7 +792,11 @@ function attachDrawing(s, p, el) {
   el.addEventListener("pointerup", fingerUp);
   el.addEventListener("pointercancel", fingerUp);
   el.addEventListener("pointerdown", (e) => {
-    if (active || e.pointerType === "touch" || !p.loaded || !p.canvas) return;
+    if (e.pointerType === "touch") return;
+    // A pen down while a stroke is still active means its pointerup never reached us: commit it.
+    // No other early return: before the ink is read or the canvas exists the stroke is still kept
+    // (fetchInk re-adds p.active, redraw runs when the canvas appears), never dropped.
+    if (active) endStroke();
     e.preventDefault();
     try {
       el.setPointerCapture(e.pointerId);
@@ -789,11 +821,8 @@ function attachDrawing(s, p, el) {
     e.preventDefault();
     extend(e);
   });
-  /** @param {PointerEvent} e */
-  const finish = (e) => {
-    if (!active || e.pointerId !== active.id) return;
-    // Android: the browser took the stroke for a pan. Never on iPad, where it means a system gesture.
-    if (e.type === "pointercancel" && e.pointerType === "pen" && !stylusSeen) setPenMode(true);
+  const endStroke = () => {
+    if (!active) return;
     const { stroke } = active;
     active = null;
     p.active = null;
@@ -814,9 +843,20 @@ function attachDrawing(s, p, el) {
       redraw(s, p); // keeps the marks on top of the new ink
     }
   };
+  /** @param {PointerEvent} e */
+  const finish = (e) => {
+    if (!active || e.pointerId !== active.id) return;
+    // Android: the browser took the stroke for a pan. Never on iPad, where it means a system gesture.
+    if (e.type === "pointercancel" && e.pointerType === "pen" && !stylusSeen) setPenMode(true);
+    endStroke();
+  };
   el.addEventListener("pointerup", finish);
   el.addEventListener("pointercancel", finish);
-  el.addEventListener("lostpointercapture", penLifted);
+  // iPadOS can end a stroke with only this event: commit it so the next stroke starts clean.
+  el.addEventListener("lostpointercapture", (e) => {
+    penLifted(e);
+    if (active && e.pointerId === active.id) endStroke();
+  });
 
   // The Pencil must never scroll the page; fingers keep native scrolling. iOS marks stylus touches
   // (touchType); Android Chrome does not, but fires pointerdown (pointerType "pen") before touchstart.

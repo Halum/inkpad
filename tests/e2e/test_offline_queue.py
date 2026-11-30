@@ -49,7 +49,7 @@ def sock(page: Page) -> Socket:
 
 
 def pill(page: Page) -> str:
-    return page.get_by_role("status").inner_text()
+    return str(page.get_by_role("status").get_attribute("aria-label"))
 
 
 def wait_pill(ink: Ink, text: str) -> None:
@@ -177,6 +177,33 @@ def test_a_failing_storage_shows_not_saved_on_this_device(
     ink.draw(STROKE_A)
     wait_pill(ink, "Not saved on this device")
     assert page.evaluate(INK_AT_JS, STROKE_A[0]) is True
+
+
+BAR_WIDTHS_JS = """
+[...document.querySelectorAll('#bar > *')]
+  .map((e) => Math.round(e.getBoundingClientRect().width * 10) / 10)
+"""
+
+
+def test_no_toolbar_item_changes_width_when_the_status_changes(
+    page: Page, app: App, ink: Ink, sock: Socket
+) -> None:
+    ink.open_sheet(app.new_sheet("A fairly long sheet name for the toolbar"))
+    saved: list[float] = page.evaluate(BAR_WIDTHS_JS)
+    sock.hold_acks = True
+    ink.draw(STROKE_A)
+    wait_pill(ink, "1 waiting")
+    assert page.evaluate(BAR_WIDTHS_JS) == saved
+    sock.cut()
+    wait_pill(ink, "Offline (1 waiting)")
+    assert page.evaluate(BAR_WIDTHS_JS) == saved
+    status = page.get_by_role("status")
+    assert status.get_attribute("title") == "Offline (1 waiting)"
+    assert status.inner_text() == ""  # an icon, no text
+    sock.allow = True
+    sock.hold_acks = False
+    wait_pill(ink, "Saved")
+    assert page.evaluate(BAR_WIDTHS_JS) == saved
 
 
 def test_the_pill_stays_compact(page: Page, app: App, ink: Ink, sock: Socket) -> None:
