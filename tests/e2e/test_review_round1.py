@@ -38,7 +38,7 @@ def test_a_refused_stroke_is_not_retried_and_says_so(page: Page, app: App, ink: 
     ink.open_sheet(sheet)
     ink.draw(STROKE_A)
     ink.wait_for(lambda: ink.status() == "rejected")
-    assert "page is full" in page.get_by_role("status").inner_text()
+    assert "page is full" in str(page.get_by_role("status").get_attribute("aria-label"))
     page.wait_for_timeout(1000)
     assert len(ink.strokes(sheet)) == 20000
 
