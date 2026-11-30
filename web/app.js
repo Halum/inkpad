@@ -887,9 +887,10 @@ function renumber(s) {
     const label = p.caption?.querySelector("span");
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
-    add?.setAttribute("aria-label", "Add page after page " + (i + 1));
+    add?.setAttribute("aria-label", "Add page below page " + (i + 1));
     if (del) {
       del.setAttribute("aria-label", "Delete page " + (i + 1));
+      del.textContent = "Delete page " + (i + 1);
       /** @type {HTMLButtonElement} */ (del).disabled = s.pages.length === 1;
     }
   });
@@ -905,8 +906,9 @@ function removeOps(s, p) {
 function addPageEl(s, p, list, prev) {
   const el = h("div", { class: "page" });
   if (p.loaded) el.dataset.ink = "loaded";
+  // Visible text starts the aria-label (axe label-content-name-mismatch); renumber adds the page number.
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
-  const add = h("button", { type: "button" }, "Add page");
+  const add = h("button", { type: "button" }, "Add page below");
   const caption = h("div", { class: "caption" }, h("span"), h("div", { class: "actions" }, add, del));
   p.el = el;
   p.caption = caption;
