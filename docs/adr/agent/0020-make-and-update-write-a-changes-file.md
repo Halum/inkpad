@@ -1,6 +1,6 @@
 # Make and update: the agent writes changes.json, the server applies it
 
-Status: agent decision, awaiting review. Builds on 0017 and 0019.
+Status: accepted by Sajjad (2026-11-30). Builds on 0017 and 0019.
 
 A request of kind `make` or `update` (same endpoint, key, lock, status and failure path as `check`, agent ADR 0017) lets the agent add pages, give a page a new background and delete pages of that one sheet. The agent still has no network and no interpreter (0019), so it cannot call the page API or render an image. It writes `.tmp-changes.json` in the sheet folder and runs the one `mv` that renames it to `changes.json`, the same two steps as marks. When the run has ended with exit 0, the server reads `changes.json` and applies it through the store; the file then moves to `requests/<timestamp>.changes.json` next to the request, whether it was applied or refused. A `check` run never has its changes applied.
 
