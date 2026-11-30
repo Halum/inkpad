@@ -124,3 +124,37 @@ def test_imported_sheets_land_in_no_folder(app: App) -> None:
     app.drop("worksheet.pdf", (FIXTURES / "two-page.pdf").read_bytes())
     (row,) = app.client.get("/api/sheets").json["sheets"]
     assert row["folder"] is None
+
+
+def test_a_damaged_folders_file_never_fails_a_sheet_request(app: App) -> None:
+    sheet = app.new_sheet()
+    (app.data / "folders.json").write_text("{not json", "utf-8")
+    assert app.client.get(f"/api/sheets/{sheet['id']}").json["folder"] is None
+    assert app.client.post(f"/api/sheets/{sheet['id']}/pages").status == 200
+    assert app.client.patch(f"/api/sheets/{sheet['id']}", {"name": "Neu"}).status == 200
+    assert app.client.post("/api/sheets", {"name": "Zwei"}).status == 201
+    rows = app.client.get("/api/sheets")
+    assert rows.status == 200
+    assert all(r["folder"] is None for r in rows.json["sheets"])
+    assert app.client.get("/api/folders").status == 500  # the folder screens stay loud
+    assert app.client.post("/api/folders", {"name": "x"}).status == 500
+
+
+def test_a_wrong_typed_folder_in_sheet_json_reads_as_no_folder(app: App) -> None:
+    sheet = app.new_sheet()
+    path = app.data / "sheets" / sheet["id"] / "sheet.json"
+    data = json.loads(path.read_text("utf-8"))
+    data["folder"] = ["x"]
+    path.write_text(json.dumps(data), "utf-8")
+    assert app.client.get("/api/sheets").json["sheets"][0]["folder"] is None
+
+
+def test_delete_folder_skips_a_damaged_sheet_and_a_stray_entry(app: App) -> None:
+    folder = new_folder(app)
+    good = app.new_sheet("Good")
+    bad = app.new_sheet("Bad")
+    move(app, good["id"], folder["id"])
+    (app.data / "sheets" / bad["id"] / "sheet.json").write_text("{", "utf-8")
+    (app.data / "sheets" / "stray-file").write_text("x", "utf-8")
+    assert app.client.delete(f"/api/folders/{folder['id']}").status == 200
+    assert app.client.get(f"/api/sheets/{good['id']}").json["folder"] is None

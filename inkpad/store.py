@@ -247,14 +247,21 @@ class Store:
         _atomic_write(self.sheets / sheet["id"] / "sheet.json", _dump(sheet))
 
     def _full(self, sheet: Sheet) -> SheetView:
-        folder = self._folder_of(sheet, {f["id"] for f in self._read_folders()})
+        folder = self._folder_of(sheet, self._known_folders())
         return {**sheet, "folder": folder, "marks": self._load_marks(sheet)}
+
+    def _known_folders(self) -> set[str]:
+        """Folder ids that exist. A damaged folders.json (logged) must not fail a sheet request."""
+        try:
+            return {f["id"] for f in self._read_folders()}
+        except CorruptError:
+            return set()
 
     @staticmethod
     def _folder_of(sheet: Sheet, known: set[str]) -> str | None:
         """The sheet's folder id, or None when it has none or the folder no longer exists."""
         folder = sheet.get("folder")
-        return folder if folder in known else None
+        return folder if isinstance(folder, str) and folder in known else None
 
     # -- folders.json -------------------------------------------------------
 
@@ -399,7 +406,7 @@ class Store:
     def list_sheets(self) -> list[Json]:
         with self._lock:
             self._import_inbox()
-            known = {f["id"] for f in self._read_folders()}
+            known = self._known_folders()
             rows: list[Json] = []
             for folder in self.sheets.iterdir():
                 if not ID_RE.fullmatch(folder.name):

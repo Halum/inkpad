@@ -102,17 +102,17 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 .caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--muted); padding: 8px 12px; border-top: 1px solid #e3e6ec; background: #f6f7f9; }
 
 /* Ask Claude: the key dialog, the note after a failed run, and the glow while Claude works. */
-.agent-key { border: 0; border-radius: 14px; padding: 20px; width: min(92vw, 380px); color: var(--text); box-shadow: 0 12px 40px rgba(20, 30, 45, .35); }
-.agent-key::backdrop { background: rgba(20, 30, 45, .45); }
-.agent-key h2 { margin: 0 0 12px; font-size: 20px; }
-.agent-key label { display: grid; gap: 6px; }
-.agent-key input { font: inherit; min-height: var(--touch); padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; }
-.agent-key p { margin: 8px 0 0; color: var(--danger); }
-.agent-key fieldset { border: 0; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
-.agent-key legend { padding: 0; margin-bottom: 6px; }
-.agent-key .choice { display: flex; align-items: center; gap: 10px; min-height: var(--touch); }
-.agent-key textarea { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
-.agent-key .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.dialog { border: 0; border-radius: 14px; padding: 20px; width: min(92vw, 380px); color: var(--text); box-shadow: 0 12px 40px rgba(20, 30, 45, .35); }
+.dialog::backdrop { background: rgba(20, 30, 45, .45); }
+.dialog h2 { margin: 0 0 12px; font-size: 20px; }
+.dialog label { display: grid; gap: 6px; }
+.dialog input { font: inherit; min-height: var(--touch); padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+.dialog p { margin: 8px 0 0; color: var(--danger); }
+.dialog fieldset { border: 0; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.dialog legend { padding: 0; margin-bottom: 6px; }
+.dialog .choice { display: flex; align-items: center; gap: 10px; min-height: var(--touch); }
+.dialog textarea { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
+.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 #agent-note { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px); padding: 8px 8px 8px 16px; border-radius: 12px; background: #fbe4e4; color: #7d1014; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); }
 #glow { position: fixed; inset: 0; z-index: 20; display: none; pointer-events: none; box-shadow: inset 0 0 28px 6px rgba(88, 86, 214, .55), inset 0 0 70px 12px rgba(255, 45, 146, .35), inset 0 0 120px 18px rgba(52, 170, 220, .3); }
 body[data-agent="working"] #glow { display: block; animation: glow 5s ease-in-out infinite alternate; }

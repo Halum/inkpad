@@ -186,7 +186,7 @@ function askKey() {
     const cancel = h("button", { type: "button" }, "Cancel");
     const unlock = h("button", { type: "submit", class: "primary" }, "Unlock");
     const form = h("form", {}, h("h2", {}, "Ask Claude"), h("label", {}, "Agent key", input), error, h("div", { class: "actions" }, cancel, unlock));
-    const dialog = h("dialog", { class: "agent-key", "aria-label": "Ask Claude" }, form);
+    const dialog = h("dialog", { class: "dialog", "aria-label": "Ask Claude" }, form);
     /** @type {string | null} */
     let token = null;
     form.addEventListener("submit", async (e) => {
@@ -238,7 +238,7 @@ function askWhat() {
     const cancel = h("button", { type: "button" }, "Cancel");
     const send = h("button", { type: "submit", class: "primary" }, "Send");
     const form = h("form", {}, h("h2", {}, "Ask Claude"), h("fieldset", {}, h("legend", {}, "What should Claude do?"), ...radios), h("label", {}, "Note (optional)", note), h("div", { class: "actions" }, cancel, send));
-    const dialog = h("dialog", { class: "agent-key", "aria-label": "Request to Claude" }, form);
+    const dialog = h("dialog", { class: "dialog", "aria-label": "Request to Claude" }, form);
     /** @type {{ kind: string, note: string } | null} */
     let choice = null;
     form.addEventListener("submit", (e) => {
@@ -1634,7 +1634,7 @@ function pickFolder(sheetName, folders, now) {
     const cancel = h("button", { type: "button" }, "Cancel");
     const move = h("button", { type: "submit", class: "primary" }, "Move");
     const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, sheetName), ...radios), h("div", { class: "actions" }, cancel, move));
-    const dialog = h("dialog", { class: "agent-key", "aria-label": "Move to folder" }, form);
+    const dialog = h("dialog", { class: "dialog", "aria-label": "Move to folder" }, form);
     /** @type {string | null} */
     let choice = null;
     form.addEventListener("submit", (e) => {

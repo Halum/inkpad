@@ -46,7 +46,7 @@ Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, 
 
 ### Folders (HTTP)
 
-Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; a bad body answers 400, an unknown or malformed id 404.
+Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; a bad body, including a malformed `folder` value, answers 400, and an unknown or malformed id in the path 404. A damaged `folders.json` answers 500 on the folder endpoints only; sheet replies and the sheet list then read every sheet as having no folder.
 
 - `GET /api/folders`: `{ folders: [ { id, name, created } ] }`. `GET /api/sheets` rows and the sheet reply also carry `folder` (an id or null).
 - `POST /api/folders` with `{ name }` (1 to 120 characters after trimming): 201 with the folder. `PATCH /api/folders/<id>` with `{ name }`: 200 with the folder. `DELETE /api/folders/<id>`: 200 `{ ok: true }`; the record goes to the trash and its sheets return to the main list, nothing else is deleted.
