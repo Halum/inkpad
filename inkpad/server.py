@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import re
 import socket
+import threading
 from collections.abc import Callable, Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,12 +14,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from inkpad.agent import Agent
 from inkpad.store import (
     ConflictError,
+    DisabledError,
     InvalidError,
     NotFoundError,
     Store,
     StoreError,
+    UnauthorizedError,
     parse_json,
 )
 
@@ -73,15 +77,40 @@ def host_allowed(value: str, allowed: frozenset[str]) -> bool:
 
 
 def make_handler(
-    store: Store, app_dir: Path, allowed: frozenset[str], request_timeout: float, ws_port: int = 0
+    store: Store,
+    app_dir: Path,
+    allowed: frozenset[str],
+    request_timeout: float,
+    ws_port: int = 0,
+    *,
+    agent: Agent | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     root = app_dir.resolve()
+    agent = agent or Agent(store, None)  # no key: the agent endpoints answer 503
+    ctx = threading.local()  # the request being handled by this thread: its headers and address
 
     def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
         return (method, re.compile(pattern), fn, wants_body)
 
     routes: list[Route] = [
-        route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
+        route(
+            "GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port, "agent": agent.enabled})
+        ),
+        route(
+            "POST",
+            "/api/agent/unlock",
+            lambda m, b: (200, {"token": agent.unlock(_obj(b).get("key"), ctx.client)}),
+            wants_body=True,
+        ),
+        route(
+            "POST",
+            f"/api/sheets/(?P<sheet>{ID})/ask",
+            lambda m, b: (
+                202,
+                {"state": agent.ask(m["sheet"], ctx.headers.get("X-Inkpad-Agent-Token"), b)},
+            ),
+            wants_body=True,
+        ),
         route("GET", "/api/sheets", lambda m, b: (200, {"sheets": store.list_sheets()})),
         route(
             "POST",
@@ -231,6 +260,8 @@ def make_handler(
                 if wants_body and length_header is None:
                     self._json(411, {"error": "Content-Length required"})
                     return
+            ctx.headers = self.headers
+            ctx.client = self.client_address[0]
             try:
                 body = parse_json(raw) if raw else None
                 status, payload = fn(match, body)
@@ -240,6 +271,10 @@ def make_handler(
                 self._json(409, {"error": str(exc)})
             except InvalidError as exc:
                 self._json(400, {"error": str(exc)})
+            except UnauthorizedError as exc:
+                self._json(401, {"error": str(exc)})
+            except DisabledError as exc:
+                self._json(503, {"error": str(exc)})
             except StoreError as exc:
                 log.error("store error on %s %s: %s", method, path, exc)  # noqa: TRY400
                 self._json(500, {"error": str(exc)})
@@ -287,6 +322,9 @@ def make_server(
     allowed_hosts: Iterable[str] = (),
     timeout: float = 30.0,
     ws_port: int = 0,
+    agent: Agent | None = None,
 ) -> ThreadingHTTPServer:
-    handler = make_handler(store, app_dir, allowed_host_names(allowed_hosts), timeout, ws_port)
+    handler = make_handler(
+        store, app_dir, allowed_host_names(allowed_hosts), timeout, ws_port, agent=agent
+    )
     return ThreadingHTTPServer((host, port), handler)
