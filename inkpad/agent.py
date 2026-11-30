@@ -37,7 +37,7 @@ KEY_NAME = "INKPAD_AGENT_KEY"
 TOKEN_SECONDS = 3 * 24 * 3600
 NOTE_MAX = 1000
 MAX_DELAY = 5.0  # longest wait imposed on an unlock attempt after wrong keys
-MAX_REMEMBERED_IPS = 1000
+MIN_KEY = 16  # shorter keys are refused: guessing is only slowed, not stopped
 STDERR_KEPT = 4000
 KINDS = ("check",)
 
@@ -75,6 +75,12 @@ def default_command() -> list[str]:
         "-p",
         "--permission-mode",
         "dontAsk",
+        # Ignore the owner's own Claude Code settings (their allowed commands, hooks), confine the
+        # file tools to the sheet folder and offer only the tools the allow list below names.
+        "--restricted",
+        "--strict-mcp-config",
+        "--tools",
+        "Read,Glob,Grep,Write,Edit,Bash",
         "--allowedTools",
         allowed,
         "--no-session-persistence",
@@ -95,7 +101,8 @@ class Agent:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
-        self.key = key
+        self.key = key if key and len(key) >= MIN_KEY else None
+        self.key_too_short = bool(key) and self.key is None  # for the start-up message
         self.command = command or default_command()
         self.fail_delay = fail_delay  # first wait after a wrong key; it doubles per failure
         self.timeout = timeout
@@ -103,10 +110,11 @@ class Agent:
         self.listener: Callable[[str, str], None] | None = None  # (sheet id, state), no lock held
         self._lock = threading.Lock()
         self._states: dict[str, str] = {}
-        self._failures: dict[str, int] = {}  # wrong keys in a row, per client address
+        self._unlocking = threading.Lock()  # one unlock attempt at a time, delay included
+        self._failures = 0  # wrong keys in a row, from any address
         self._tokens_path = store.data / "agent-tokens.json"
         self._tokens: dict[str, float] = {}  # sha256 of a token -> expiry (epoch seconds)
-        if key:
+        if self.key:
             try:
                 raw = json.loads(self._tokens_path.read_text())
                 self._tokens = {str(k): float(v) for k, v in raw.items()}
@@ -128,24 +136,26 @@ class Agent:
             raise DisabledError("no agent key is set")
         return self.key
 
-    def unlock(self, key: object, client: str) -> str:
-        """A new device token for the right key; wrong keys are answered ever more slowly."""
+    def unlock(self, key: object) -> str:
+        """A new device token for the right key; wrong keys are answered ever more slowly.
+
+        Attempts queue behind one lock held across the wait, so sending many at once guesses no
+        faster than one at a time. The count is global, not per address: behind a proxy every
+        client looks the same anyway (agent ADR 0018).
+        """
         secret = self._need_key()
-        with self._lock:
-            failed = self._failures.get(client, 0)
-        if failed:
-            time.sleep(min(self.fail_delay * 2 ** (failed - 1), MAX_DELAY))
-        right = isinstance(key, str) and hmac.compare_digest(key.encode(), secret.encode())
-        with self._lock:
+        with self._unlocking:
+            if self._failures:
+                time.sleep(min(self.fail_delay * 2 ** min(self._failures - 1, 6), MAX_DELAY))
+            right = isinstance(key, str) and hmac.compare_digest(key.encode(), secret.encode())
             if not right:
-                if len(self._failures) >= MAX_REMEMBERED_IPS:
-                    self._failures.clear()
-                self._failures[client] = failed + 1
+                self._failures += 1
                 raise UnauthorizedError("wrong key")
-            self._failures.pop(client, None)
-            token = secrets.token_hex(32)
-            self._tokens[_hash(token)] = self.clock() + TOKEN_SECONDS
-            self._save_tokens()
+            self._failures = 0
+            with self._lock:
+                token = secrets.token_hex(32)
+                self._tokens[_hash(token)] = self.clock() + TOKEN_SECONDS
+                self._save_tokens()
             return token
 
     def _check_token(self, token: str | None) -> None:

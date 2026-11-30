@@ -39,7 +39,7 @@ def _next(ws: ClientConnection) -> Any:
 
 
 def test_config_names_the_websocket_port(app: App) -> None:
-    assert app.client.get("/api/config").json == {"wsPort": app.ws_port, "agent": False}
+    assert app.client.get("/api/config").json == {"wsPort": app.ws_port}
 
 
 def test_connect_gets_marks_then_a_push_on_each_change(app: App) -> None:

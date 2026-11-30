@@ -47,7 +47,7 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_DATA` | `./data` | data folder |
 | `INKPAD_HOST` | 0.0.0.0 | address to bind |
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
-| `INKPAD_AGENT_KEY` | none | turns on Ask Claude; also read from a `.env` file in the working directory (git-ignored) |
+| `INKPAD_AGENT_KEY` | none | turns on Ask Claude (at least 16 characters); also read from a `.env` file in the working directory (git-ignored). The server's `claude` must stay signed in; for a long-lived server run `claude setup-token` |
 | `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command a request starts; the prompt is its last argument |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
 

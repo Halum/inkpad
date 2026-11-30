@@ -7,6 +7,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -81,11 +82,6 @@ def test_without_a_key_every_agent_endpoint_answers_503(app: App) -> None:
     sheet = app.new_sheet()
     assert app.client.post("/api/agent/unlock", {"key": KEY}).status == 503
     assert _ask(app, sheet["id"], "x" * 64).status == 503
-    assert app.client.get("/api/config").json == {"wsPort": app.ws_port, "agent": False}
-
-
-def test_config_says_the_agent_is_on_when_a_key_is_set(agent_app: App) -> None:
-    assert agent_app.client.get("/api/config").json["agent"] is True
 
 
 def test_unlock_with_the_right_key_gives_a_token_kept_only_as_a_hash(agent_app: App) -> None:
@@ -122,6 +118,30 @@ def test_a_right_key_clears_the_slowing(start: Callable[..., App]) -> None:
     began = time.monotonic()
     assert app.client.post("/api/agent/unlock", {"key": KEY}).status == 200
     assert time.monotonic() - began < 0.15
+
+
+def test_parallel_wrong_keys_wait_their_turn(start: Callable[..., App]) -> None:
+    app = start(agent_key=KEY, agent_command=FAKE, agent_fail_delay=0.1)
+    began = time.monotonic()
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(
+            pool.map(lambda _: app.client.post("/api/agent/unlock", {"key": "wrong"}), range(4))
+        )
+    assert [r.status for r in replies] == [401] * 4
+    assert time.monotonic() - began >= 0.6  # 0 + 0.1 + 0.2 + 0.4 s one after the other
+
+
+def test_a_key_shorter_than_16_characters_leaves_ask_claude_off(start: Callable[..., App]) -> None:
+    app = start(agent_key="too short", agent_command=FAKE)
+    assert app.client.post("/api/agent/unlock", {"key": "too short"}).status == 503
+    sheet = app.new_sheet()
+    with _connect(app, sheet["id"]) as ws:
+        seen = []
+        with contextlib.suppress(TimeoutError):  # quiet once it has caught up
+            while True:
+                seen.append(json.loads(ws.recv(timeout=0.6))["type"])
+    assert "marks" in seen
+    assert "agent" not in seen
 
 
 @pytest.mark.parametrize("token", [None, "", "0" * 64, "not a token"])
@@ -342,6 +362,11 @@ def test_the_command_is_overridable_from_the_environment() -> None:
 def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_marks() -> None:
     command = default_command()
     assert command[:2] == ["claude", "-p"]
+    # Isolation: user, project and local settings (their allowed commands, hooks) are ignored and
+    # file tools stay inside the sheet folder; only these built-in tools exist at all.
+    assert "--restricted" in command
+    assert "--strict-mcp-config" in command
+    assert command[command.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit,Bash"
     allowed = command[command.index("--allowedTools") + 1]
     # Claude Code matches file writes against Edit(path) rules, not Write(path); marks.json itself
     # is never edited in place, only replaced by renaming the temp file over it.

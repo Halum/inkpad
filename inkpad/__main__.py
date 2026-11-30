@@ -27,7 +27,8 @@ agent = Agent(
 live = LiveServer(store, host, ws_port, allowed_host_names(extra), http_port=port, agent=agent)
 server = make_server(store, host, port, allowed_hosts=extra, ws_port=live.port, agent=agent)
 threading.Thread(target=live.serve_forever, daemon=True).start()
-print(f"Ask Claude: {'on' if agent.enabled else 'off (no INKPAD_AGENT_KEY)'}", flush=True)
+why = "the key is shorter than 16 characters" if agent.key_too_short else "no INKPAD_AGENT_KEY"
+print(f"Ask Claude: {'on' if agent.enabled else 'off (' + why + ')'}", flush=True)
 print(f"Ink Pad on http://{host}:{port}/, ws {live.port} (data: {data.resolve()})", flush=True)
 try:
     server.serve_forever()

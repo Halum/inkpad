@@ -87,19 +87,17 @@ def make_handler(
 ) -> type[BaseHTTPRequestHandler]:
     root = app_dir.resolve()
     agent = agent or Agent(store, None)  # no key: the agent endpoints answer 503
-    ctx = threading.local()  # the request being handled by this thread: its headers and address
+    ctx = threading.local()  # the request being handled by this thread: its headers
 
     def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
         return (method, re.compile(pattern), fn, wants_body)
 
     routes: list[Route] = [
-        route(
-            "GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port, "agent": agent.enabled})
-        ),
+        route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
         route(
             "POST",
             "/api/agent/unlock",
-            lambda m, b: (200, {"token": agent.unlock(_obj(b).get("key"), ctx.client)}),
+            lambda m, b: (200, {"token": agent.unlock(_obj(b).get("key"))}),
             wants_body=True,
         ),
         route(
@@ -261,7 +259,6 @@ def make_handler(
                     self._json(411, {"error": "Content-Length required"})
                     return
             ctx.headers = self.headers
-            ctx.client = self.client_address[0]
             try:
                 body = parse_json(raw) if raw else None
                 status, payload = fn(match, body)

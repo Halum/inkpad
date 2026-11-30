@@ -133,7 +133,7 @@ function showCount(n) {
 // ---------------------------------------------------------------- Ask Claude
 
 const AGENT_TOKEN_KEY = "inkpad:agent-token";
-/** Whether the server holds an agent key (from /api/config); without one no Ask Claude control is built. */
+/** Whether the server holds an agent key: known once the socket reports an agent state, which a server without a key never sends. Until then the controls stay hidden. */
 let agentOn = false;
 /** What Claude is doing on the shown sheet, as the server last said over the socket. */
 let agentState = "idle";
@@ -146,6 +146,13 @@ const noteDismiss = h("button", { type: "button" }, "Dismiss");
 const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, h("span", {}, "The request could not be processed. Try again later."), noteDismiss);
 noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
 document.body.append(glowEl, agentNote);
+
+/** The socket reported an agent state, so the server has a key: show every Ask Claude control. */
+function showAsk() {
+  agentOn = true;
+  for (const b of askButtons) b.classList.remove("hidden");
+  for (const g of document.querySelectorAll(".ask-group")) g.classList.remove("hidden");
+}
 
 /** @param {string} state idle, working or failed */
 function setAgent(state) {
@@ -244,6 +251,7 @@ async function askClaude(sheetId, pageId) {
 /** Make an Ask Claude control that is off while Claude works. @param {string} sheetId @param {() => string | null} pageId @param {HTMLButtonElement} b */
 function wireAsk(sheetId, pageId, b) {
   b.classList.add("ask");
+  b.classList.toggle("hidden", !agentOn);
   b.disabled = agentState === "working";
   askButtons.add(b);
   b.addEventListener("click", async () => {
@@ -1038,11 +1046,9 @@ function addPageEl(s, p, list, prev) {
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
   const actions = h("div", { class: "actions" }, add, del);
-  if (agentOn) {
-    const ask = h("button", { type: "button" }, "Ask Claude");
-    wireAsk(p.sheetId, () => p.id, ask);
-    actions.append(ask);
-  }
+  const ask = h("button", { type: "button" }, "Ask Claude");
+  wireAsk(p.sheetId, () => p.id, ask);
+  actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   p.caption = caption;
@@ -1138,24 +1144,14 @@ function newPage(raw, sheetId) {
 
 /** The WebSocket port, from /api/config; only plain http with a port uses it (else same-origin /ws). */
 let wsPort = 0;
-let configLoaded = false;
-
-/** Read /api/config once: the WebSocket port and whether Ask Claude is switched on. */
-async function loadConfig() {
-  if (configLoaded) return;
-  const config = /** @type {{ wsPort: number, agent?: boolean }} */ (await api("GET", "/api/config"));
-  wsPort = config.wsPort;
-  agentOn = config.agent === true;
-  configLoaded = true;
-}
 
 /** @param {string} sheetId @returns {Promise<string | null>} null when /api/config failed */
 async function socketUrl(sheetId) {
   // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
   const direct = location.protocol === "http:" && location.port !== "";
-  if (direct && !configLoaded) {
+  if (direct && !wsPort) {
     try {
-      await loadConfig();
+      wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
     } catch {
       return null;
     }
@@ -1365,6 +1361,7 @@ function liveSocket(s) {
     } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
       applyPages(s, msg.pages);
     } else if (msg.type === "agent" && typeof msg.state === "string") {
+      showAsk();
       setAgent(msg.state);
     } else if (msg.type === "draw") {
       onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
@@ -1426,7 +1423,6 @@ function liveSocket(s) {
 /** @param {string} id @param {number} token */
 async function showSheet(id, token) {
   const data = /** @type {SheetReply} */ (await api("GET", "/api/sheets/" + id));
-  await loadConfig().catch(() => {}); // without it there is no Ask Claude control
   if (token !== route) return;
   /** @type {Session} */
   const s = {
@@ -1509,7 +1505,10 @@ async function showSheet(id, token) {
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
   const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude to check this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), ...(agentOn ? [group(askSheet)] : []), hereEl, statusEl);
+  const askGroup = group(askSheet);
+  askGroup.classList.add("ask-group");
+  askGroup.classList.toggle("hidden", !agentOn);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), askGroup, hereEl, statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 
