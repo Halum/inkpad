@@ -54,17 +54,19 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 #bar h1 { margin: 0; min-width: 0; }
 /* One row whatever the font: the name ellipsizes first, then the bar scrolls sideways. */
 #bar > :not(h1) { flex-shrink: 0; }
-#status { margin-left: auto; padding: 2px 8px; font-size: 14px; }
+#status { margin-left: auto; }
 .dot { border-radius: 50%; display: inline-block; background: currentColor; vertical-align: middle; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; display: inline-block; }
 .spacer { flex: 1; }
-#bar #status { padding: 4px 6px; font-size: 13px; }
-#status { padding: 4px 12px; white-space: nowrap; border-radius: 999px; font-size: 15px; color: var(--text); background: #e8f3ea; }
-#status[data-state="unsaved"], #status[data-state="saving"] { background: #eef0f4; }
-#status[data-state="offline"] { background: #fdf0d5; color: #5c3d00; }#status[data-state="error"], #status[data-state="rejected"], #status[data-state="unsafe"] { background: #fbe4e4; color: #7d1014; }
+/* Always a 30 px box whatever the state, so nothing in the bar moves when it changes. */
+#status { box-sizing: border-box; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: #1f6b35; background: #e8f3ea; }
+#status svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+#status[data-state="saving"] { color: var(--text); background: #eef0f4; }
+#status[data-state="saving"] svg { stroke-width: 4; }
+#status[data-state="offline"] { background: #fdf0d5; color: #5c3d00; }
+#status[data-state="rejected"], #status[data-state="unsafe"] { background: #fbe4e4; color: #7d1014; }
 #here { padding: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #here::after { content: "\00b7"; margin-left: 2px; }
-#here + #status { padding-left: 3px; padding-right: 3px; }
 /* Live is a solid green dot, offline a hollow grey ring, so the shape says it too. */
 #here .dot { width: 6px; height: 6px; margin-right: 2px; box-sizing: border-box; color: #2e9b4f; }
 #here[data-live="no"] .dot { background: transparent; border: 1.5px solid #8a8f98; }
