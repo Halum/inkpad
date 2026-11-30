@@ -109,6 +109,14 @@ class InvalidError(StoreError):
     pass
 
 
+class UnauthorizedError(StoreError):
+    """The agent key or device token is missing, wrong or expired."""
+
+
+class DisabledError(StoreError):
+    """The feature is off: no agent key is set."""
+
+
 class CorruptError(StoreError):
     """A stored file is damaged; surfaced as a loud 500, never papered over."""
 

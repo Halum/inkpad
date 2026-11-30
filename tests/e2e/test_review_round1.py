@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from playwright.sync_api import Page, Route, expect
+from playwright.sync_api import Page, Route, WebSocketRoute, expect
 
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
@@ -15,6 +15,19 @@ STROKE_B = [[100, 700], [400, 720], [700, 700]]
 def _count(route: Route) -> int:
     body = json.loads(route.request.post_data or "{}")
     return len(body.get("strokes", []))
+
+
+def _hold_back_pages(ws: WebSocketRoute) -> None:
+    """Pass the socket through except the live `pages` list, so a page deleted over HTTP stays on
+    screen until the test has drawn on it (otherwise the 0.5 s watch can remove it mid-draw)."""
+    server = ws.connect_to_server()
+
+    def from_server(message: str | bytes) -> None:
+        if json.loads(message)["type"] != "pages":
+            ws.send(message)
+
+    ws.on_message(server.send)
+    server.on_message(from_server)
 
 
 def test_stroke_is_split_at_5000_points(page: Page, app: App, ink: Ink) -> None:
@@ -46,6 +59,7 @@ def test_a_refused_stroke_is_not_retried_and_says_so(page: Page, app: App, ink: 
 def test_a_stroke_on_a_page_deleted_elsewhere_goes_to_its_trash(
     page: Page, app: App, ink: Ink
 ) -> None:
+    page.route_web_socket("**/ws**", _hold_back_pages)
     sheet = app.new_sheet()
     two = app.client.post(f"/api/sheets/{sheet['id']}/pages").json
     ink.open_sheet(two)

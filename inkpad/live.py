@@ -14,6 +14,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
+from inkpad.agent import Agent
 from inkpad.server import host_allowed, host_only
 from inkpad.store import (
     ID_RE,
@@ -118,9 +119,19 @@ class LiveServer:
     """A websockets server; each connection's own thread reads its ops and watches its sheet."""
 
     def __init__(
-        self, store: Store, host: str, port: int, allowed: frozenset[str], http_port: int = 0
+        self,
+        store: Store,
+        host: str,
+        port: int,
+        allowed: frozenset[str],
+        http_port: int = 0,
+        *,
+        agent: Agent | None = None,
     ) -> None:
         self.store = store
+        self.agent = agent if agent and agent.enabled else None
+        if self.agent:
+            self.agent.listener = self._agent_changed
         self.allowed = allowed
         self.http_port = http_port  # the page's own port, for the Origin check
         self._hub: dict[str, set[Member]] = {}
@@ -216,6 +227,13 @@ class LiveServer:
             seen["pages"] = listed
             member.put(json.dumps({"type": "pages", "pages": listed}))
 
+    def _agent_changed(self, sheet_id: str, state: str) -> None:
+        """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
+        text = json.dumps({"type": "agent", "state": state})
+        with self._hub_lock:
+            for member in self._hub.get(sheet_id, ()):
+                member.put(text)
+
     def _announce(self, sheet_id: str) -> None:
         """Tell every device on the sheet how many connections are open; hub lock held."""
         members = self._hub.get(sheet_id, set())
@@ -235,6 +253,8 @@ class LiveServer:
                 member.put(json.dumps(first))
             if pages is not None and first != {"type": "gone"}:
                 member.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
+            if self.agent and first != {"type": "gone"}:
+                member.put(json.dumps({"type": "agent", "state": self.agent.state(sheet_id)}))
             if first != {"type": "gone"}:
                 self._announce(sheet_id)
         try:
