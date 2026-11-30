@@ -218,7 +218,7 @@ def test_the_prompt_names_the_sheet_instructions_only_when_they_exist(agent_app:
 @pytest.mark.parametrize(
     ("body", "status"),
     [
-        ({"kind": "make"}, 400),
+        ({"kind": "burn"}, 400),
         ({}, 400),
         ({"kind": "check", "note": 5}, 400),
         ({"kind": "check", "note": "x" * 1001}, 400),
@@ -366,7 +366,7 @@ def test_the_command_is_overridable_from_the_environment() -> None:
     ]
 
 
-def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_marks() -> None:
+def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_files() -> None:
     command = default_command()
     assert command[:2] == ["claude", "-p"]
     # Isolation: user, project and local settings (their allowed commands, hooks) are ignored and
@@ -382,6 +382,19 @@ def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_
         "Glob",
         "Grep",
         "Edit(.tmp-marks.json)",
+        "Edit(.tmp-changes.json)",
         "Bash(mv .tmp-marks.json marks.json)",
+        "Bash(mv .tmp-changes.json changes.json)",
     ]
     assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    assert "--session-id" not in command
+    assert "--resume" not in command
+
+
+def test_the_default_command_creates_or_resumes_the_sheets_session() -> None:
+    sid = "11111111-2222-3333-4444-555555555555"
+    first, later = default_command(sid, False), default_command(sid, True)
+    assert first[first.index("--session-id") + 1] == sid
+    assert later[later.index("--resume") + 1] == sid
+    assert "--session-id" not in later
+    assert "--no-session-persistence" not in first + later

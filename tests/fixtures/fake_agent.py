@@ -9,7 +9,15 @@ from pathlib import Path
 request = json.loads(Path(os.environ["INKPAD_REQUEST"]).read_text())
 note = request.get("note") or ""
 Path("ran.json").write_text(
-    json.dumps({"cwd": str(Path.cwd()), "prompt": sys.argv[1], "sheet": os.environ["INKPAD_SHEET"]})
+    json.dumps(
+        {
+            "cwd": str(Path.cwd()),
+            "prompt": sys.argv[1],
+            "sheet": os.environ["INKPAD_SHEET"],
+            "session": os.environ.get("INKPAD_SESSION"),
+            "resume": os.environ.get("INKPAD_RESUME"),
+        }
+    )
 )
 gate = Path(note[5:]) if note.startswith("wait:") else None
 if os.environ.get("INKPAD_FAKE_GATE"):  # the page sends no note: the test names the gate here
@@ -21,6 +29,11 @@ if note == "fail" or os.environ.get("INKPAD_FAKE_FAIL"):
     sys.exit(3)
 if note == "hang":
     time.sleep(60)
+for prefix, code in (("changes:", 0), ("failchanges:", 3)):  # make and update: ask for changes
+    if note.startswith(prefix):
+        Path(".tmp-changes.json").write_text(Path(note[len(prefix) :]).read_text())
+        Path(".tmp-changes.json").rename("changes.json")
+        sys.exit(code)
 page = request.get("page") or json.loads(Path("sheet.json").read_text())["pages"][0]["id"]
 label = {"kind": "label", "x": 100, "y": 200, "text": "checked", "size": 32}
 Path(".tmp-marks.json").write_text(json.dumps({"pages": {page: [label]}}))

@@ -1,0 +1,15 @@
+# Make and update: the agent writes changes.json, the server applies it
+
+Status: agent decision, awaiting review. Builds on 0017 and 0019.
+
+A request of kind `make` or `update` (same endpoint, key, lock, status and failure path as `check`, agent ADR 0017) lets the agent add pages, give a page a new background and delete pages of that one sheet. The agent still has no network and no interpreter (0019), so it cannot call the page API or render an image. It writes `.tmp-changes.json` in the sheet folder and runs the one `mv` that renames it to `changes.json`, the same two steps as marks. When the run has ended with exit 0, the server reads `changes.json` and applies it through the store; the file then moves to `requests/<timestamp>.changes.json` next to the request, whether it was applied or refused. A `check` run never has its changes applied.
+
+Format: `{ "ops": [ ... ] }` with at most 50 ops, each `{ "op": "add_page", "after"?: id, "layout"?: [...] }`, `{ "op": "set_background", "page": id, "layout": [...] }` or `{ "op": "delete_page", "page": id }`. A layout is at most 200 items drawn on a white 1240 x 1754 page: `text` (baseline-left, 1 to 200 characters, size 8 to 200), `line` (2 to 500 points, width 1 to 20) and `rect` (inside the page, outline or filled), each with an optional colour black, grey or lightgrey. Layouts are text on purpose: the agent can write text, and the server draws it with Pillow into `bg-<pageId>.png`, so an agent cannot plant arbitrary image bytes or a PDF in a sheet.
+
+The page-list endpoints stay as they are and no new HTTP endpoint is added: nothing outside the server would call it, and the agent cannot. The store gets the one missing operation, setting a page's background; the replaced background file is copied to the trash first, and a deleted page goes to the trash as always. Ink and page PNGs are never written by it. The page PNG of a page whose background changed is queued for the render worker. Devices learn about added and deleted pages through the existing `pages` message.
+
+The file is checked as a whole before anything is applied (shape, limits, coordinates inside the page, page ids of this sheet only, simulating the order of the ops so that the last page stays). An invalid file changes nothing and fails the request exactly like a failed run: logged with the reason, recorded in the result file, broadcast as `failed`. Not item by item as marks are: a half-applied make would leave a sheet nobody asked for.
+
+The text font is DejaVu Sans, kept in `inkpad/fonts/` with its licence, because Pillow's bundled font draws ä, ö, ü and ß as empty boxes and a Linux server or CI cannot be relied on to have any system font. A test renders an umlaut and a missing character and requires them to differ.
+
+The default allow list gains `Edit(.tmp-changes.json)` and `Bash(mv .tmp-changes.json changes.json)`; everything else of 0019 stands (`--restricted`, `--strict-mcp-config`, the tool list, the sheet folder as the only place it can write).
