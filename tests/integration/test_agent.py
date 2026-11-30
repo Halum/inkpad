@@ -387,6 +387,9 @@ def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_
         "Bash(mv .tmp-changes.json changes.json)",
     ]
     assert command[command.index("--permission-mode") + 1] == "dontAsk"
+    # --restricted ignores the owner's settings, so the model and effort are pinned here.
+    assert command[command.index("--model") + 1] == "claude-opus-5-5"
+    assert command[command.index("--effort") + 1] == "medium"
     assert "--session-id" not in command
     assert "--resume" not in command
 
