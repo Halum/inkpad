@@ -39,6 +39,7 @@ def test_create_blank_sheet(app: App) -> None:
             "created": sheet["created"],
             "updated": sheet["updated"],
             "pageCount": 1,
+            "folder": None,
         }
     ]
 
