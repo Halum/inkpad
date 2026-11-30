@@ -73,6 +73,22 @@ def test_the_pill_says_saved_n_waiting_and_offline(
     ink.wait_strokes(sheet, 1)
 
 
+def test_the_indicator_dot_goes_grey_offline_and_keeps_the_count(
+    page: Page, app: App, ink: Ink, sock: Socket
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    here = page.locator("#here")
+    ink.wait_for(lambda: here.get_attribute("data-live") == "yes", timeout=8)
+    assert "1 device" in str(here.text_content())
+    sock.cut()
+    wait_pill(ink, "Offline")
+    assert here.get_attribute("data-live") == "no"
+    assert "1 device" in str(here.text_content())  # last known count
+    sock.allow = True
+    wait_pill(ink, "Saved")
+    assert here.get_attribute("data-live") == "yes"
+
+
 def test_the_pill_says_offline_with_nothing_waiting(
     page: Page, app: App, ink: Ink, sock: Socket
 ) -> None:
