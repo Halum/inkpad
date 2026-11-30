@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from inkpad.agent import Agent
 from inkpad.live import LiveServer
 from inkpad.server import allowed_host_names, make_server
 from inkpad.store import Store
@@ -90,6 +91,7 @@ class App:
     port: int
     ws_port: int
     live: LiveServer | None = None
+    agent: Agent | None = None
 
     def new_sheet(self, name: str = "Test") -> dict[str, Any]:
         reply = self.client.post("/api/sheets", {"name": name})
@@ -144,11 +146,22 @@ def png_size(data: bytes) -> tuple[int, int]:
 def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
     servers = []
 
-    def _start(data: Path | None = None, **store_options: Any) -> App:
+    def _start(
+        data: Path | None = None,
+        *,
+        agent_key: str | None = None,
+        agent_command: list[str] | None = None,
+        agent_fail_delay: float = 0.0,
+        agent_timeout: float = 60.0,
+        **store_options: Any,
+    ) -> App:
         data = data or tmp_path / "data"
         store = Store(data, **store_options)
-        live = LiveServer(store, "127.0.0.1", 0, allowed_host_names())
-        server = make_server(store, "127.0.0.1", 0, WEB, ws_port=live.port)
+        agent = Agent(
+            store, agent_key, agent_command, fail_delay=agent_fail_delay, timeout=agent_timeout
+        )
+        live = LiveServer(store, "127.0.0.1", 0, allowed_host_names(), agent=agent)
+        server = make_server(store, "127.0.0.1", 0, WEB, ws_port=live.port, agent=agent)
         threading.Thread(target=live.serve_forever, daemon=True).start()
         threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -156,7 +169,7 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         servers.append((server, live))
         port = server.server_address[1]
         live.http_port = port  # known only once the HTTP server is bound
-        return App(Client(port), data, port, live.port, live)
+        return App(Client(port), data, port, live.port, live, agent)
 
     yield _start
     for server, live in servers:

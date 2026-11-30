@@ -1,0 +1,27 @@
+"""Stand-in for the agent command in tests: it obeys the note of the request it was started for."""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+request = json.loads(Path(os.environ["INKPAD_REQUEST"]).read_text())
+note = request.get("note") or ""
+Path("ran.json").write_text(
+    json.dumps({"cwd": str(Path.cwd()), "prompt": sys.argv[1], "sheet": os.environ["INKPAD_SHEET"]})
+)
+gate = Path(note[5:]) if note.startswith("wait:") else None
+if os.environ.get("INKPAD_FAKE_GATE"):  # the page sends no note: the test names the gate here
+    gate = Path(os.environ["INKPAD_FAKE_GATE"])
+while gate and not gate.exists():  # hold the run until the test creates this file
+    time.sleep(0.02)
+if note == "fail" or os.environ.get("INKPAD_FAKE_FAIL"):
+    sys.stderr.write("plan limit reached\n")
+    sys.exit(3)
+if note == "hang":
+    time.sleep(60)
+page = request.get("page") or json.loads(Path("sheet.json").read_text())["pages"][0]["id"]
+label = {"kind": "label", "x": 100, "y": 200, "text": "checked", "size": 32}
+Path(".tmp-marks.json").write_text(json.dumps({"pages": {page: [label]}}))
+Path(".tmp-marks.json").rename("marks.json")
