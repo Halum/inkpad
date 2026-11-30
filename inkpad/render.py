@@ -8,13 +8,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 COLORS = {
     "black": (0x11, 0x11, 0x11, 255),
     "blue": (0x1A, 0x4F, 0xD6, 255),
     "red": (0xC0, 0, 0, 255),
 }
+FONT = (
+    Path(__file__).parent / "fonts" / "DejaVuSans.ttf"
+)  # has ä ö ü ß; Pillow's own font draws boxes
+LAYOUT_COLORS = {"black": "#111111", "grey": "#808080", "lightgrey": "#d0d0d0"}
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 
 
@@ -62,4 +66,35 @@ def draw_page(
             dot(at(b), d, color)
     small = ink.resize(size, Image.Resampling.LANCZOS)  # RGBA is resized premultiplied
     page.paste(small, (0, 0), small)
+    return page
+
+
+def draw_layout(size: tuple[int, int], items: Sequence[Any]) -> Image.Image:
+    """A page background from a validated layout: text, lines and rectangles on white.
+
+    Items are checked by the store before they get here (agent ADR 0020); a text anchors at its
+    baseline-left, like a mark label.
+    """
+    page = Image.new("RGB", size, "white")
+    pen = ImageDraw.Draw(page)
+    for item in items:
+        color = LAYOUT_COLORS[item.get("color", "black")]
+        match item["kind"]:
+            case "text":
+                font = ImageFont.truetype(str(FONT), item["size"])
+                pen.text((item["x"], item["y"]), item["text"], fill=color, font=font, anchor="ls")
+            case "line":
+                pen.line(
+                    [tuple(p) for p in item["points"]],
+                    fill=color,
+                    width=item["width"],
+                    joint="curve",
+                )
+            case "rect":
+                x, y = item["x"], item["y"]
+                box = (x, y, x + item["w"], y + item["h"])
+                if item.get("fill"):
+                    pen.rectangle(box, fill=color)
+                else:
+                    pen.rectangle(box, outline=color, width=item["width"])
     return page

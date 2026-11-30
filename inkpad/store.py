@@ -24,7 +24,7 @@ from typing import Any, TypedDict, TypeGuard
 
 from PIL import Image, PngImagePlugin
 
-from inkpad.render import draw_page
+from inkpad.render import LAYOUT_COLORS, draw_layout, draw_page
 
 log = logging.getLogger("inkpad")
 
@@ -343,16 +343,22 @@ class Store:
         """Add a blank page right after page `after`, or at the end when `after` is None."""
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            if after is None:
-                at = len(sheet["pages"])
-            elif isinstance(after, str):
-                at = self._find_page(sheet, after)[0] + 1
-            else:
-                raise NotFoundError("not found")
-            sheet["pages"].insert(at, {"id": _new_id(), "background": None})
-            sheet["updated"] = _now()
-            self._write_sheet(sheet)
+            self._insert_page(sheet, after)
             return self._full(sheet)
+
+    def _insert_page(self, sheet: Sheet, after: object) -> Page:
+        """Add a blank page to the sheet and write sheet.json; the lock is held."""
+        if after is None:
+            at = len(sheet["pages"])
+        elif isinstance(after, str):
+            at = self._find_page(sheet, after)[0] + 1
+        else:
+            raise NotFoundError("not found")
+        page: Page = {"id": _new_id(), "background": None}
+        sheet["pages"].insert(at, page)
+        sheet["updated"] = _now()
+        self._write_sheet(sheet)
+        return page
 
     def page_list(self, sheet_id: str) -> list[Json]:
         """The sheet's pages as devices list them: id and background, in order."""
@@ -363,25 +369,76 @@ class Store:
     def delete_page(self, sheet_id: str, page_id: str) -> SheetView:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            index, page = self._find_page(sheet, page_id)
-            if len(sheet["pages"]) == 1:
-                raise ConflictError("a sheet needs at least one page")
-            folder = self._sheet_dir(sheet_id)
-            dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page_id}"
-            dest.mkdir()
-            marks = self._load_marks(sheet).get(page_id, [])
-            page_json = {"sheetId": sheet_id, "index": index, "page": page, "marks": marks}
-            _atomic_write(dest / "page.json", _dump(page_json))
-            names = [f"{page_id}.ink.json", f"{page_id}.png"]
-            if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
-                names.append(page["background"])
-            for name in names:
-                if (folder / name).exists():
-                    (folder / name).replace(dest / name)
-            del sheet["pages"][index]
-            sheet["updated"] = _now()
-            self._write_sheet(sheet)
+            self._remove_page(sheet, page_id)
             return self._full(sheet)
+
+    def _remove_page(self, sheet: Sheet, page_id: str) -> None:
+        """Move a page and its files to the trash and write sheet.json; the lock is held."""
+        sheet_id = sheet["id"]
+        index, page = self._find_page(sheet, page_id)
+        if len(sheet["pages"]) == 1:
+            raise ConflictError("a sheet needs at least one page")
+        folder = self._sheet_dir(sheet_id)
+        dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page_id}"
+        dest.mkdir()
+        marks = self._load_marks(sheet).get(page_id, [])
+        page_json = {"sheetId": sheet_id, "index": index, "page": page, "marks": marks}
+        _atomic_write(dest / "page.json", _dump(page_json))
+        names = [f"{page_id}.ink.json", f"{page_id}.png"]
+        if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
+            names.append(page["background"])
+        for name in names:
+            if (folder / name).exists():
+                (folder / name).replace(dest / name)
+        del sheet["pages"][index]
+        sheet["updated"] = _now()
+        self._write_sheet(sheet)
+
+    # -- changes made by an Ask Claude run (agent ADR 0020) ------------------
+
+    def apply_changes(self, sheet_id: str, raw: bytes) -> int:
+        """Apply a run's changes.json to its own sheet, all or nothing; returns how many ops.
+
+        The whole file is checked first (shape, limits, page ids of this sheet, the last page
+        staying); an invalid file raises InvalidError and changes nothing. Ink is never touched.
+        """
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
+            # Every background is drawn first: a drawing that fails changes nothing.
+            drawn = [_draw_png(op["layout"]) if "layout" in op else b"" for op in ops]
+            for op, png in zip(ops, drawn, strict=True):
+                match op["op"]:
+                    case "add_page":
+                        page = self._insert_page(sheet, op.get("after"))
+                        if "layout" in op:
+                            self._set_background(sheet, page, png)
+                    case "set_background":
+                        self._set_background(sheet, self._find_page(sheet, op["page"])[1], png)
+                    case _:
+                        self._remove_page(sheet, op["page"])
+            return len(ops)
+
+    def _set_background(self, sheet: Sheet, page: Page, png: bytes) -> None:
+        """Make the PNG the page's background; the replaced file goes to the trash.
+
+        Every background gets a new name, so a device that shows the page sees the list change
+        and loads the new picture (a reused name would change nothing it can notice).
+        """
+        sheet_id, folder = sheet["id"], self._sheet_dir(sheet["id"])
+        name = f"bg-{_new_id()}.png"
+        old = page["background"]
+        if isinstance(old, str) and BG_RE.fullmatch(old) and (folder / old).is_file():
+            dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page['id']}-background"
+            dest.mkdir()
+            shutil.copy2(folder / old, dest / old)
+            (folder / old).unlink()
+        _atomic_write(folder / name, png)
+        page["background"] = name
+        sheet["updated"] = _now()
+        self._write_sheet(sheet)
+        self._dirty[(sheet_id, page["id"])] = None  # the page PNG shows the new background
+        self._wake.notify()
 
     # -- ink and page PNGs --------------------------------------------------
 
@@ -662,6 +719,140 @@ def _image_background(src: Path, work: Path) -> Path:
     out = work / f"bg.{ext}"
     out.write_bytes(data)
     return out
+
+
+MAX_OPS = 50
+MAX_LAYOUT_ITEMS = 200
+MAX_LINE_POINTS = 500
+TEXT_MAX = 200
+
+
+def _is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _fail(why: str) -> InvalidError:
+    return InvalidError(f"changes.json: {why}")
+
+
+def _coord(value: object, high: float) -> float:
+    if not _is_number(value) or not 0 <= value <= high:  # type: ignore[operator]
+        raise _fail("a coordinate is outside the page")
+    return float(value)  # type: ignore[arg-type]
+
+
+def _layout_item(item: object) -> Json:
+    """One background item, rebuilt from known fields only; anything odd fails the whole file."""
+    if not isinstance(item, dict):
+        raise _fail("a layout item must be an object")
+    kind = item.get("kind")
+    color = item.get("color", "black")
+    if color not in LAYOUT_COLORS:
+        raise _fail("unknown color")
+    width = item.get("width", 2)
+    if not _is_int(width) or not 1 <= width <= 20:
+        raise _fail("width must be a whole number from 1 to 20")
+    if kind == "text":
+        text, size = item.get("text"), item.get("size")
+        if not isinstance(text, str) or not 1 <= len(text) <= TEXT_MAX:
+            raise _fail(f"text must be 1 to {TEXT_MAX} characters")
+        if not _is_int(size) or not 8 <= size <= 200:
+            raise _fail("text size must be a whole number from 8 to 200")
+        return {
+            "kind": "text",
+            "x": _coord(item.get("x"), PAGE_W),
+            "y": _coord(item.get("y"), PAGE_H),
+            "text": text,
+            "size": size,
+            "color": color,
+        }
+    if kind == "line":
+        points = item.get("points")
+        if not isinstance(points, list) or not 2 <= len(points) <= MAX_LINE_POINTS:
+            raise _fail(f"a line needs 2 to {MAX_LINE_POINTS} points")
+        pts = []
+        for p in points:
+            if not isinstance(p, list) or len(p) != 2:
+                raise _fail("a line point must be [x, y]")
+            pts.append([_coord(p[0], PAGE_W), _coord(p[1], PAGE_H)])
+        return {"kind": "line", "points": pts, "width": width, "color": color}
+    if kind == "rect":
+        x, y = _coord(item.get("x"), PAGE_W), _coord(item.get("y"), PAGE_H)
+        w, h = _coord(item.get("w"), PAGE_W), _coord(item.get("h"), PAGE_H)
+        if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
+            raise _fail("a rectangle must lie inside the page")
+        return {
+            "kind": "rect",
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
+            "width": width,
+            "color": color,
+            "fill": item.get("fill") is True,
+        }
+    raise _fail("a layout item is a text, line or rect")
+
+
+def _layout(value: object) -> list[Json]:
+    if not isinstance(value, list) or len(value) > MAX_LAYOUT_ITEMS:
+        raise _fail(f"a layout is a list of at most {MAX_LAYOUT_ITEMS} items")
+    return [_layout_item(i) for i in value]
+
+
+def _draw_png(layout: list[Json]) -> bytes:
+    out = io.BytesIO()
+    draw_layout((PAGE_W, PAGE_H), layout).save(out, "PNG")
+    return out.getvalue()
+
+
+def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
+    """The ops of a changes.json, checked as a whole against this sheet's pages.
+
+    Shape: { "ops": [ { "op": "add_page", "after"?: id, "layout"?: [...] },
+    { "op": "set_background", "page": id, "layout": [...] },
+    { "op": "delete_page", "page": id } ] }.
+    Page ids must be pages of this sheet; the sheet keeps at least one page. Raises InvalidError.
+    """
+    doc = parse_json(raw)
+    ops = doc.get("ops") if isinstance(doc, dict) else None
+    if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
+        raise _fail(f"ops must be a list of 1 to {MAX_OPS} operations")
+    ids: list[str | None] = [*page_ids]  # None stands for a page this file adds: no id matches it
+
+    def known(value: object) -> bool:
+        return isinstance(value, str) and value in ids
+
+    checked: list[Json] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            raise _fail("an op must be an object")
+        kind, page = op.get("op"), op.get("page")
+        if kind == "add_page":
+            after = op.get("after")
+            if after is not None and not known(after):
+                raise _fail("after is not a page of this sheet")
+            item: Json = {"op": "add_page"}
+            if after is not None:
+                item["after"] = after
+            if "layout" in op:
+                item["layout"] = _layout(op["layout"])
+            ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
+        elif kind == "set_background":
+            if not known(page):
+                raise _fail("page is not a page of this sheet")
+            item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
+        elif kind == "delete_page":
+            if not known(page):
+                raise _fail("page is not a page of this sheet")
+            if len(ids) == 1:
+                raise _fail("a sheet needs at least one page")
+            ids.remove(page)
+            item = {"op": kind, "page": page}
+        else:
+            raise _fail("unknown op")
+        checked.append(item)
+    return checked
 
 
 def _trash_stamp() -> str:

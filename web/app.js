@@ -180,7 +180,7 @@ function keepAgentToken(token) {
 /** Ask for the agent key in a small dialog; resolves with a new device token, or null when cancelled. @returns {Promise<string | null>} */
 function askKey() {
   return new Promise((resolve) => {
-    const input = h("input", { type: "password", name: "key", autocomplete: "off", required: "" });
+    const input = h("input", { type: "password", name: "key", autocomplete: "current-password", required: "" });
     const error = h("p", { role: "alert", class: "hidden" });
     const cancel = h("button", { type: "button" }, "Cancel");
     const unlock = h("button", { type: "submit", class: "primary" }, "Unlock");
@@ -214,13 +214,63 @@ function askKey() {
   });
 }
 
+const ASK_KINDS = /** @type {const} */ ([
+  ["check", "Check", "Mark my answers in red"],
+  ["make", "Make", "Prepare this sheet's pages"],
+  ["update", "Update", "Change the pages Claude made"],
+]);
+const NOTE_MAX = 1000;
+
 /**
- * Press of an Ask Claude control: send a check of one page (or the whole sheet) with this device's
- * token; no token, or one the server no longer knows, asks for the key first. The working state
- * comes back over the socket, never from this reply, so a fast run cannot leave it stuck.
+ * The request dialog: what Claude should do (check, make or update) and an optional note, which
+ * the iPad keyboard can dictate. Resolves with the choice, or null when cancelled.
+ * @returns {Promise<{ kind: string, note: string } | null>}
+ */
+function askWhat() {
+  return new Promise((resolve) => {
+    const radios = ASK_KINDS.map(([kind, label, hint]) => {
+      const input = h("input", { type: "radio", name: "kind", value: kind });
+      input.checked = kind === "check";
+      return h("label", { class: "choice" }, input, h("span", {}, h("b", {}, label), " " + hint));
+    });
+    const note = h("textarea", { name: "note", rows: "4", maxlength: String(NOTE_MAX) });
+    const cancel = h("button", { type: "button" }, "Cancel");
+    const send = h("button", { type: "submit", class: "primary" }, "Send");
+    const form = h("form", {}, h("h2", {}, "Ask Claude"), h("fieldset", {}, h("legend", {}, "What should Claude do?"), ...radios), h("label", {}, "Note (optional)", note), h("div", { class: "actions" }, cancel, send));
+    const dialog = h("dialog", { class: "agent-key", "aria-label": "Request to Claude" }, form);
+    /** @type {{ kind: string, note: string } | null} */
+    let choice = null;
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const kind = radios.map((r) => r.querySelector("input")).find((i) => i?.checked)?.value ?? "check";
+      choice = { kind, note: note.value.trim() };
+      dialog.close();
+    });
+    cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(choice);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    send.focus();
+  });
+}
+
+/**
+ * Press of an Ask Claude control: choose check, make or update with a note, then send it for one
+ * page (or the whole sheet) with this device's token; no token, or one the server no longer knows,
+ * asks for the key first. The working state comes back over the socket, never from this reply,
+ * so a fast run cannot leave it stuck.
  * @param {string} sheetId @param {string | null} pageId
  */
 async function askClaude(sheetId, pageId) {
+  const choice = await askWhat();
+  if (!choice) return;
+  /** @type {Record<string, string>} */
+  const body = { kind: choice.kind };
+  if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
+  if (choice.note) body.note = choice.note;
   for (let round = 0; round < 2; round++) {
     let token = agentToken();
     if (!token) {
@@ -228,7 +278,7 @@ async function askClaude(sheetId, pageId) {
       if (!token) return;
     }
     try {
-      await api("POST", "/api/sheets/" + sheetId + "/ask", pageId ? { kind: "check", page: pageId } : { kind: "check" }, { "X-Inkpad-Agent-Token": token });
+      await api("POST", "/api/sheets/" + sheetId + "/ask", body, { "X-Inkpad-Agent-Token": token });
       return;
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
@@ -1119,7 +1169,11 @@ function applyPages(s, pages) {
   const ids = new Set(pages.map((r) => r.id));
   for (const p of [...s.pages]) if (!ids.has(p.id)) removePage(s, p)?.remove();
   pages.forEach((raw, i) => {
-    if (s.pages.some((q) => q.id === raw.id)) return;
+    const shown = s.pages.find((q) => q.id === raw.id);
+    if (shown) {
+      if (shown.background !== raw.background) setBackground(shown, raw.background);
+      return;
+    }
     const q = newPage(raw, s.id);
     s.pages.splice(i, 0, q);
     addPageEl(s, q, s.list, s.pages[i - 1]?.el?.parentElement ?? undefined);
@@ -1127,6 +1181,18 @@ function applyPages(s, pages) {
   });
   renumber(s);
   s.refreshTools();
+}
+
+/** A page's background was replaced (a new file name): show the new picture without a reload. @param {PageState} p @param {string | null} background */
+function setBackground(p, background) {
+  p.background = background;
+  if (!p.canvas || !p.el) return; // not built yet: makeLive reads p.background when it is
+  p.img?.remove();
+  p.img = null;
+  if (background) {
+    p.img = h("img", { alt: "", src: "/files/" + p.sheetId + "/" + background });
+    p.el.prepend(p.img);
+  }
 }
 
 /** @param {PageReply} raw @param {string} sheetId @returns {PageState} */
@@ -1497,7 +1563,7 @@ async function showSheet(id, token) {
 
   const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude to check this sheet" }, "✦");
+  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude about this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
   bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), ...(agentOn ? [group(askSheet)] : []), hereEl, statusEl);
   view.replaceChildren(list);

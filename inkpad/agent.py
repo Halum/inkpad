@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,7 +40,8 @@ NOTE_MAX = 1000
 MAX_DELAY = 5.0  # longest wait imposed on an unlock attempt after wrong keys
 MIN_KEY = 16  # shorter keys are refused: guessing is only slowed, not stopped
 STDERR_KEPT = 4000
-KINDS = ("check",)
+KINDS = ("check", "make", "update")
+SESSION_FILE = "agent-session.json"
 
 
 def read_key(environ: Mapping[str, str], env_file: Path) -> str | None:
@@ -66,10 +68,24 @@ def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
     return shlex.split(raw) if raw else None
 
 
-def default_command() -> list[str]:
-    """claude -p, allowed to read and to replace this sheet's marks.json, nothing else."""
+def default_command(session: str | None = None, resume: bool = False) -> list[str]:
+    """claude -p, allowed to read, to replace this sheet's marks.json and changes.json, no more.
+
+    With a session id the run creates that Claude session, or continues it when resume is set.
+    """
     # File writes are matched against Edit(path) rules; Write(path) rules would match nothing.
-    allowed = "Read,Glob,Grep,Edit(.tmp-marks.json),Bash(mv .tmp-marks.json marks.json)"
+    allowed = ",".join(
+        [
+            "Read",
+            "Glob",
+            "Grep",
+            "Edit(.tmp-marks.json)",
+            "Edit(.tmp-changes.json)",
+            "Bash(mv .tmp-marks.json marks.json)",
+            "Bash(mv .tmp-changes.json changes.json)",
+        ]
+    )
+    sessions = ["--resume" if resume else "--session-id", session] if session else []
     return [
         "claude",
         "-p",
@@ -83,7 +99,7 @@ def default_command() -> list[str]:
         "Read,Glob,Grep,Write,Edit,Bash",
         "--allowedTools",
         allowed,
-        "--no-session-persistence",
+        *sessions,
     ]
 
 
@@ -103,7 +119,7 @@ class Agent:
         self.store = store
         self.key = key if key and len(key) >= MIN_KEY else None
         self.key_too_short = bool(key) and self.key is None  # for the start-up message
-        self.command = command or default_command()
+        self.command = command  # None: the default claude command, with this sheet's session
         self.fail_delay = fail_delay  # first wait after a wrong key; it doubles per failure
         self.timeout = timeout
         self.clock = clock
@@ -200,8 +216,9 @@ class Agent:
         return "working"
 
     def _parse(self, sheet_id: str, body: Json) -> Json:
-        if body.get("kind") not in KINDS:
-            raise InvalidError("kind must be check")
+        kind = body.get("kind")
+        if kind not in KINDS:
+            raise InvalidError("kind must be check, make or update")
         note = body.get("note")
         if note is not None and (not isinstance(note, str) or len(note) > NOTE_MAX):
             raise InvalidError(f"note must be text of at most {NOTE_MAX} characters")
@@ -209,7 +226,7 @@ class Agent:
         pages = [p["id"] for p in self.store.page_list(sheet_id)]  # 404 for an unknown sheet
         if page is not None and page not in pages:
             raise NotFoundError("not found")
-        request: Json = {"kind": "check"}
+        request: Json = {"kind": kind}
         if page is not None:
             request["page"] = page
         if note:
@@ -218,6 +235,8 @@ class Agent:
 
     def prompt(self, sheet_id: str, request: Json) -> str:
         """What the agent is told: the request, where it works and how to answer."""
+        if request["kind"] != "check":
+            return self._changes_prompt(sheet_id, request)
         page = request.get("page")
         lines = [
             f"You are checking handwriting on an Ink Pad sheet (sheet id {sheet_id}).",
@@ -241,15 +260,65 @@ class Agent:
         ]
         return "\n".join(lines)
 
+    def _changes_prompt(self, sheet_id: str, request: Json) -> str:
+        """The prompt of a make or update: the pages it may change and the changes.json format."""
+        page = request.get("page")
+        lines = [
+            f"You are preparing an Ink Pad sheet (sheet id {sheet_id}) for its writer, who uses it"
+            " with an Apple Pencil.",
+            "Your working folder is that sheet's folder; sheet.json lists its pages in order.",
+            "Each page has a PNG named <pageId>.png: the page as it was written. Read it: the"
+            " writer may have written the request on it.",
+            "Request: "
+            + (
+                "make the pages this sheet should hold."
+                if request["kind"] == "make"
+                else "change the sheet, because the result did not suit the writer."
+            )
+            + (f" It is about page {page}." if page else ""),
+        ]
+        if note := request.get("note"):
+            lines.append(f"Note from the writer: {note}")
+        if (self.store.sheets / sheet_id / "instructions.md").is_file():
+            lines.append("Read instructions.md in this folder first and follow it.")
+        lines += [
+            "Make your changes only as a changes.json file in this folder, in the format",
+            '{"ops": [{"op": "add_page", "after": "<pageId>", "layout": [...]},'
+            ' {"op": "set_background", "page": "<pageId>", "layout": [...]},'
+            ' {"op": "delete_page", "page": "<pageId>"}]}',
+            '(at most 50 ops; add_page puts the page after "after", or at the end without it,'
+            " and layout is optional; a deleted page goes to the trash; the last page stays).",
+            "A layout draws the page background, 1240 x 1754 units, origin top left, as a list of"
+            " at most 200 items, all inside the page:",
+            '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch", "size": 40} (x, y is the'
+            " baseline start, at most 200 characters, size 8 to 200, ä ö ü ß work),",
+            '{"kind": "line", "points": [[0, 100], [1240, 100]], "width": 2} (2 to 500 points),',
+            '{"kind": "rect", "x": 100, "y": 100, "w": 400, "h": 200, "width": 2, "fill": false}.',
+            'Every item may have "color": "black", "grey" or "lightgrey". Leave room to write:'
+            " lines of 60 to 80 units apart are comfortable.",
+            "If one op is invalid the whole file is refused and nothing changes, so check it.",
+            "Write it to .tmp-changes.json first, then run: mv .tmp-changes.json changes.json",
+            "Write nothing else. Never write ink (the writer's pen strokes) or page PNGs, and do"
+            " not edit marks.json.",
+        ]
+        return "\n".join(lines)
+
     # -- running ---------------------------------------------------------------------------
 
     def _start(self, sheet_id: str, request_path: Path, request: Json) -> None:
         folder = self.store.sheets / sheet_id
         env = {k: v for k, v in os.environ.items() if k != KEY_NAME}  # the agent never sees it
-        env.update(INKPAD_SHEET=sheet_id, INKPAD_REQUEST=str(request_path))
+        session, resume = self._session(sheet_id)
+        env.update(
+            INKPAD_SHEET=sheet_id,
+            INKPAD_REQUEST=str(request_path),
+            INKPAD_SESSION=session,
+            INKPAD_RESUME="1" if resume else "0",
+        )
+        command = self.command or default_command(session, resume)
         try:
             proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
-                [*self.command, self.prompt(sheet_id, request)],
+                [*command, self.prompt(sheet_id, request)],
                 cwd=folder,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -261,10 +330,26 @@ class Agent:
             self._finish(sheet_id, request_path, None, f"could not start: {exc}")
             return
         threading.Thread(
-            target=self._watch, args=(sheet_id, request_path, proc), daemon=True
+            target=self._watch, args=(sheet_id, request_path, proc, session, resume), daemon=True
         ).start()
 
-    def _watch(self, sheet_id: str, request_path: Path, proc: subprocess.Popen[str]) -> None:
+    def _session(self, sheet_id: str) -> tuple[str, bool]:
+        """The sheet's Claude session id and whether it already exists (then runs resume it)."""
+        path = self.store.sheets / sheet_id / SESSION_FILE
+        try:
+            return str(uuid.UUID(json.loads(path.read_text())["id"])), True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return str(uuid.uuid4()), False  # saved only after a run that ended well
+
+    def _watch(
+        self,
+        sheet_id: str,
+        request_path: Path,
+        proc: subprocess.Popen[str],
+        session: str,
+        resume: bool,
+    ) -> None:
         try:
             _, stderr = proc.communicate(timeout=self.timeout)
         except subprocess.TimeoutExpired:
@@ -274,10 +359,32 @@ class Agent:
                 sheet_id, request_path, None, f"timed out after {self.timeout} s\n{stderr}"
             )
             return
-        self._finish(sheet_id, request_path, proc.returncode, stderr)
+        self._finish(
+            sheet_id, request_path, proc.returncode, stderr, session=session, resume=resume
+        )
 
-    def _finish(self, sheet_id: str, request_path: Path, code: int | None, stderr: str) -> None:
+    def _finish(
+        self,
+        sheet_id: str,
+        request_path: Path,
+        code: int | None,
+        stderr: str,
+        *,
+        session: str | None = None,
+        resume: bool = True,
+    ) -> None:
         ok = code == 0
+        if ok and session and not resume:
+            try:
+                _atomic_write(self.store.sheets / sheet_id / SESSION_FILE, _dump({"id": session}))
+            except OSError:
+                log.exception("could not keep the Claude session of sheet %s", sheet_id)
+        if ok:
+            try:
+                self._apply_changes(sheet_id, request_path)
+            except Exception as exc:
+                log.exception("could not apply the changes of sheet %s", sheet_id)
+                ok, stderr = False, f"{stderr}\n{exc}"
         result = {
             "state": "done" if ok else "failed",
             "exit": code,
@@ -294,6 +401,20 @@ class Agent:
         with self._lock:
             self._states[sheet_id] = state
         self._announce(sheet_id, state)
+
+    def _apply_changes(self, sheet_id: str, request_path: Path) -> None:
+        """After a make or update that ended well: apply its changes.json, keep it as a record."""
+        folder = self.store.sheets / sheet_id
+        changes = folder / "changes.json"
+        try:
+            raw = changes.read_bytes()
+        except FileNotFoundError:
+            return
+        try:
+            if json.loads(request_path.read_text()).get("kind") != "check":
+                self.store.apply_changes(sheet_id, raw)
+        finally:  # applied or refused, the file is a record next to the request, never re-read
+            changes.replace(request_path.with_suffix(".changes.json"))
 
     def _announce(self, sheet_id: str, state: str) -> None:
         if self.listener:
