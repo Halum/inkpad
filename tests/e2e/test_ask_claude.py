@@ -160,6 +160,41 @@ def test_while_working_every_control_on_every_device_is_off_and_the_glow_shows(
     ink.wait_for(lambda: page.evaluate(CANVAS_RED_JS) > 0)  # the marks arrived as the red layer
 
 
+LAYOUT_JS = """
+[...document.querySelectorAll('#bar > *, .caption, .caption button, .caption span')]
+  .filter((e) => e.getClientRects().length)
+  .map((e) => {
+    const r = e.getBoundingClientRect();
+    return [e.tagName, ...[r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10))];
+  })
+"""
+NO_SOCKET_JS = "window.WebSocket = class { close() {} send() {} }"
+
+
+def test_nothing_moves_when_the_socket_reports_the_agent_state(
+    browser: Browser, page: Page, app: App
+) -> None:
+    """The controls are in place from the first render, before any socket message."""
+    sheet = app.new_sheet("Same name")
+    app.client.post(f"/api/sheets/{sheet['id']}/pages")
+    deaf = browser.new_context(
+        viewport={"width": 820, "height": 1180}, base_url=f"http://127.0.0.1:{app.port}"
+    )
+    try:
+        silent = deaf.new_page()
+        silent.add_init_script(NO_SOCKET_JS)  # never connects, so no agent message ever arrives
+        silent.goto(f"/#/sheet/{sheet['id']}")
+        silent.wait_for_selector(".caption")
+        expect(_bar_ask(silent)).to_be_visible()
+        expect(_footer_ask(silent, 1)).to_be_visible()
+        page.goto(f"/#/sheet/{sheet['id']}")
+        page.wait_for_selector(".caption")
+        expect(page.locator("body")).to_have_attribute("data-agent", "idle")  # message arrived
+        assert page.evaluate(LAYOUT_JS) == silent.evaluate(LAYOUT_JS)
+    finally:
+        deaf.close()
+
+
 def test_reduced_motion_gets_a_static_glow(
     browser: Browser, app: App, ink: Ink, gate: Path
 ) -> None:

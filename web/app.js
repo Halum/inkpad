@@ -95,6 +95,7 @@ async function api(method, path, body, headers = {}) {
   if (method !== "GET") init.headers = { "Content-Type": "application/json", ...headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
+  if (reply.headers.get("X-Inkpad-Agent") === "on") agentOn = true;
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
   return reply.json();
 }
@@ -133,7 +134,7 @@ function showCount(n) {
 // ---------------------------------------------------------------- Ask Claude
 
 const AGENT_TOKEN_KEY = "inkpad:agent-token";
-/** Whether the server holds an agent key: known once the socket reports an agent state, which a server without a key never sends. Until then the controls stay hidden. */
+/** Whether the server holds an agent key, told by the X-Inkpad-Agent header on every reply, so the controls are in place from the first render and nothing reflows later. */
 let agentOn = false;
 /** What Claude is doing on the shown sheet, as the server last said over the socket. */
 let agentState = "idle";
@@ -146,13 +147,6 @@ const noteDismiss = h("button", { type: "button" }, "Dismiss");
 const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, h("span", {}, "The request could not be processed. Try again later."), noteDismiss);
 noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
 document.body.append(glowEl, agentNote);
-
-/** The socket reported an agent state, so the server has a key: show every Ask Claude control. */
-function showAsk() {
-  agentOn = true;
-  for (const b of askButtons) b.classList.remove("hidden");
-  for (const g of document.querySelectorAll(".ask-group")) g.classList.remove("hidden");
-}
 
 /** @param {string} state idle, working or failed */
 function setAgent(state) {
@@ -251,7 +245,6 @@ async function askClaude(sheetId, pageId) {
 /** Make an Ask Claude control that is off while Claude works. @param {string} sheetId @param {() => string | null} pageId @param {HTMLButtonElement} b */
 function wireAsk(sheetId, pageId, b) {
   b.classList.add("ask");
-  b.classList.toggle("hidden", !agentOn);
   b.disabled = agentState === "working";
   askButtons.add(b);
   b.addEventListener("click", async () => {
@@ -1046,9 +1039,11 @@ function addPageEl(s, p, list, prev) {
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
   const actions = h("div", { class: "actions" }, add, del);
-  const ask = h("button", { type: "button" }, "Ask Claude");
-  wireAsk(p.sheetId, () => p.id, ask);
-  actions.append(ask);
+  if (agentOn) {
+    const ask = h("button", { type: "button" }, "Ask Claude");
+    wireAsk(p.sheetId, () => p.id, ask);
+    actions.append(ask);
+  }
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   p.caption = caption;
@@ -1361,7 +1356,6 @@ function liveSocket(s) {
     } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
       applyPages(s, msg.pages);
     } else if (msg.type === "agent" && typeof msg.state === "string") {
-      showAsk();
       setAgent(msg.state);
     } else if (msg.type === "draw") {
       onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
@@ -1505,10 +1499,7 @@ async function showSheet(id, token) {
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
   const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude to check this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
-  const askGroup = group(askSheet);
-  askGroup.classList.add("ask-group");
-  askGroup.classList.toggle("hidden", !agentOn);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), askGroup, hereEl, statusEl);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), ...(agentOn ? [group(askSheet)] : []), hereEl, statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 

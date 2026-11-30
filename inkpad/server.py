@@ -87,6 +87,7 @@ def make_handler(
 ) -> type[BaseHTTPRequestHandler]:
     root = app_dir.resolve()
     agent = agent or Agent(store, None)  # no key: the agent endpoints answer 503
+    keyed = agent.enabled  # a server with a key says so in every reply (see _send)
     ctx = threading.local()  # the request being handled by this thread: its headers
 
     def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
@@ -196,6 +197,8 @@ def make_handler(
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-cache")
+            if keyed:  # the page lays out its Ask Claude controls from its first reply
+                self.send_header("X-Inkpad-Agent", "on")
             self.end_headers()
             self.wfile.write(data)
 

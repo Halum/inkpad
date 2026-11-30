@@ -78,6 +78,13 @@ def _agent_state(ws: ClientConnection, timeout: float = 5.0) -> str:
     pytest.fail("no agent message")
 
 
+def test_every_reply_says_whether_ask_claude_is_on(app: App, agent_app: App) -> None:
+    assert "x-inkpad-agent" not in app.client.get("/api/config").headers
+    assert agent_app.client.get("/api/config").headers["x-inkpad-agent"] == "on"
+    assert agent_app.client.get("/api/sheets").headers["x-inkpad-agent"] == "on"
+    assert agent_app.client.get("/nowhere").headers["x-inkpad-agent"] == "on"
+
+
 def test_without_a_key_every_agent_endpoint_answers_503(app: App) -> None:
     sheet = app.new_sheet()
     assert app.client.post("/api/agent/unlock", {"key": KEY}).status == 503
