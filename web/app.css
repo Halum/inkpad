@@ -84,11 +84,11 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 .sheet .meta { color: var(--muted); font-size: 15px; }
 .empty { max-width: 720px; margin: 40px auto; color: var(--muted); }
 
-.pages { display: grid; gap: 28px; justify-items: center; }
-.slot { width: min(100%, 900px); }
+.pages { display: grid; gap: 48px; justify-items: center; }
+/* The page and its footer are one card; the gap to the next card is much bigger than any gap inside it. */
+.slot { width: min(100%, 900px); background: #fff; border-radius: 6px; overflow: hidden; box-shadow: 0 1px 2px rgba(20, 30, 45, .18), 0 8px 24px rgba(20, 30, 45, .10); }
 .page {
   position: relative; width: 100%; aspect-ratio: 1240 / 1754; background: #fff;
-  box-shadow: 0 1px 2px rgba(20, 30, 45, .18), 0 8px 24px rgba(20, 30, 45, .10);
   touch-action: pan-x pan-y pinch-zoom;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
@@ -98,4 +98,4 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 /* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */
 .pen-mode .page, .pen-mode .page canvas { touch-action: none; }
 .caption .actions { display: flex; gap: 8px; }
-.caption { display: flex; align-items: center; justify-content: space-between; color: var(--muted); padding-top: 8px; }
+.caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; color: var(--muted); padding: 8px 12px; border-top: 1px solid #e3e6ec; background: #f6f7f9; }

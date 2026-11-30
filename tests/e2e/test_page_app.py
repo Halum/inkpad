@@ -207,10 +207,10 @@ def test_add_page_under_a_page_inserts_a_blank_page_after(page: Page, app: App, 
     expect(page.get_by_role("button", name="+ Page")).to_have_count(0)
     ink.draw(STROKE_B, nth=1)
     ink.wait_strokes(sheet, 1, nth=1)
-    page.get_by_role("button", name="Add page after page 1").click()
+    page.get_by_role("button", name="Add page below page 1").click()
     expect(page.locator(".page")).to_have_count(3)
     expect(page.locator(".caption span").nth(2)).to_have_text("Page 3 of 3")
-    expect(page.get_by_role("button", name="Add page after page 3")).to_be_visible()
+    expect(page.get_by_role("button", name="Add page below page 3")).to_be_visible()
     after = app.client.get(f"/api/sheets/{sheet['id']}").json
     assert [after["pages"][0]["id"], after["pages"][2]["id"]] == old_ids
     assert ink.strokes(after, nth=1) == []
@@ -228,7 +228,7 @@ def test_add_page_lands_after_its_page_when_another_device_deleted_a_page(
     ink.open_sheet(sheet)
     app.client.delete(f"/api/sheets/{sheet['id']}/pages/{first}")
     expect(page.locator(".page")).to_have_count(1)  # the delete reaches this device live
-    page.get_by_role("button", name="Add page after page 1").click()
+    page.get_by_role("button", name="Add page below page 1").click()
     expect(page.locator(".page")).to_have_count(2)
     after = app.client.get(f"/api/sheets/{sheet['id']}").json
     assert after["pages"][0]["id"] == second

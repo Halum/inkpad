@@ -92,7 +92,7 @@ def test_the_toolbar_stays_one_row_with_the_count_shown(app: App, ink: Ink, othe
 def test_a_page_added_and_deleted_in_a_follows_in_b(app: App, ink: Ink, other: Ink) -> None:
     sheet = app.new_sheet()
     open_both(ink, other, sheet)
-    ink.page.get_by_role("button", name="Add page after page 1").click()
+    ink.page.get_by_role("button", name="Add page below page 1").click()
     other.page.wait_for_function("document.querySelectorAll('.page').length === 2")
     ink.page.get_by_role("button", name="Delete page 2").click()  # the fixture accepts the dialog
     other.page.wait_for_function("document.querySelectorAll('.page').length === 1")
