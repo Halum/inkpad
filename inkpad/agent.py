@@ -94,6 +94,11 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
         # Ignore the owner's own Claude Code settings (their allowed commands, hooks), confine the
         # file tools to the sheet folder and offer only the tools the allow list below names.
         "--restricted",
+        # --restricted also drops the owner's model setting, so the run is pinned here.
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "medium",
         "--strict-mcp-config",
         "--tools",
         "Read,Glob,Grep,Write,Edit,Bash",
