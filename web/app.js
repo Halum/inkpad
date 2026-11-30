@@ -1169,7 +1169,11 @@ function applyPages(s, pages) {
   const ids = new Set(pages.map((r) => r.id));
   for (const p of [...s.pages]) if (!ids.has(p.id)) removePage(s, p)?.remove();
   pages.forEach((raw, i) => {
-    if (s.pages.some((q) => q.id === raw.id)) return;
+    const shown = s.pages.find((q) => q.id === raw.id);
+    if (shown) {
+      if (shown.background !== raw.background) setBackground(shown, raw.background);
+      return;
+    }
     const q = newPage(raw, s.id);
     s.pages.splice(i, 0, q);
     addPageEl(s, q, s.list, s.pages[i - 1]?.el?.parentElement ?? undefined);
@@ -1177,6 +1181,18 @@ function applyPages(s, pages) {
   });
   renumber(s);
   s.refreshTools();
+}
+
+/** A page's background was replaced (a new file name): show the new picture without a reload. @param {PageState} p @param {string | null} background */
+function setBackground(p, background) {
+  p.background = background;
+  if (!p.canvas || !p.el) return; // not built yet: makeLive reads p.background when it is
+  p.img?.remove();
+  p.img = null;
+  if (background) {
+    p.img = h("img", { alt: "", src: "/files/" + p.sheetId + "/" + background });
+    p.el.prepend(p.img);
+  }
 }
 
 /** @param {PageReply} raw @param {string} sheetId @returns {PageState} */

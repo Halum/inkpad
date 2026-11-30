@@ -304,3 +304,32 @@ def test_a_make_adds_pages_that_show_up_without_a_reload(
     _unlock(page)
     gate.write_text("go")
     expect(page.locator(".caption")).to_have_count(2, timeout=10000)
+
+
+def test_a_replaced_background_shows_on_an_open_page_without_a_reload(
+    page: Page, app: App, ink: Ink, gate: Path
+) -> None:
+    sheet = app.new_sheet()
+    first = sheet["pages"][0]["id"]
+    ink.open_sheet(sheet)
+    changes = app.data / "changes.json"
+    shown: list[str | None] = []
+    for text in ("eins", "zwei"):
+        item = [{"kind": "text", "x": 100, "y": 200, "text": text, "size": 48}]
+        changes.write_text(
+            json.dumps({"ops": [{"op": "set_background", "page": first, "layout": item}]})
+        )
+        _footer_ask(page).click()
+        _send(page, "update", "changes:" + str(changes))
+        if not shown:
+            _unlock(page)
+        expect(_footer_ask(page)).to_be_disabled()
+        gate.write_text("go")
+        expect(_footer_ask(page)).to_be_enabled()
+        gate.unlink()
+        img = page.locator(".page img").first
+        if shown:
+            expect(img).not_to_have_attribute("src", shown[0] or "", timeout=10000)
+        else:
+            expect(img).to_be_visible(timeout=10000)
+        shown.append(img.get_attribute("src"))

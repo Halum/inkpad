@@ -405,34 +405,35 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
-            for op in ops:
+            # Every background is drawn first: a drawing that fails changes nothing.
+            drawn = [_draw_png(op["layout"]) if "layout" in op else b"" for op in ops]
+            for op, png in zip(ops, drawn, strict=True):
                 match op["op"]:
                     case "add_page":
                         page = self._insert_page(sheet, op.get("after"))
                         if "layout" in op:
-                            self._set_background(sheet, page, op["layout"])
+                            self._set_background(sheet, page, png)
                     case "set_background":
-                        self._set_background(
-                            sheet, self._find_page(sheet, op["page"])[1], op["layout"]
-                        )
+                        self._set_background(sheet, self._find_page(sheet, op["page"])[1], png)
                     case _:
                         self._remove_page(sheet, op["page"])
             return len(ops)
 
-    def _set_background(self, sheet: Sheet, page: Page, layout: list[Json]) -> None:
-        """Draw the layout as the page's background; the replaced file goes to the trash."""
+    def _set_background(self, sheet: Sheet, page: Page, png: bytes) -> None:
+        """Make the PNG the page's background; the replaced file goes to the trash.
+
+        Every background gets a new name, so a device that shows the page sees the list change
+        and loads the new picture (a reused name would change nothing it can notice).
+        """
         sheet_id, folder = sheet["id"], self._sheet_dir(sheet["id"])
-        name = f"bg-{page['id']}.png"
+        name = f"bg-{_new_id()}.png"
         old = page["background"]
         if isinstance(old, str) and BG_RE.fullmatch(old) and (folder / old).is_file():
             dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page['id']}-background"
             dest.mkdir()
             shutil.copy2(folder / old, dest / old)
-            if old != name:
-                (folder / old).unlink()
-        out = io.BytesIO()
-        draw_layout((PAGE_W, PAGE_H), layout).save(out, "PNG")
-        _atomic_write(folder / name, out.getvalue())
+            (folder / old).unlink()
+        _atomic_write(folder / name, png)
         page["background"] = name
         sheet["updated"] = _now()
         self._write_sheet(sheet)
@@ -726,6 +727,10 @@ MAX_LINE_POINTS = 500
 TEXT_MAX = 200
 
 
+def _is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _fail(why: str) -> InvalidError:
     return InvalidError(f"changes.json: {why}")
 
@@ -745,14 +750,14 @@ def _layout_item(item: object) -> Json:
     if color not in LAYOUT_COLORS:
         raise _fail("unknown color")
     width = item.get("width", 2)
-    if not _is_number(width) or not 1 <= width <= 20:
-        raise _fail("width must be 1 to 20")
+    if not _is_int(width) or not 1 <= width <= 20:
+        raise _fail("width must be a whole number from 1 to 20")
     if kind == "text":
         text, size = item.get("text"), item.get("size")
         if not isinstance(text, str) or not 1 <= len(text) <= TEXT_MAX:
             raise _fail(f"text must be 1 to {TEXT_MAX} characters")
-        if not _is_number(size) or not 8 <= size <= 200:  # type: ignore[operator]
-            raise _fail("text size must be 8 to 200")
+        if not _is_int(size) or not 8 <= size <= 200:
+            raise _fail("text size must be a whole number from 8 to 200")
         return {
             "kind": "text",
             "x": _coord(item.get("x"), PAGE_W),
@@ -795,6 +800,12 @@ def _layout(value: object) -> list[Json]:
     return [_layout_item(i) for i in value]
 
 
+def _draw_png(layout: list[Json]) -> bytes:
+    out = io.BytesIO()
+    draw_layout((PAGE_W, PAGE_H), layout).save(out, "PNG")
+    return out.getvalue()
+
+
 def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
     """The ops of a changes.json, checked as a whole against this sheet's pages.
 
@@ -807,7 +818,11 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
     ops = doc.get("ops") if isinstance(doc, dict) else None
     if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
         raise _fail(f"ops must be a list of 1 to {MAX_OPS} operations")
-    ids = list(page_ids)
+    ids: list[str | None] = [*page_ids]  # None stands for a page this file adds: no id matches it
+
+    def known(value: object) -> bool:
+        return isinstance(value, str) and value in ids
+
     checked: list[Json] = []
     for op in ops:
         if not isinstance(op, dict):
@@ -815,20 +830,20 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
         kind, page = op.get("op"), op.get("page")
         if kind == "add_page":
             after = op.get("after")
-            if after is not None and after not in ids:
+            if after is not None and not known(after):
                 raise _fail("after is not a page of this sheet")
             item: Json = {"op": "add_page"}
             if after is not None:
                 item["after"] = after
             if "layout" in op:
                 item["layout"] = _layout(op["layout"])
-            ids.insert(ids.index(after) + 1 if after is not None else len(ids), "new")
+            ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
         elif kind == "set_background":
-            if page not in ids:
+            if not known(page):
                 raise _fail("page is not a page of this sheet")
             item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
         elif kind == "delete_page":
-            if page not in ids:
+            if not known(page):
                 raise _fail("page is not a page of this sheet")
             if len(ids) == 1:
                 raise _fail("a sheet needs at least one page")

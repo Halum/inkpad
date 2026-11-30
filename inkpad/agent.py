@@ -26,7 +26,6 @@ from inkpad.store import (
     Json,
     NotFoundError,
     Store,
-    StoreError,
     UnauthorizedError,
     _atomic_write,
     _dump,
@@ -338,10 +337,8 @@ class Agent:
         """The sheet's Claude session id and whether it already exists (then runs resume it)."""
         path = self.store.sheets / sheet_id / SESSION_FILE
         try:
-            known = json.loads(path.read_text())["id"]
-            if isinstance(known, str) and len(known) == 36:
-                return known, True
-        except (OSError, ValueError, KeyError, TypeError):
+            return str(uuid.UUID(json.loads(path.read_text())["id"])), True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return str(uuid.uuid4()), False  # saved only after a run that ended well
 
@@ -385,11 +382,12 @@ class Agent:
         if ok:
             try:
                 self._apply_changes(sheet_id, request_path)
-            except (StoreError, OSError) as exc:
+            except Exception as exc:
+                log.exception("could not apply the changes of sheet %s", sheet_id)
                 ok, stderr = False, f"{stderr}\n{exc}"
         result = {
             "state": "done" if ok else "failed",
-            "exit": code if code or not ok else 0,
+            "exit": code,
             "stderr": stderr[-STDERR_KEPT:],
             "finished": _now(),
         }

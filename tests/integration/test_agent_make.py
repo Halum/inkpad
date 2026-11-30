@@ -1,6 +1,7 @@
 """Ask Claude make and update: the agent's changes.json is applied to its own sheet only."""
 
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -81,7 +82,7 @@ def test_changes_add_a_page_with_a_drawn_background(agent_app: App) -> None:
     assert len(pages) == 2
     assert pages[0]["id"] == first
     background = pages[1]["background"]
-    assert background == f"bg-{pages[1]['id']}.png"
+    assert re.fullmatch(r"bg-[0-9a-f]{12}\.png", background)
     with Image.open(agent_app.data / "sheets" / sheet["id"] / background) as im:
         assert im.size == (1240, 1754)
         assert min(im.convert("L").tobytes()) < 128  # something dark was drawn
@@ -105,7 +106,7 @@ def test_changes_set_a_background_and_delete_a_page_to_the_trash(agent_app: App)
     )
     pages = _pages(agent_app, sheet["id"])
     assert [p["id"] for p in pages] == [first, third]
-    assert pages[0]["background"] == f"bg-{first}.png"
+    assert re.fullmatch(r"bg-[0-9a-f]{12}\.png", pages[0]["background"])
     assert any(second in d.name for d in (agent_app.data / "trash").iterdir())
 
 
@@ -225,7 +226,12 @@ def test_an_umlaut_background_draws_glyphs_not_boxes(agent_app: App) -> None:
             "update",
             [{"op": "set_background", "page": first, "layout": item}],
         )
-        with Image.open(agent_app.data / "sheets" / sheet["id"] / f"bg-{first}.png") as im:
+        with Image.open(
+            agent_app.data
+            / "sheets"
+            / sheet["id"]
+            / f"{_pages(agent_app, sheet['id'])[0]['background']}"
+        ) as im:
             return im.crop((0, 0, 150, 130)).tobytes()
 
     plain, umlaut, sharp, tofu = drawn("a"), drawn("ä"), drawn("ß"), drawn(chr(0xE000))
@@ -243,3 +249,74 @@ def test_sessions_first_run_creates_later_runs_resume(agent_app: App) -> None:
     second = json.loads((folder / "ran.json").read_text())
     assert second["resume"] == "1"
     assert second["session"] == first["session"]
+
+
+def _fails_untouched(app: App, sheet: dict[str, Any], doc: object) -> None:
+    note = _note(app, doc)
+    assert _ask(app, sheet["id"], _unlock(app), {"kind": "update", "note": note}).status == 202
+    assert _wait_not_working(app, sheet["id"]) == "failed"
+    assert len(_pages(app, sheet["id"])) == len(sheet["pages"])
+
+
+def test_a_float_width_fails_the_request_instead_of_sticking_on_working(agent_app: App) -> None:
+    sheet = agent_app.new_sheet()
+    rect = {"kind": "rect", "x": 1, "y": 1, "w": 5, "h": 5, "width": 1.5}
+    _fails_untouched(agent_app, sheet, {"ops": [{"op": "add_page", "layout": [rect]}]})
+    assert (
+        _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check"}).status == 202
+    )  # lock free
+
+
+@pytest.mark.parametrize("field", ["after", "page"])
+def test_the_id_of_a_page_added_in_the_same_file_is_not_a_page_of_the_sheet(
+    agent_app: App, field: str
+) -> None:
+    sheet = agent_app.new_sheet()
+    for bad in ("new", None) if field == "page" else ("new",):  # after: None means the end
+        op: dict[str, Any] = {
+            "op": "set_background" if field == "page" else "add_page",
+            field: bad,
+            "layout": [],
+        }
+        _fails_untouched(agent_app, sheet, {"ops": [{"op": "add_page"}, op]})
+        _fails_untouched(
+            agent_app, sheet, {"ops": [{"op": "add_page"}, {**op, "op": "delete_page"}]}
+        )
+
+
+def test_whatever_breaks_while_applying_ends_in_failed_with_a_result_file(
+    agent_app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sheet = agent_app.new_sheet()
+
+    def boom(*_: object) -> int:
+        msg = "unexpected"
+        raise RuntimeError(msg)
+
+    assert agent_app.agent
+    monkeypatch.setattr(agent_app.agent.store, "apply_changes", boom)
+    _fails_untouched(agent_app, sheet, {"ops": [{"op": "add_page"}]})
+    result = next((agent_app.data / "sheets" / sheet["id"] / "requests").glob("*.result.json"))
+    assert json.loads(result.read_text())["state"] == "failed"
+    assert "unexpected" in json.loads(result.read_text())["stderr"]
+    assert "could not apply the changes" in caplog.text
+
+
+def test_every_replaced_background_has_a_new_name_and_the_old_one_goes_to_the_trash(
+    agent_app: App,
+) -> None:
+    sheet = agent_app.new_sheet()
+    first = sheet["pages"][0]["id"]
+    names = []
+    for text in ("one", "two"):
+        item = [{"kind": "text", "x": 20, "y": 100, "text": text, "size": 40}]
+        _run(
+            agent_app,
+            sheet["id"],
+            "update",
+            [{"op": "set_background", "page": first, "layout": item}],
+        )
+        names.append(_pages(agent_app, sheet["id"])[0]["background"])
+    assert names[0] != names[1]
+    assert not (agent_app.data / "sheets" / sheet["id"] / names[0]).exists()
+    assert any((d / names[0]).exists() for d in (agent_app.data / "trash").iterdir() if d.is_dir())
