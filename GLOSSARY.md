@@ -30,6 +30,9 @@ A zigzag written back and forth over ink without lifting the Pencil; the strokes
 **Device**:
 One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. _Avoid_: Client, user, session
 
+**Folder**:
+A named group of sheets, one level deep (no folders inside folders); a sheet is in one folder or in none, and deleting a folder sends its sheets back to the main list. _Avoid_: Directory, notebook, collection
+
 ### Getting work in and out
 
 **Inbox**:

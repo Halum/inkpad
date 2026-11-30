@@ -71,7 +71,8 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
 
 /** @typedef {{ id: string, background: string | null }} PageReply */
 /** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]> }} SheetReply */
-/** @typedef {{ id: string, name: string, updated: string, pageCount: number }} SheetSummary */
+/** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
+/** @typedef {{ id: string, name: string, created: string }} FolderRow */
 /** @typedef {{ strokes: Stroke[], erased: string[], rev: number }} InkReply */
 
 class ApiError extends Error {
@@ -1615,41 +1616,173 @@ const localDate = () => {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 };
 
+/**
+ * Ask which folder a sheet goes in: one radio per folder plus "No folder".
+ * Resolves with the folder id, "" for no folder, or null when cancelled.
+ * @param {string} sheetName
+ * @param {FolderRow[]} folders
+ * @param {string | null} now the sheet's folder at the moment
+ * @returns {Promise<string | null>}
+ */
+function pickFolder(sheetName, folders, now) {
+  return new Promise((resolve) => {
+    const radios = [{ id: "", name: "No folder" }, ...folders].map((f) => {
+      const input = h("input", { type: "radio", name: "folder", value: f.id });
+      input.checked = f.id === (now ?? "");
+      return h("label", { class: "choice" }, input, h("span", {}, f.name));
+    });
+    const cancel = h("button", { type: "button" }, "Cancel");
+    const move = h("button", { type: "submit", class: "primary" }, "Move");
+    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, sheetName), ...radios), h("div", { class: "actions" }, cancel, move));
+    const dialog = h("dialog", { class: "agent-key", "aria-label": "Move to folder" }, form);
+    /** @type {string | null} */
+    let choice = null;
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      choice = radios.map((r) => r.querySelector("input")).find((i) => i?.checked)?.value ?? "";
+      dialog.close();
+    });
+    cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(choice);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    move.focus();
+  });
+}
+
+/**
+ * One sheet in a list: open it, rename it, move it to a folder, delete it.
+ * @param {SheetSummary} sheet
+ * @param {FolderRow[]} folders
+ * @param {number} token
+ */
+function sheetRow(sheet, folders, token) {
+  const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
+  const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
+  const rename = h("button", { type: "button", "aria-label": "Rename " + sheet.name }, "Rename");
+  const move = h("button", { type: "button", "aria-label": "Move " + sheet.name + " to a folder" }, "Move");
+  const del = h("button", { type: "button", class: "danger", "aria-label": "Delete " + sheet.name }, "Delete");
+  const reload = () => void refreshList(token);
+  rename.addEventListener("click", guarded(async () => {
+    const name = prompt("Rename sheet", sheet.name)?.trim();
+    if (!name) return;
+    await api("PATCH", "/api/sheets/" + sheet.id, { name });
+    reload();
+  }));
+  move.addEventListener("click", guarded(async () => {
+    const choice = await pickFolder(sheet.name, folders, sheet.folder);
+    if (choice === null) return;
+    await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: choice || null });
+    reload();
+  }));
+  del.addEventListener("click", guarded(async () => {
+    if (!confirm('Delete "' + sheet.name + '"? It moves to the trash folder.')) return;
+    await api("DELETE", "/api/sheets/" + sheet.id);
+    reload();
+  }));
+  return h("li", { class: "sheet" }, open, rename, move, del);
+}
+
+/**
+ * One folder in the main list: open it, rename it, delete it (its sheets return to the list).
+ * @param {FolderRow} folder
+ * @param {number} sheetCount
+ * @param {number} token
+ */
+function folderRow(folder, sheetCount, token) {
+  const count = sheetCount + (sheetCount === 1 ? " sheet" : " sheets");
+  const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
+  const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
+  const del = h("button", { type: "button", class: "danger", "aria-label": "Delete folder " + folder.name }, "Delete");
+  rename.addEventListener("click", guarded(async () => {
+    const name = prompt("Rename folder", folder.name)?.trim();
+    if (!name) return;
+    await api("PATCH", "/api/folders/" + folder.id, { name });
+    void refreshList(token);
+  }));
+  del.addEventListener("click", guarded(async () => {
+    if (!confirm('Delete folder "' + folder.name + '"? Its sheets move back to the main list.')) return;
+    await api("DELETE", "/api/folders/" + folder.id);
+    void refreshList(token);
+  }));
+  return h("li", { class: "sheet folder" }, open, rename, del);
+}
+
+/** The folder id the list screen is showing, or "" for the main list. */
+let inFolder = "";
+
+/** Draw the list screen again, in the folder it is showing or in the main list. */
+/** @param {number} token */
+const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showList(token));
+
+/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[] }>} */
+async function loadLists() {
+  const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
+  return { sheets: /** @type {{ sheets: SheetSummary[] }} */ (s).sheets, folders: /** @type {{ folders: FolderRow[] }} */ (f).folders };
+}
+
 /** @param {number} token */
 async function showList(token) {
-  const { sheets } = /** @type {{ sheets: SheetSummary[] }} */ (await api("GET", "/api/sheets"));
+  inFolder = "";
+  const { sheets, folders } = await loadLists();
   if (token !== route) return;
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
     const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
     location.hash = "#/sheet/" + sheet.id;
   }));
-  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, create);
+  const newFolder = h("button", { type: "button" }, "New folder");
+  newFolder.addEventListener("click", guarded(async () => {
+    const name = prompt("Folder name")?.trim();
+    if (!name) return;
+    await api("POST", "/api/folders", { name });
+    void showList(route);
+  }));
+  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, newFolder, create);
 
-  if (!sheets.length) {
+  if (!sheets.length && !folders.length) {
     view.replaceChildren(h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));
     return;
   }
   const ul = h("ul", { class: "sheets" });
-  for (const sheet of sheets) {
-    const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-    const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
-    const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
-    const rename = h("button", { type: "button", "aria-label": "Rename " + sheet.name }, "Rename");
-    const del = h("button", { type: "button", class: "danger", "aria-label": "Delete " + sheet.name }, "Delete");
-    rename.addEventListener("click", guarded(async () => {
-      const name = prompt("Rename sheet", sheet.name)?.trim();
-      if (!name) return;
-      await api("PATCH", "/api/sheets/" + sheet.id, { name });
-      void showList(route);
-    }));
-    del.addEventListener("click", guarded(async () => {
-      if (!confirm('Delete "' + sheet.name + '"? It moves to the trash folder.')) return;
-      await api("DELETE", "/api/sheets/" + sheet.id);
-      void showList(route);
-    }));
-    ul.append(h("li", { class: "sheet" }, open, rename, del));
+  const byName = [...folders].sort((a, b) => a.name.localeCompare(b.name));
+  for (const folder of byName) ul.append(folderRow(folder, sheets.filter((s) => s.folder === folder.id).length, token));
+  for (const sheet of sheets.filter((s) => !s.folder)) ul.append(sheetRow(sheet, folders, token));
+  view.replaceChildren(ul);
+}
+
+/**
+ * @param {string} id
+ * @param {number} token
+ */
+async function showFolder(id, token) {
+  inFolder = id;
+  const { sheets, folders } = await loadLists();
+  if (token !== route) return;
+  const folder = folders.find((f) => f.id === id);
+  if (!folder) {
+    location.hash = "#/"; // deleted on another device
+    return;
   }
+  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const create = h("button", { type: "button", class: "primary" }, "New sheet");
+  create.addEventListener("click", guarded(async () => {
+    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
+    await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: id });
+    location.hash = "#/sheet/" + sheet.id;
+  }));
+  bar.replaceChildren(back, h("h1", {}, folder.name), statusEl, create);
+  const inside = sheets.filter((s) => s.folder === id);
+  if (!inside.length) {
+    view.replaceChildren(h("p", { class: "empty" }, "No sheets in this folder. Move one here from the main list."));
+    return;
+  }
+  const ul = h("ul", { class: "sheets" });
+  for (const sheet of inside) ul.append(sheetRow(sheet, folders, token));
   view.replaceChildren(ul);
 }
 
@@ -1667,7 +1800,8 @@ function navigate() {
   const match = /^#\/sheet\/([0-9a-f]{12})$/.exec(location.hash);
   flushers.get(match?.[1] ?? "")?.();
   flushQueued(match?.[1]);
-  const task = match ? showSheet(/** @type {string} */ (match[1]), token) : showList(token);
+  const folder = /^#\/folder\/([0-9a-f]{12})$/.exec(location.hash);
+  const task = match ? showSheet(/** @type {string} */ (match[1]), token) : folder ? showFolder(/** @type {string} */ (folder[1]), token) : showList(token);
   task.catch((err) => {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });

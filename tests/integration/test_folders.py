@@ -1,0 +1,126 @@
+"""Seam 1: folders (one level), moving sheets in and out, deleting a folder."""
+
+import json
+import re
+from typing import Any
+
+from tests.conftest import FIXTURES, App
+
+HEX12 = re.compile(r"[0-9a-f]{12}")
+MISSING = "0123456789ab"
+
+
+def new_folder(app: App, name: str = "German") -> dict[str, Any]:
+    reply = app.client.post("/api/folders", {"name": name})
+    assert reply.status == 201, reply.body
+    folder: dict[str, Any] = reply.json
+    return folder
+
+
+def move(app: App, sheet_id: str, folder: object) -> Any:
+    return app.client.put(f"/api/sheets/{sheet_id}/folder", {"folder": folder})
+
+
+def test_create_folder_and_list_it(app: App) -> None:
+    assert app.client.get("/api/folders").json == {"folders": []}
+    folder = new_folder(app, "  Deutsch A1 ")
+    assert HEX12.fullmatch(folder["id"])
+    assert folder["name"] == "Deutsch A1"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", folder["created"])
+    assert app.client.get("/api/folders").json == {"folders": [folder]}
+    stored = json.loads((app.data / "folders.json").read_text("utf-8"))
+    assert stored["folders"] == [folder]
+
+
+def test_rename_folder(app: App) -> None:
+    folder = new_folder(app)
+    reply = app.client.patch(f"/api/folders/{folder['id']}", {"name": "Kapitel"})
+    assert reply.status == 200
+    assert reply.json == {**folder, "name": "Kapitel"}
+    assert app.client.get("/api/folders").json == {"folders": [reply.json]}
+
+
+def test_move_sheet_into_a_folder_and_out_again(app: App) -> None:
+    folder = new_folder(app)
+    sheet = app.new_sheet("Übung")
+    assert sheet["folder"] is None
+    reply = move(app, sheet["id"], folder["id"])
+    assert reply.status == 200
+    assert reply.json["folder"] == folder["id"]
+    row = app.client.get("/api/sheets").json["sheets"][0]
+    assert row["folder"] == folder["id"]
+    assert app.client.get(f"/api/sheets/{sheet['id']}").json["folder"] == folder["id"]
+    assert move(app, sheet["id"], None).status == 200
+    assert app.client.get("/api/sheets").json["sheets"][0]["folder"] is None
+
+
+def test_moving_does_not_change_the_updated_time(app: App) -> None:
+    folder = new_folder(app)
+    sheet = app.new_sheet()
+    moved = move(app, sheet["id"], folder["id"]).json
+    assert moved["updated"] == sheet["updated"]
+
+
+def test_delete_folder_returns_its_sheets_to_the_main_list(app: App) -> None:
+    folder = new_folder(app)
+    other = new_folder(app, "Other")
+    inside = app.new_sheet("In")
+    kept = app.new_sheet("Kept")
+    move(app, inside["id"], folder["id"])
+    move(app, kept["id"], other["id"])
+    reply = app.client.delete(f"/api/folders/{folder['id']}")
+    assert reply.status == 200
+    assert reply.json == {"ok": True}
+    assert app.client.get("/api/folders").json == {"folders": [other]}
+    rows = {r["id"]: r for r in app.client.get("/api/sheets").json["sheets"]}
+    assert set(rows) == {inside["id"], kept["id"]}  # no sheet was deleted
+    assert rows[inside["id"]]["folder"] is None
+    assert rows[kept["id"]]["folder"] == other["id"]
+    assert not list((app.data / "trash").glob("*-" + inside["id"]))
+    (trashed,) = (app.data / "trash").glob(f"*-{folder['id']}.folder.json")
+    assert json.loads(trashed.read_text("utf-8")) == folder
+
+
+def test_new_sheets_land_in_no_folder_and_a_dangling_folder_reads_as_none(app: App) -> None:
+    folder = new_folder(app)
+    sheet = app.new_sheet()
+    move(app, sheet["id"], folder["id"])
+    (app.data / "folders.json").write_text(json.dumps({"folders": []}), "utf-8")
+    assert app.client.get("/api/sheets").json["sheets"][0]["folder"] is None
+
+
+def test_unknown_folder_ids_answer_404(app: App) -> None:
+    sheet = app.new_sheet()
+    assert app.client.patch(f"/api/folders/{MISSING}", {"name": "x"}).status == 404
+    assert app.client.delete(f"/api/folders/{MISSING}").status == 404
+    assert move(app, sheet["id"], MISSING).status == 404
+    assert move(app, MISSING, None).status == 404
+    assert app.client.patch("/api/folders/nothex", {"name": "x"}).status == 404
+
+
+def test_bad_bodies_answer_400(app: App) -> None:
+    folder = new_folder(app)
+    sheet = app.new_sheet()
+    assert app.client.post("/api/folders", {}).status == 400
+    assert app.client.post("/api/folders", {"name": "   "}).status == 400
+    assert app.client.post("/api/folders", {"name": "x" * 500}).status == 400
+    assert app.client.post("/api/folders", ["name"]).status == 400
+    assert app.client.patch(f"/api/folders/{folder['id']}", {"name": 5}).status == 400
+    assert move(app, sheet["id"], 5).status == 400
+    assert move(app, sheet["id"], "not-an-id").status == 400
+    assert app.client.put(f"/api/sheets/{sheet['id']}/folder", {}).status == 400
+    assert app.client.get("/api/folders").json == {"folders": [folder]}
+
+
+def test_folder_writes_need_a_json_content_type(app: App) -> None:
+    status, _ = app.raw(
+        b"POST /api/folders HTTP/1.0\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    assert status == 415
+
+
+def test_imported_sheets_land_in_no_folder(app: App) -> None:
+    new_folder(app)
+    app.drop("worksheet.pdf", (FIXTURES / "two-page.pdf").read_bytes())
+    (row,) = app.client.get("/api/sheets").json["sheets"]
+    assert row["folder"] is None

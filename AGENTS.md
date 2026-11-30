@@ -21,6 +21,7 @@ Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, 
 
 - `data/inbox/`: drop PDFs and images here (.pdf, .png, .jpg, .jpeg). Each becomes a sheet on the next list load. Write a dotfile first, then rename it into place; files modified less than 2 s ago and dotfiles are skipped. Failed imports move to `data/inbox/failed/`.
 - `data/sheets/<sheetId>/sheet.json`: `{ id, name, created, updated, pages: [ { id, background } ] }`. Ids are 12 lowercase hex characters. Page order is the array order. `POST /api/sheets/<id>/pages` adds a blank page: with body `{ "after": "<pageId>" }` right after that page, otherwise at the end; an unknown `after` answers 404. Older files may still hold `pngStale` per page; it is read and ignored.
+- `data/folders.json`: `{ folders: [ { id, name, created } ] }`, one level (agent ADR 0022). A sheet is in a folder when its `sheet.json` holds `folder` with that id; no key, null, or an id that is not listed means no folder. Written as a temp file and renamed. Imported and new sheets have no folder.
 - `data/sheets/<sheetId>/<pageId>.ink.json`: `{ strokes: [ { id, color, width, points: [[x, y, pressure], ...] } ], erased: [ids], ops: [op ids], rev }`, colors black, blue, red, strokes in drawing order. `erased` holds erased stroke ids and `ops` applied op ids (the last 10,000 of each), so resent ops change nothing. `rev` rises with every op that changes the page. Ink saved before stroke ids existed gets ids the first time the server reads the page (agent ADR 0009).
 - `data/sheets/<sheetId>/<pageId>.png`: the page as Sajjad left it, background plus ink, marks excluded, drawn by the server after every op and at start for any page whose PNG is missing or old. This is what Claude reads to check work. Freshness: the PNG's tEXt chunk `inkpad-rev` holds the rev it shows; it is current when it equals `rev` in ink.json (a page without ink.json has rev 0). Check with `.venv/bin/python -c "from PIL import Image; print(Image.open('<page>.png').info['inkpad-rev'])"`; if it lags, wait a second and read again.
 - `data/sheets/<sheetId>/bg-<pageId>.png|jpg` and `source.<ext>`: backgrounds and the moved source file.
@@ -28,7 +29,7 @@ Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, 
 - `data/sheets/<sheetId>/requests/<timestamp>.json` and `<timestamp>.result.json`: one Ask Claude request (`{ kind, page?, note?, created }`) and how its run ended (`{ state: done|failed, exit, stderr, finished }`); a record only. A make or update run may leave `<timestamp>.changes.json` there too: the changes file the server read (applied or refused).
 - `data/sheets/<sheetId>/agent-session.json`: `{ id }`, the sheet's Claude session id; later runs resume it (agent ADR 0021). Delete it to start the sheet's conversation over.
 - `data/agent-tokens.json`: SHA-256 of each device token with its expiry; never the tokens themselves.
-- `data/trash/`: deleted sheets and pages (page folders hold `page.json` with the page and its marks). Nothing is destroyed; restore by moving files back. An add or restore that reached the server after its page or sheet was deleted is appended to `late-ops.json` in that trash folder (a list of ops as below).
+- `data/trash/`: deleted sheets and pages, and deleted folder records as `<stamp>-<folderId>.folder.json` (page folders hold `page.json` with the page and its marks). Nothing is destroyed; restore by moving files back. An add or restore that reached the server after its page or sheet was deleted is appended to `late-ops.json` in that trash folder (a list of ops as below).
 
 ### The socket (ink is written only here)
 
@@ -42,6 +43,15 @@ Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, 
 - `{ type: "count", count }` to every device on the sheet whenever a connection joins or leaves (`count` is open connections, so two tabs on one iPad count as two). The toolbar always shows it with a connection dot ("1 device", "2 devices"; at narrow widths just the number): a solid green dot while the socket is live, a hollow grey ring offline, where the last known count stays.
 - `{ type: "pages", pages: [{ id, background }] }` when the page list in sheet.json changes (add or delete page over HTTP), found by the same 0.5 s watch that checks marks.json; devices add or remove page elements to match, and read a new page's ink when it comes into view. The server also sends `pages` right after `marks` on every socket open, so a device that was away or loading catches up on page changes.
 - The page app reads the ink of the pages it shows again on every socket open and resends its unacked ops, which it keeps in memory and in localStorage, one key `inkpad:op:<sheetId>:<opId>` per op (agent ADR 0015), so they survive a reload. Any page load sends queued ops for every sheet, the list included, and converts old `inkpad:<sheetId>:<pageId>` arrays into add ops. The status is a fixed 30 px icon (check, dots, cloud with a slash, warning) so the toolbar never shifts; its `aria-label` and `title` read Saved (live, nothing waiting), N waiting, Offline or Offline (N waiting) (socket down), or Not saved on this device. A pen down while a stroke is still active (its pointerup never arrived) commits that stroke first; `lostpointercapture` also ends the active stroke.
+
+### Folders (HTTP)
+
+Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; a bad body answers 400, an unknown or malformed id 404.
+
+- `GET /api/folders`: `{ folders: [ { id, name, created } ] }`. `GET /api/sheets` rows and the sheet reply also carry `folder` (an id or null).
+- `POST /api/folders` with `{ name }` (1 to 120 characters after trimming): 201 with the folder. `PATCH /api/folders/<id>` with `{ name }`: 200 with the folder. `DELETE /api/folders/<id>`: 200 `{ ok: true }`; the record goes to the trash and its sheets return to the main list, nothing else is deleted.
+- `PUT /api/sheets/<id>/folder` with `{ folder: "<folderId>" | null }`: 200 with the sheet. The key must be present. A move leaves `updated` alone.
+- Page app: the main list shows folders first, then sheets in no folder; a folder opens at `#/folder/<id>` with a Back link; each sheet has a Move button (a dialog with a choice per folder and "No folder"). Other devices see changes on their next list load, not live.
 
 ### Ask Claude (HTTP)
 

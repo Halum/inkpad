@@ -82,6 +82,7 @@ button.size, button.pen { min-width: 44px; min-height: 44px; width: 44px; height
 .sheet .open { flex: 1; min-height: var(--touch); display: grid; align-content: center; color: inherit; text-decoration: none; min-width: 0; }
 .sheet .name { font-weight: 500; overflow-wrap: anywhere; }
 .sheet .meta { color: var(--muted); font-size: 15px; }
+.sheet.folder { border-left: 6px solid var(--accent); }
 .empty { max-width: 720px; margin: 40px auto; color: var(--muted); }
 
 .pages { display: grid; gap: 48px; justify-items: center; }

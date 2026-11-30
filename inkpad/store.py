@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict, TypeGuard
+from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from PIL import Image, PngImagePlugin
 
@@ -42,6 +42,13 @@ class Sheet(TypedDict):
     created: str
     updated: str
     pages: list[Page]
+    folder: NotRequired[str | None]  # id in folders.json; absent or None means no folder
+
+
+class Folder(TypedDict):
+    id: str
+    name: str
+    created: str
 
 
 class SheetView(Sheet):
@@ -240,7 +247,35 @@ class Store:
         _atomic_write(self.sheets / sheet["id"] / "sheet.json", _dump(sheet))
 
     def _full(self, sheet: Sheet) -> SheetView:
-        return {**sheet, "marks": self._load_marks(sheet)}
+        folder = self._folder_of(sheet, {f["id"] for f in self._read_folders()})
+        return {**sheet, "folder": folder, "marks": self._load_marks(sheet)}
+
+    @staticmethod
+    def _folder_of(sheet: Sheet, known: set[str]) -> str | None:
+        """The sheet's folder id, or None when it has none or the folder no longer exists."""
+        folder = sheet.get("folder")
+        return folder if folder in known else None
+
+    # -- folders.json -------------------------------------------------------
+
+    def _read_folders(self) -> list[Folder]:
+        path = self.data / "folders.json"
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
+            raise CorruptError("folders.json is damaged") from exc
+        rows = data.get("folders") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(_valid_folder(row) for row in rows):
+            log.error("damaged %s: missing or wrong-typed fields", path)
+            raise CorruptError("folders.json is damaged")
+        folders: list[Folder] = rows
+        return folders
+
+    def _write_folders(self, folders: list[Folder]) -> None:
+        _atomic_write(self.data / "folders.json", _dump({"folders": folders}))
 
     def _find_page(self, sheet: Sheet, page_id: str) -> tuple[int, Page]:
         _check_id(page_id)
@@ -301,9 +336,70 @@ class Store:
             self._write_sheet(sheet)
             return self._full(sheet)
 
+    # -- folders ------------------------------------------------------------
+
+    def list_folders(self) -> list[Folder]:
+        with self._lock:
+            return self._read_folders()
+
+    def create_folder(self, name: object) -> Folder:
+        clean = _clean_name(name)
+        with self._lock:
+            folders = self._read_folders()
+            folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
+            self._write_folders([*folders, folder])
+            return folder
+
+    def _find_folder(self, folders: list[Folder], folder_id: str) -> Folder:
+        _check_id(folder_id)
+        for folder in folders:
+            if folder["id"] == folder_id:
+                return folder
+        raise NotFoundError("not found")
+
+    def rename_folder(self, folder_id: str, name: object) -> Folder:
+        clean = _clean_name(name)
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            folder["name"] = clean
+            self._write_folders(folders)
+            return folder
+
+    def delete_folder(self, folder_id: str) -> None:
+        """Move the folder record to the trash and send its sheets back to the main list."""
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            _atomic_write(self.trash / f"{_trash_stamp()}-{folder_id}.folder.json", _dump(folder))
+            self._write_folders([f for f in folders if f["id"] != folder_id])
+            for entry in self.sheets.iterdir():
+                if not ID_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    sheet = self._read_sheet(entry.name)
+                except StoreError:
+                    continue
+                if sheet.get("folder") == folder_id:
+                    sheet["folder"] = None  # a move is not an edit: `updated` stays
+                    self._write_sheet(sheet)
+
+    def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
+        """Put a sheet in a folder, or in none when `folder` is None."""
+        if folder is not None and not _hex_id(folder):
+            raise InvalidError("folder must be a folder id or null")
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            if folder is not None:
+                self._find_folder(self._read_folders(), folder)
+            sheet["folder"] = folder
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
     def list_sheets(self) -> list[Json]:
         with self._lock:
             self._import_inbox()
+            known = {f["id"] for f in self._read_folders()}
             rows: list[Json] = []
             for folder in self.sheets.iterdir():
                 if not ID_RE.fullmatch(folder.name):
@@ -319,6 +415,7 @@ class Store:
                         "created": sheet["created"],
                         "updated": sheet["updated"],
                         "pageCount": len(sheet["pages"]),
+                        "folder": self._folder_of(sheet, known),
                     }
                 )
         rows.sort(key=lambda r: r["id"])
@@ -892,6 +989,14 @@ def _valid_sheet(sheet: object) -> TypeGuard[Sheet]:
         and isinstance(pages, list)
         and len(pages) > 0
         and all(_valid_page(page) for page in pages)
+    )
+
+
+def _valid_folder(folder: object) -> bool:
+    return (
+        isinstance(folder, dict)
+        and all(isinstance(folder.get(key), str) for key in ("id", "name", "created"))
+        and bool(ID_RE.fullmatch(folder["id"]))
     )
 
 
