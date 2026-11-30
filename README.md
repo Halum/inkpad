@@ -11,6 +11,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
+- Ask Claude: a button per page and one per sheet starts a check on the server (behind an agent key you set), and the marks appear on every device while a soft glow shows Claude is working
 - Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
 
 ## How it fits together
@@ -46,6 +47,9 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_DATA` | `./data` | data folder |
 | `INKPAD_HOST` | 0.0.0.0 | address to bind |
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
+| `INKPAD_AGENT_KEY` | none | turns on Ask Claude; also read from a `.env` file in the working directory (git-ignored) |
+| `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command a request starts; the prompt is its last argument |
+| `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
 
 ## Open it on the iPad
 

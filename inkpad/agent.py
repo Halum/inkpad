@@ -68,7 +68,8 @@ def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
 
 def default_command() -> list[str]:
     """claude -p, allowed to read and to replace this sheet's marks.json, nothing else."""
-    allowed = "Read,Glob,Grep,Write(.tmp-marks.json),Bash(mv .tmp-marks.json marks.json)"
+    # File writes are matched against Edit(path) rules; Write(path) rules would match nothing.
+    allowed = "Read,Glob,Grep,Edit(.tmp-marks.json),Bash(mv .tmp-marks.json marks.json)"
     return [
         "claude",
         "-p",

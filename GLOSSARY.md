@@ -46,6 +46,12 @@ Where deleted sheets and pages go; nothing is ever removed for good from the iPa
 **Check**:
 Claude reading a sheet's pages and giving feedback on them, in the terminal and optionally as marks. _Avoid_: Review, grading
 
+**Agent request**:
+A press of Ask Claude, kept as a file in the sheet's requests folder and answered by one agent run that writes marks; a sheet has at most one run at a time, on any device. _Avoid_: Job, task, prompt
+
+**Agent key**:
+The secret a device enters once to be allowed to send agent requests; the server answers with a device token that lasts three days from its last use. _Avoid_: Password, login
+
 **Marks**:
 Claude's corrections drawn over a page, kept apart from the ink and shown or hidden as one layer. _Avoid_: Annotations, overlay, comments
 

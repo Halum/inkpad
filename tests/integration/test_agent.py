@@ -343,10 +343,13 @@ def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_
     command = default_command()
     assert command[:2] == ["claude", "-p"]
     allowed = command[command.index("--allowedTools") + 1]
-    assert "Write(marks.json)" not in allowed  # the file is replaced by rename, not rewritten
-    assert "Write(.tmp-marks.json)" in allowed
-    assert "Bash(mv .tmp-marks.json marks.json)" in allowed
-    assert "Read" in allowed
-    assert "Edit" not in allowed
-    assert "WebFetch" not in allowed
+    # Claude Code matches file writes against Edit(path) rules, not Write(path); marks.json itself
+    # is never edited in place, only replaced by renaming the temp file over it.
+    assert allowed.split(",") == [
+        "Read",
+        "Glob",
+        "Grep",
+        "Edit(.tmp-marks.json)",
+        "Bash(mv .tmp-marks.json marks.json)",
+    ]
     assert command[command.index("--permission-mode") + 1] == "dontAsk"

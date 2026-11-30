@@ -11,10 +11,12 @@ note = request.get("note") or ""
 Path("ran.json").write_text(
     json.dumps({"cwd": str(Path.cwd()), "prompt": sys.argv[1], "sheet": os.environ["INKPAD_SHEET"]})
 )
-if note.startswith("wait:"):  # hold the run until the test creates this file
-    while not Path(note[5:]).exists():
-        time.sleep(0.02)
-if note == "fail":
+gate = Path(note[5:]) if note.startswith("wait:") else None
+if os.environ.get("INKPAD_FAKE_GATE"):  # the page sends no note: the test names the gate here
+    gate = Path(os.environ["INKPAD_FAKE_GATE"])
+while gate and not gate.exists():  # hold the run until the test creates this file
+    time.sleep(0.02)
+if note == "fail" or os.environ.get("INKPAD_FAKE_FAIL"):
     sys.stderr.write("plan limit reached\n")
     sys.exit(3)
 if note == "hang":

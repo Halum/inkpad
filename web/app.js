@@ -86,12 +86,13 @@ class ApiError extends Error {
  * @param {string} method
  * @param {string} path
  * @param {unknown} [body]
+ * @param {Record<string, string>} [headers] sent besides Content-Type
  * @returns {Promise<unknown>}
  */
-async function api(method, path, body) {
+async function api(method, path, body, headers = {}) {
   /** @type {RequestInit} */
   const init = { method };
-  if (method !== "GET") init.headers = { "Content-Type": "application/json" };
+  if (method !== "GET") init.headers = { "Content-Type": "application/json", ...headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
@@ -127,6 +128,132 @@ const hereEl = h("span", { id: "here" });
 /** @param {number} n */
 function showCount(n) {
   hereEl.replaceChildren(h("span", { class: "dot", "aria-hidden": "true" }), String(n), h("span", { class: "word" }, n === 1 ? " device" : " devices"));
+}
+
+// ---------------------------------------------------------------- Ask Claude
+
+const AGENT_TOKEN_KEY = "inkpad:agent-token";
+/** Whether the server holds an agent key (from /api/config); without one no Ask Claude control is built. */
+let agentOn = false;
+/** What Claude is doing on the shown sheet, as the server last said over the socket. */
+let agentState = "idle";
+/** Every Ask Claude control of the shown sheet: all are off while Claude works, on every device. */
+/** @type {Set<HTMLButtonElement>} */
+const askButtons = new Set();
+/** The soft moving edge glow shown while Claude works (CSS decides how it looks). */
+const glowEl = h("div", { id: "glow", "aria-hidden": "true" });
+const noteDismiss = h("button", { type: "button" }, "Dismiss");
+const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, h("span", {}, "The request could not be processed. Try again later."), noteDismiss);
+noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
+document.body.append(glowEl, agentNote);
+
+/** @param {string} state idle, working or failed */
+function setAgent(state) {
+  agentState = state;
+  document.body.dataset.agent = state;
+  for (const b of askButtons) b.disabled = state === "working";
+  agentNote.classList.toggle("hidden", state !== "failed");
+}
+
+/** Where the token lives when localStorage is not available (private mode). */
+/** @type {string | null} */
+let memToken = null;
+function agentToken() {
+  try {
+    return localStorage.getItem(AGENT_TOKEN_KEY) ?? memToken;
+  } catch {
+    return memToken;
+  }
+}
+/** @param {string | null} token */
+function keepAgentToken(token) {
+  memToken = token;
+  try {
+    if (token) localStorage.setItem(AGENT_TOKEN_KEY, token);
+    else localStorage.removeItem(AGENT_TOKEN_KEY);
+  } catch {
+    /* kept in memory only */
+  }
+}
+
+/** Ask for the agent key in a small dialog; resolves with a new device token, or null when cancelled. @returns {Promise<string | null>} */
+function askKey() {
+  return new Promise((resolve) => {
+    const input = h("input", { type: "password", name: "key", autocomplete: "off", required: "" });
+    const error = h("p", { role: "alert", class: "hidden" });
+    const cancel = h("button", { type: "button" }, "Cancel");
+    const unlock = h("button", { type: "submit", class: "primary" }, "Unlock");
+    const form = h("form", {}, h("h2", {}, "Ask Claude"), h("label", {}, "Agent key", input), error, h("div", { class: "actions" }, cancel, unlock));
+    const dialog = h("dialog", { class: "agent-key", "aria-label": "Ask Claude" }, form);
+    /** @type {string | null} */
+    let token = null;
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      unlock.disabled = true;
+      try {
+        token = /** @type {{ token: string }} */ (await api("POST", "/api/agent/unlock", { key: input.value })).token;
+        keepAgentToken(token); // before the dialog closes, so the press that waits for it finds it
+        dialog.close();
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
+        error.textContent = status === 401 ? "That key is not right." : status === 503 ? "Ask Claude is switched off on the server." : errorText(err);
+        error.classList.remove("hidden");
+        input.select();
+      }
+      unlock.disabled = false;
+    });
+    cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(token);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+/**
+ * Press of an Ask Claude control: send a check of one page (or the whole sheet) with this device's
+ * token; no token, or one the server no longer knows, asks for the key first. The working state
+ * comes back over the socket, never from this reply, so a fast run cannot leave it stuck.
+ * @param {string} sheetId @param {string | null} pageId
+ */
+async function askClaude(sheetId, pageId) {
+  for (let round = 0; round < 2; round++) {
+    let token = agentToken();
+    if (!token) {
+      token = await askKey();
+      if (!token) return;
+    }
+    try {
+      await api("POST", "/api/sheets/" + sheetId + "/ask", pageId ? { kind: "check", page: pageId } : { kind: "check" }, { "X-Inkpad-Agent-Token": token });
+      return;
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status === 409) return; // Claude is already on it; the socket says so
+      if (status !== 401) {
+        alert(errorText(err));
+        return;
+      }
+      keepAgentToken(null); // unknown or expired: ask for the key again
+    }
+  }
+}
+
+/** Make an Ask Claude control that is off while Claude works. @param {string} sheetId @param {() => string | null} pageId @param {HTMLButtonElement} b */
+function wireAsk(sheetId, pageId, b) {
+  b.classList.add("ask");
+  b.disabled = agentState === "working";
+  askButtons.add(b);
+  b.addEventListener("click", async () => {
+    b.disabled = true; // no second press while this one is in flight
+    try {
+      await askClaude(sheetId, pageId());
+    } finally {
+      b.disabled = agentState === "working";
+    }
+  });
 }
 
 // ---------------------------------------------------------------- save status
@@ -888,6 +1015,7 @@ function renumber(s) {
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
     add?.setAttribute("aria-label", "Add page below page " + (i + 1));
+    p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask Claude about page " + (i + 1));
     if (del) {
       del.setAttribute("aria-label", "Delete page " + (i + 1));
       del.textContent = "Delete page " + (i + 1);
@@ -909,7 +1037,13 @@ function addPageEl(s, p, list, prev) {
   // Visible text starts the aria-label (axe label-content-name-mismatch); renumber adds the page number.
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
-  const caption = h("div", { class: "caption" }, h("span"), h("div", { class: "actions" }, add, del));
+  const actions = h("div", { class: "actions" }, add, del);
+  if (agentOn) {
+    const ask = h("button", { type: "button" }, "Ask Claude");
+    wireAsk(p.sheetId, () => p.id, ask);
+    actions.append(ask);
+  }
+  const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
@@ -966,6 +1100,8 @@ function removePage(s, p) {
   delete s.marks[p.id];
   removeOps(s, p);
   const slot = p.el?.parentElement;
+  const ask = p.caption?.querySelector("button.ask");
+  if (ask) askButtons.delete(/** @type {HTMLButtonElement} */ (ask));
   p.el = null;
   renumber(s);
   s.refreshTools();
@@ -1002,14 +1138,24 @@ function newPage(raw, sheetId) {
 
 /** The WebSocket port, from /api/config; only plain http with a port uses it (else same-origin /ws). */
 let wsPort = 0;
+let configLoaded = false;
+
+/** Read /api/config once: the WebSocket port and whether Ask Claude is switched on. */
+async function loadConfig() {
+  if (configLoaded) return;
+  const config = /** @type {{ wsPort: number, agent?: boolean }} */ (await api("GET", "/api/config"));
+  wsPort = config.wsPort;
+  agentOn = config.agent === true;
+  configLoaded = true;
+}
 
 /** @param {string} sheetId @returns {Promise<string | null>} null when /api/config failed */
 async function socketUrl(sheetId) {
   // https is always a proxy (Tailscale serve): the ws port speaks plain ws, so stay same-origin.
   const direct = location.protocol === "http:" && location.port !== "";
-  if (direct && !wsPort) {
+  if (direct && !configLoaded) {
     try {
-      wsPort = /** @type {{ wsPort: number }} */ (await api("GET", "/api/config")).wsPort;
+      await loadConfig();
     } catch {
       return null;
     }
@@ -1193,7 +1339,7 @@ function liveSocket(s) {
     }
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[] }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -1218,6 +1364,8 @@ function liveSocket(s) {
       showCount(Number(msg.count));
     } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
       applyPages(s, msg.pages);
+    } else if (msg.type === "agent" && typeof msg.state === "string") {
+      setAgent(msg.state);
     } else if (msg.type === "draw") {
       onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
@@ -1278,6 +1426,7 @@ function liveSocket(s) {
 /** @param {string} id @param {number} token */
 async function showSheet(id, token) {
   const data = /** @type {SheetReply} */ (await api("GET", "/api/sheets/" + id));
+  await loadConfig().catch(() => {}); // without it there is no Ask Claude control
   if (token !== route) return;
   /** @type {Session} */
   const s = {
@@ -1285,6 +1434,7 @@ async function showSheet(id, token) {
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;
+  askButtons.clear();
   showCount(1); // this device, until the socket says more
   hereEl.dataset.live = "no";
   refreshStatus();
@@ -1357,7 +1507,9 @@ async function showSheet(id, token) {
 
   const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), hereEl, statusEl);
+  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude to check this sheet" }, "✦");
+  wireAsk(id, () => null, askSheet);
+  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), ...(agentOn ? [group(askSheet)] : []), hereEl, statusEl);
   view.replaceChildren(list);
   s.refreshTools();
 
@@ -1449,6 +1601,7 @@ async function showList(token) {
 
 function navigate() {
   const token = ++route;
+  setAgent("idle"); // the next sheet's socket tells its own state
   if (current) {
     current.stopLive();
     current.observer?.disconnect();
