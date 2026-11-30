@@ -1684,7 +1684,7 @@ function sheetRow(sheet, folders, token) {
     await api("DELETE", "/api/sheets/" + sheet.id);
     reload();
   }));
-  return h("li", { class: "sheet" }, open, rename, move, del);
+  return h("li", { class: "sheet" }, open, h("div", { class: "actions" }, rename, move, del));
 }
 
 /**
@@ -1709,7 +1709,7 @@ function folderRow(folder, sheetCount, token) {
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
-  return h("li", { class: "sheet folder" }, open, rename, del);
+  return h("li", { class: "sheet folder" }, open, h("div", { class: "actions" }, rename, del));
 }
 
 /** The folder id the list screen is showing, or "" for the main list. */
