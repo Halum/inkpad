@@ -110,6 +110,30 @@ def make_handler(
             ),
             wants_body=True,
         ),
+        route("GET", "/api/folders", lambda m, b: (200, {"folders": store.list_folders()})),
+        route(
+            "POST",
+            "/api/folders",
+            lambda m, b: (201, store.create_folder(_obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "PATCH",
+            f"/api/folders/(?P<folder>{ID})",
+            lambda m, b: (200, store.rename_folder(m["folder"], _obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "DELETE",
+            f"/api/folders/(?P<folder>{ID})",
+            lambda m, b: (200, _folder_deleted(m["folder"])),
+        ),
+        route(
+            "PUT",
+            f"/api/sheets/(?P<sheet>{ID})/folder",
+            lambda m, b: (200, store.set_sheet_folder(m["sheet"], _folder_field(b))),
+            wants_body=True,
+        ),
         route("GET", "/api/sheets", lambda m, b: (200, {"sheets": store.list_sheets()})),
         route(
             "POST",
@@ -149,6 +173,16 @@ def make_handler(
         # its unsaved copy, so the old PUT /png path stays known and answers 405 like PUT /ink.
         route("-", f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/png", lambda m, b: (405, {})),
     ]
+
+    def _folder_field(body: object) -> object:
+        fields = _obj(body)
+        if "folder" not in fields:
+            raise InvalidError("folder is required (a folder id or null)")
+        return fields["folder"]
+
+    def _folder_deleted(folder_id: str) -> dict[str, bool]:
+        store.delete_folder(folder_id)
+        return {"ok": True}
 
     def _deleted(sheet_id: str) -> dict[str, bool]:
         store.delete_sheet(sheet_id)
