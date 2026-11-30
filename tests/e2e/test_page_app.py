@@ -82,6 +82,26 @@ def test_touch_pointer_draws_nothing(page: Page, app: App, ink: Ink) -> None:
     assert page.evaluate(CANVAS_INK_JS) > 100
 
 
+def test_clicking_the_eraser_again_returns_to_the_previous_pen(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    page.get_by_role("button", name="Blue pen").click()
+    eraser = page.get_by_role("button", name="Eraser")
+    eraser.click()
+    expect(eraser).to_have_attribute("aria-pressed", "true")
+    eraser.click()
+    expect(eraser).to_have_attribute("aria-pressed", "false")
+    expect(page.get_by_role("button", name="Blue pen")).to_have_attribute("aria-pressed", "true")
+    ink.draw(STROKE_A)
+    ink.wait_strokes(sheet, 1)
+    assert ink.strokes(sheet)[0]["color"] == "blue"
+    eraser.click()
+    page.get_by_role("button", name="Red pen").click()  # picking a pen leaves the eraser
+    expect(eraser).to_have_attribute("aria-pressed", "false")
+
+
 def test_undo_redo_and_eraser_change_saved_ink(page: Page, app: App, ink: Ink) -> None:
     sheet = app.new_sheet()
     ink.open_sheet(sheet)

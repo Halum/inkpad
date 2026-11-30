@@ -122,12 +122,11 @@ function byId(id) {
 const bar = byId("bar");
 const view = byId("screen");
 const statusEl = h("div", { id: "status", role: "status" });
-/** How many devices have the sheet open, shown only when more than one (textContent, never HTML). */
-const hereEl = h("span", { id: "here", class: "hidden" });
+/** Connection dot plus how many devices have the sheet open, always shown on a sheet (textContent, never HTML). */
+const hereEl = h("span", { id: "here" });
 /** @param {number} n */
 function showCount(n) {
-  hereEl.replaceChildren(String(n), h("span", { class: "word" }, " here"));
-  hereEl.classList.toggle("hidden", !(n > 1));
+  hereEl.replaceChildren(h("span", { class: "dot", "aria-hidden": "true" }), String(n), h("span", { class: "word" }, n === 1 ? " device" : " devices"));
 }
 
 // ---------------------------------------------------------------- save status
@@ -1131,7 +1130,7 @@ function liveSocket(s) {
   const live = () => !stopped && current === s && document.visibilityState === "visible";
   const setLive = (/** @type {boolean} */ on) => {
     s.live = on;
-    if (!on) showCount(0); // unknown while the socket is down
+    hereEl.dataset.live = on ? "yes" : "no"; // offline keeps the last known count
     document.body.dataset.live = on ? "yes" : "no";
     refreshStatus();
   };
@@ -1244,16 +1243,24 @@ async function showSheet(id, token) {
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;
+  showCount(1); // this device, until the socket says more
+  hereEl.dataset.live = "no";
   refreshStatus();
   s.stopLive = liveSocket(s);
 
   const { list } = s;
   const toolButtons = /** @type {[string, HTMLButtonElement][]} */ ([]);
+  /** @type {PenColor} */
+  let lastPen = "black";
   /** @param {string} label @param {string} tool @param {(Node | string)[]} kids @param {string} [cls] */
   const toolButton = (label, tool, kids, cls = "") => {
     const b = h("button", { type: "button", class: cls, "aria-label": label }, ...kids);
     b.addEventListener("click", () => {
-      s.tool = /** @type {Session["tool"]} */ (tool);
+      if (tool === "eraser" && s.tool === "eraser") s.tool = lastPen; // second click leaves the eraser
+      else {
+        s.tool = /** @type {Session["tool"]} */ (tool);
+        if (s.tool !== "eraser") lastPen = s.tool;
+      }
       s.refreshTools();
     });
     toolButtons.push([tool, b]);
