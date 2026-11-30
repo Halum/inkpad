@@ -13,3 +13,5 @@ The prompt names the sheet id, the page (or every page), the note, `instructions
 Not decided here: sessions. Each run starts fresh (`--no-session-persistence`); resuming one Claude session per sheet is a later slice.
 
 Tests use the fake command and never the real `claude`; a unit test pins the flags above. The real command was probed by hand in a scratch folder during review (see above). A `claude` sign-in that expires makes every run fail (logged, and shown as failed); for a long-lived server use `claude setup-token`.
+
+Amended by 0020 (the allow list also names the changes.json temp file and its rename, for make and update) and 0021 (sessions: `--no-session-persistence` is gone).
