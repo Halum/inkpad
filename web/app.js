@@ -180,7 +180,7 @@ function keepAgentToken(token) {
 /** Ask for the agent key in a small dialog; resolves with a new device token, or null when cancelled. @returns {Promise<string | null>} */
 function askKey() {
   return new Promise((resolve) => {
-    const input = h("input", { type: "password", name: "key", autocomplete: "off", required: "" });
+    const input = h("input", { type: "password", name: "key", autocomplete: "current-password", required: "" });
     const error = h("p", { role: "alert", class: "hidden" });
     const cancel = h("button", { type: "button" }, "Cancel");
     const unlock = h("button", { type: "submit", class: "primary" }, "Unlock");
