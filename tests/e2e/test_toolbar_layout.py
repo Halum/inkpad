@@ -1,34 +1,91 @@
-"""Sheet toolbar is one row at 820 px; the list's New sheet sits right of the title."""
+"""Sheet toolbar: two fixed rows at 820 px (sheet, then writing tools), Ask Claude on.
 
+The list's New sheet sits right of the title.
+"""
+
+from collections.abc import Callable
+
+import pytest
 from playwright.sync_api import Page
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
 
-CENTERS_JS = """
-[...document.querySelectorAll('#bar button, #bar a, #bar #status')]
-  .filter((e) => e.offsetParent)
-  .map((e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; })
+KEY = "an agent key for the toolbar tests"
+
+# The vertical centres of the controls in each of the bar's rows.
+ROW_CENTERS_JS = """
+[...document.querySelectorAll('#bar .row')].map((row) =>
+  [...row.querySelectorAll('button, a, #status')]
+    .filter((e) => e.offsetParent)
+    .map((e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; })
+)
 """
 
+# The smallest horizontal gap between neighbouring text buttons (those with a word, not a glyph).
+TEXT_GAP_JS = """
+() => {
+  const boxes = [...document.querySelectorAll('#bar .row button')]
+    .filter((e) => e.offsetParent && /^[A-Za-z ]+$/.test(e.textContent))
+    .map((e) => e.getBoundingClientRect());
+  let min = Infinity;
+  for (const a of boxes) for (const b of boxes) {
+    const sameRow = Math.abs(a.top - b.top) < 4;
+    if (sameRow && b.left > a.right) min = Math.min(min, b.left - a.right);
+  }
+  return { count: boxes.length, min };
+}
+"""
 
-def test_sheet_toolbar_is_one_row_at_820px(page: Page, app: App, ink: Ink) -> None:
-    sheet = app.new_sheet("A fairly long sheet name for the toolbar")
-    ink.open_sheet(sheet)
-    centers: list[float] = page.evaluate(CENTERS_JS)
-    assert len(centers) >= 10
-    assert max(centers) - min(centers) < 2, centers
+NAME = "A fairly long sheet name for the toolbar"
+WIDE_FONT = '#bar { font-family: "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em; }'
 
 
-def test_sheet_toolbar_stays_one_row_with_a_much_wider_font(page: Page, app: App, ink: Ink) -> None:
+@pytest.fixture
+def app(start: Callable[..., App]) -> App:
+    """Sajjad always runs with an agent key, so the bar always holds the Ask Claude button."""
+    return start(agent_key=KEY)
+
+
+def one_line_per_row(page: Page) -> None:
+    rows: list[list[float]] = page.evaluate(ROW_CENTERS_JS)
+    assert len(rows) == 2
+    for centers in rows:
+        assert len(centers) >= 4
+        assert max(centers) - min(centers) < 2, rows
+    assert min(rows[1]) > max(rows[0]) + 20, rows  # the tools sit under the sheet row
+
+
+def test_sheet_toolbar_is_two_rows_at_820px(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet(NAME))
+    one_line_per_row(page)
+    assert page.get_by_role("button", name="Ask Claude about this sheet").is_visible()
+
+
+def test_sheet_toolbar_stays_two_rows_with_a_much_wider_font(
+    page: Page, app: App, ink: Ink
+) -> None:
     """The layout must not depend on the installed font (CI has no Avenir Next)."""
-    sheet = app.new_sheet("A fairly long sheet name for the toolbar")
-    ink.open_sheet(sheet)
-    wide = '#bar { font-family: "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em; }'
-    page.add_style_tag(content=wide)
-    centers: list[float] = page.evaluate(CENTERS_JS)
-    assert len(centers) >= 10
-    assert max(centers) - min(centers) < 2, centers
+    ink.open_sheet(app.new_sheet(NAME))
+    page.add_style_tag(content=WIDE_FONT)
+    one_line_per_row(page)
+
+
+def test_every_toolbar_control_is_a_full_touch_target(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet(NAME))
+    heights: list[int] = page.evaluate(
+        "[...document.querySelectorAll('#bar button, #bar a')]"
+        ".filter((e) => e.offsetParent).map((e) => Math.round(e.getBoundingClientRect().height))"
+    )
+    assert len(heights) >= 12
+    assert set(heights) == {44}, heights
+
+
+def test_text_buttons_in_the_sheet_toolbar_are_8px_apart(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet(NAME))
+    gap = page.evaluate(TEXT_GAP_JS)
+    assert gap["count"] >= 3, gap  # Marks, Eraser, Scratch
+    assert gap["min"] >= 8, gap
 
 
 def test_new_sheet_is_right_of_the_title(page: Page, app: App) -> None:
@@ -43,21 +100,29 @@ def test_new_sheet_is_right_of_the_title(page: Page, app: App) -> None:
 
 
 def test_sheet_name_is_readable_in_portrait(page: Page, app: App, ink: Ink) -> None:
-    name = "A fairly long sheet name for the toolbar"
-    sheet = app.new_sheet(name)
+    sheet = app.new_sheet(NAME)
     ink.open_sheet(sheet)
     title = page.locator("#bar h1")
     box = title.bounding_box()
     assert box
     assert box["width"] >= 140, box
-    assert title.get_attribute("title") == name
-    centers: list[float] = page.evaluate(CENTERS_JS)
-    assert max(centers) - min(centers) < 2, centers
+    assert title.get_attribute("title") == NAME
+    one_line_per_row(page)
 
 
 def test_sheet_name_keeps_room_with_a_much_wider_font(page: Page, app: App, ink: Ink) -> None:
-    ink.open_sheet(app.new_sheet("A fairly long sheet name for the toolbar"))
-    page.add_style_tag(content='#bar { font-family: "DejaVu Sans", sans-serif !important; }')
+    ink.open_sheet(app.new_sheet(NAME))
+    page.add_style_tag(content=WIDE_FONT)
     box = page.locator("#bar h1").bounding_box()
     assert box
     assert box["width"] >= 140, box
+
+
+def test_phone_tools_row_scrolls_and_the_sheet_row_fits(page: Page, app: App, ink: Ink) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    ink.open_sheet(app.new_sheet(NAME))
+    row_fit: list[bool] = page.evaluate(
+        "[...document.querySelectorAll('#bar .row')].map((r) => r.scrollWidth <= r.clientWidth)"
+    )
+    assert row_fit[0] is True  # the sheet row fits
+    assert (page.locator("#bar h1").bounding_box() or {"width": 0})["width"] >= 80

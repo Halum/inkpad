@@ -16,7 +16,7 @@ KEY = "an agent key for the browser tests"
 FAKE = [sys.executable, str(Path(__file__).parent.parent / "fixtures" / "fake_agent.py")]
 STORED = "inkpad:agent-token"
 BAR_BOXES_JS = """
-[...document.querySelectorAll('#bar > *')].map((e) => {
+[...document.querySelectorAll('#bar .row > *')].map((e) => {
   const r = e.getBoundingClientRect();
   const tenths = [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10));
   return tenths;
@@ -178,7 +178,7 @@ def test_while_working_every_control_on_every_device_is_off_and_the_glow_shows(
 
 
 LAYOUT_JS = """
-[...document.querySelectorAll('#bar > *, .caption, .caption button, .caption span')]
+[...document.querySelectorAll('#bar .row > *, .caption, .caption button, .caption span')]
   .filter((e) => e.getClientRects().length)
   .map((e) => {
     const r = e.getBoundingClientRect();

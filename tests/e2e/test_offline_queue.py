@@ -184,7 +184,7 @@ def test_a_failing_storage_shows_not_saved_on_this_device(
 
 
 BAR_WIDTHS_JS = """
-[...document.querySelectorAll('#bar > *')]
+[...document.querySelectorAll('#bar .row > *')]
   .map((e) => Math.round(e.getBoundingClientRect().width * 10) / 10)
 """
 
@@ -216,9 +216,9 @@ def test_the_pill_stays_compact(page: Page, app: App, ink: Ink, sock: Socket) ->
     sock.cut()
     ink.draw(STROKE_A)
     wait_pill(ink, "Offline (1 waiting)")
-    centers: list[float] = page.evaluate(
-        "[...document.querySelectorAll('#bar button, #bar a, #bar #status')]"
-        ".filter((e) => e.offsetParent)"
+    top: list[float] = page.evaluate(
+        "[...document.querySelectorAll('#bar .row:first-child button, #bar .row:first-child a,"
+        " #bar #status')].filter((e) => e.offsetParent)"
         ".map((e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; })"
     )
-    assert max(centers) - min(centers) < 2, centers
+    assert max(top) - min(top) < 2, top

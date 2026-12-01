@@ -72,7 +72,9 @@ def test_the_indicator_shows_one_device_then_two(app: App, ink: Ink, other: Ink)
     ink.page.wait_for_function("document.querySelector('#here').textContent === '1 device'")
 
 
-def test_the_toolbar_stays_one_row_with_the_count_shown(app: App, ink: Ink, other: Ink) -> None:
+def test_each_toolbar_row_stays_one_line_with_the_count_shown(
+    app: App, ink: Ink, other: Ink
+) -> None:
     sheet = app.new_sheet("A fairly long sheet name for the toolbar")
     open_both(ink, other, sheet)
     ink.page.wait_for_function("document.querySelector('#here').textContent === '2 devices'")
@@ -81,12 +83,14 @@ def test_the_toolbar_stays_one_row_with_the_count_shown(app: App, ink: Ink, othe
     assert box
     assert box["width"] >= 140, box
     ink.page.add_style_tag(content="#bar { letter-spacing: 0.2em; }")
-    centers: list[float] = ink.page.evaluate(
-        "[...document.querySelectorAll('#bar button, #bar a, #bar #status, #bar #here')]"
+    rows: list[list[float]] = ink.page.evaluate(
+        "[...document.querySelectorAll('#bar .row')].map((row) =>"
+        " [...row.querySelectorAll('button, a, #status, #here')]"
         ".filter((e) => e.offsetParent).map((e) => { const r = e.getBoundingClientRect();"
-        " return r.top + r.height / 2; })"
+        " return r.top + r.height / 2; }))"
     )
-    assert max(centers) - min(centers) < 2, centers
+    for centers in rows:
+        assert max(centers) - min(centers) < 2, rows
 
 
 def test_a_page_added_and_deleted_in_a_follows_in_b(app: App, ink: Ink, other: Ink) -> None:
