@@ -102,8 +102,7 @@ def test_toolbar_never_covers_the_first_page(
     ink.open_sheet(app.new_sheet(name))
     box = page.evaluate(BAR_JS)
     assert box["pageTop"] >= box["barBottom"], box
-    if size[0] > size[1]:
-        assert box["barHeight"] < 2 * 52, box  # one row in landscape
+    assert box["barHeight"] < 2 * 64, box  # two fixed rows at every size
 
 
 def test_pen_size_is_per_stroke_and_remembered(page: Page, app: App, ink: Ink) -> None:
