@@ -347,3 +347,104 @@ def test_an_item_kind_the_client_does_not_know_is_skipped_not_fatal(
     page.get_by_role("button", name="Eraser").click()
     ink.draw([[5, 5]])
     page.wait_for_timeout(300)
+
+
+def test_the_text_button_is_visible_at_once_on_a_phone(browser: Browser, app: App) -> None:
+    context = browser.new_context(
+        viewport={"width": 390, "height": 844},
+        has_touch=True,
+        is_mobile=True,
+        base_url=f"http://127.0.0.1:{app.port}",
+    )
+    page = context.new_page()
+    Ink(page, app).open_sheet(app.new_sheet())
+    rect = page.get_by_role("button", name="Text", exact=True).bounding_box()
+    context.close()
+    assert rect is not None
+    assert rect["x"] >= 0
+    assert rect["x"] + rect["width"] <= 390
+
+
+def test_an_edit_after_the_ink_was_read_again_replaces_the_item(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    type_at(page, ink, [200, 400], "Tisch")
+    ink.wait_for(lambda: len(items(ink, sheet)) == 1)
+    ink.draw([[210, 395]])
+    box = page.get_by_label(INPUT)
+    box.wait_for(state="visible")
+    # A socket reopen replaces the page's items with fresh objects while the field is open.
+    page.evaluate(
+        "Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true})"
+    )
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.evaluate(
+        "Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true})"
+    )
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    page.wait_for_timeout(500)
+    box.fill("der Tisch")
+    box.press("Enter")
+    ink.wait_for(lambda: [i["text"] for i in items(ink, sheet)] == ["der Tisch"])
+
+
+def test_a_finger_scroll_start_keeps_the_input_open_and_a_tap_elsewhere_commits(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    ink.draw([[200, 400]])
+    page.get_by_label(INPUT).wait_for(state="visible")
+    page.keyboard.type("bleibt")
+    ink.draw([[300, 900], [300, 1100]], "touch")  # a finger drag: a scroll, not a tap
+    page.wait_for_timeout(300)
+    assert page.get_by_label(INPUT).input_value() == "bleibt"
+    assert items(ink, sheet) == []
+    page.get_by_role("button", name="Black pen").click()  # a tap elsewhere commits
+    ink.wait_for(lambda: [i["text"] for i in items(ink, sheet)] == ["bleibt"])
+
+
+def test_a_refused_edit_keeps_the_old_answer(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    page.get_by_role("button", name="Text", exact=True).click()
+    type_at(page, ink, [200, 400], "Tisch")
+    ink.wait_for(lambda: len(items(ink, sheet)) == 1)
+    ink.wait_for(lambda: ink.status() == "saved")
+    old = items(ink, sheet)[0]
+    # Fill the page to the item limit on disk: the next add is refused, a plain erase would not be.
+    path = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
+    doc = json.loads(path.read_text())
+    for n in range(19_999):
+        doc["strokes"].append(
+            {"id": f"{n:012x}", "color": "black", "width": 3, "points": [[1, 1, 0.5]]}
+        )
+    path.write_text(json.dumps(doc))
+    ink.page.reload()
+    ink.page.wait_for_selector(".page[data-ink='loaded'] canvas")
+    page.get_by_role("button", name="Text", exact=True).click()
+    ink.draw([[210, 395]])
+    box = page.get_by_label(INPUT)
+    box.wait_for(state="visible")
+    box.fill("der Tisch")
+    box.press("Enter")
+    page.wait_for_selector("#status[data-state='rejected']")
+    after = [i for i in ink.strokes(sheet) if i.get("kind") == "text"]
+    assert [i["id"] for i in after] == [old["id"]]
+    assert json.loads(path.read_text())["erased"] == []
+    ink.wait_for(lambda: page.evaluate(INK_AT_JS, [230, 390]) is True)
+    assert page.get_by_role("button", name="Undo").is_disabled()
+
+
+def test_the_open_input_is_a_caret_box_that_grows_with_the_text(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    ink.draw([[200, 400]])
+    box = page.get_by_label(INPUT)
+    box.wait_for(state="visible")
+    page_width = page.locator(".page").first.bounding_box()["width"]  # type: ignore[index]
+    empty = box.bounding_box()["width"]  # type: ignore[index]
+    assert empty < page_width / 2
+    page.keyboard.type("ein ziemlich langer Satz")
+    grown = box.bounding_box()["width"]  # type: ignore[index]
+    assert grown > empty
+    assert grown <= page_width

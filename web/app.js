@@ -36,7 +36,7 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
 /** @typedef {{ type: "add" | "erase" | "edit", pageId: string, strokes: Item[], old?: Item }} Step */
 /**
  * An op on the socket. From this device it carries an op id; forwarded ops from others do not.
- * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Item } | { type: "erase", op?: string, page: string, id: string }} OpMsg
+ * @typedef {{ type: "add" | "restore", op?: string, after?: string, page: string, stroke: Item } | { type: "erase", op?: string, after?: string, page: string, id: string }} OpMsg
  */
 /** New points of a stroke being written, sent per frame and never saved: `first` is the index of points[0]. */
 /** @typedef {{ type: "draw", page: string, id: string, color: PenColor, width: number, first: number, points: number[][] }} DrawMsg */
@@ -398,6 +398,13 @@ function settle(sheetId, op) {
     /* storage unavailable */
   }
 }
+
+/** The wire form of a queued op: "after" is client-only. @param {object} msg */
+const wireOp = (msg) => JSON.stringify(Object.fromEntries(Object.entries(msg).filter(([k]) => k !== "after")));
+/** An op that waits for the ack of another (an edit's erase waits for its add, agent ADR 0024) is not sent before it. @param {Map<string, OpMsg>} q @param {OpMsg} msg */
+const blocked = (q, msg) => msg.after !== undefined && q.has(msg.after);
+/** The queued ops waiting for the ack of op. @param {Map<string, OpMsg>} q @param {string} op */
+const dependents = (q, op) => [...q.values()].filter((m) => m.after === op);
 
 function refreshStatus() {
   const q = current ? queueOf(current.id) : null;
@@ -961,27 +968,31 @@ function closeText(commit) {
 
 /** @param {NonNullable<typeof typing>} t @param {string} text */
 function commitText({ s, p, x, y, color, size, old }, text) {
-  const was = old && p.strokes.includes(old) ? old : null; // someone else may have erased it meanwhile
-  /** @param {TextItem} item */
+  // Looked up by id: a re-read of the ink replaces the objects. Someone else may have erased it meanwhile.
+  const found = old && p.strokes.find((it) => it.id === old.id && isText(it));
+  const was = found && isText(found) ? found : null;
+  /** @param {TextItem} item @returns {string | undefined} the op id of the add */
   const add = (item) => {
-    applyOp(p, { type: "add", page: p.id, stroke: item });
-    sendOp(s, { type: "add", page: p.id, stroke: item });
+    /** @type {OpMsg} */
+    const msg = { type: "add", page: p.id, stroke: item };
+    applyOp(p, msg);
+    sendOp(s, msg);
+    return msg.op;
   };
-  /** @param {TextItem} item */
-  const erase = (item) => {
+  /** @param {TextItem} item @param {string} [after] wait for the ack of this op */
+  const erase = (item, after) => {
     applyOp(p, { type: "erase", page: p.id, id: item.id });
-    sendOp(s, { type: "erase", page: p.id, id: item.id });
+    sendOp(s, { type: "erase", page: p.id, id: item.id, after });
   };
   const fresh = () => /** @type {TextItem} */ ({ id: newId(), kind: "text", color, size, x, y, text });
   if (was && text === was.text) return;
   if (was && !text) {
-    erase(was); // an empty edit deletes
+    erase(was, undefined); // an empty edit deletes
     s.undo.push({ type: "erase", pageId: p.id, strokes: [was] });
   } else if (!text) return;
   else if (was) {
     const item = fresh();
-    add(item); // the new item first, then the old one goes: a refused add never loses the answer
-    erase(was);
+    erase(was, add(item)); // the old item goes only after the new one is saved: a refused add never loses the answer
     s.undo.push({ type: "edit", pageId: p.id, strokes: [item], old: was });
   } else {
     const item = fresh();
@@ -1001,12 +1012,20 @@ function openText(s, p, x, y, old) {
   const color = old?.color ?? s.color;
   const size = old?.size ?? TEXT_SIZES[penSize];
   const font = Math.max(16, size * scale); // 16 px at least, or iOS zooms into the field
-  const left = Math.min(Math.max(0, x * scale), Math.max(0, width - 160));
+  const minW = Math.max(120 * scale, font * 4); // a caret box that grows as you type, up to the page edge
+  const left = Math.min(Math.max(0, x * scale), Math.max(0, width - minW));
+  const fit = (/** @type {string} */ value) => {
+    measureCtx.font = font + "px " + TEXT_FONT;
+    return Math.min(width - left, Math.max(minW, measureCtx.measureText(value).width + font * 1.5));
+  };
   const input = h("input", {
     type: "text", class: "typed", "aria-label": "Typed answer", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done",
-    style: `left:${left}px;top:${y * scale - 0.846 * font}px;width:${width - left}px;height:${font}px;font-size:${font}px;color:${COLORS[color]}`,
+    style: `left:${left}px;top:${y * scale - 0.846 * font}px;width:${fit(old?.text ?? "")}px;height:${font}px;font-size:${font}px;color:${COLORS[color]}`,
   });
   input.value = old?.text ?? "";
+  input.addEventListener("input", () => {
+    input.style.width = fit(input.value) + "px";
+  });
   for (const type of ["pointerdown", "pointermove", "pointerup"]) input.addEventListener(type, (e) => e.stopPropagation());
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing) {
@@ -1026,8 +1045,22 @@ function openText(s, p, x, y, old) {
 }
 
 // Tapping anywhere but the input commits it; a phone keyboard shrinks the visual viewport, so keep the input in sight.
+/** @type {{ id: number, x: number, y: number, t: number } | null} */
+let touchTap = null;
 document.addEventListener("pointerdown", (e) => {
-  if (typing && e.target !== typing.input) closeText(true);
+  if (!typing || e.target === typing.input) return;
+  // A finger may start a scroll: it commits only if it turns out to be a tap. Pen and mouse commit at once.
+  if (e.pointerType === "touch") touchTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
+  else closeText(true);
+}, true);
+document.addEventListener("pointerup", (e) => {
+  const t = touchTap;
+  touchTap = null;
+  if (!typing || !t || t.id !== e.pointerId || e.target === typing.input) return;
+  if (Math.hypot(e.clientX - t.x, e.clientY - t.y) <= TAP_PX && e.timeStamp - t.t <= TAP_MS) closeText(true);
+}, true);
+document.addEventListener("pointercancel", () => {
+  touchTap = null;
 }, true);
 window.visualViewport?.addEventListener("resize", () => typing?.input.scrollIntoView({ block: "center", inline: "nearest" }));
 
@@ -1462,9 +1495,12 @@ function flushSheet(id) {
       if (msg.type === "gone") stop(); // deleted sheet: the ops stay stored, nothing to retry now
       else if (msg.type === "marks" && !sent) {
         sent = true;
-        for (const m of q.values()) sock.send(JSON.stringify(m));
+        for (const m of q.values()) if (!blocked(q, m)) sock.send(wireOp(m));
       } else if ((msg.type === "ack" || msg.type === "error") && msg.op && q.has(msg.op)) {
+        const waiting = dependents(q, msg.op);
         if (msg.type === "ack" || !msg.retry) settle(id, msg.op);
+        if (msg.type === "ack") for (const d of waiting) sock.send(wireOp(d));
+        else if (!msg.retry) for (const d of waiting) settle(id, /** @type {string} */ (d.op)); // a refused add: its erase must not go
         if (!q.size) stop();
       }
     };
@@ -1571,7 +1607,9 @@ function liveSocket(s) {
     refreshStatus();
   };
   s.send = (msg) => {
-    if (s.live && ws) ws.send(JSON.stringify(msg));
+    if (!s.live || !ws) return;
+    if ("op" in msg && blocked(queueOf(s.id), msg)) return;
+    ws.send(wireOp(msg));
   };
   const retry = () => {
     if (!live() || timer) return;
@@ -1597,6 +1635,7 @@ function liveSocket(s) {
     } else if (msg.type === "ack" && msg.op) {
       const acked = queueOf(s.id).get(msg.op);
       settle(s.id, msg.op);
+      for (const d of dependents(queueOf(s.id), msg.op)) s.send(d); // an edit's erase goes out now its add is saved
       // The page's GET may have read the ink before this op landed: replay it on top of the reply.
       if (acked) s.pages.find((q) => q.id === acked.page)?.buffer?.push(acked);
       s.refused = null;
@@ -1604,7 +1643,19 @@ function liveSocket(s) {
     } else if (msg.type === "error") {
       // A refusal drops the op; a server failure (retry) keeps it for the next socket open.
       if (msg.op && queueOf(s.id).has(msg.op)) {
-        if (!msg.retry) settle(s.id, msg.op);
+        const refused = queueOf(s.id).get(msg.op);
+        if (!msg.retry) {
+          const waiting = dependents(queueOf(s.id), msg.op);
+          settle(s.id, msg.op);
+          if (waiting.length && refused?.type === "add") {
+            // A refused edit: the old answer stays. Its erase is dropped, the edit's Undo step goes, and the page is read again.
+            for (const d of waiting) settle(s.id, /** @type {string} */ (d.op));
+            dropSteps(s, refused.stroke.id);
+            const p = s.pages.find((q) => q.id === refused.page);
+            if (p && p.canvas && !p.dropped) fetchInk(s, p);
+            else if (p) p.loaded = false;
+          }
+        }
         s.refused = msg.error ?? "refused by the server";
       }
       refreshStatus();
@@ -1763,7 +1814,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, ...(agentOn ? [askSheet] : []), hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, text, scratch, penModeButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
