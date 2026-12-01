@@ -31,8 +31,8 @@ log = logging.getLogger("inkpad")
 
 APP_DIR = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 20 * 1024 * 1024
+FONT_PATH = "/fonts/" + FONT.name  # the one font file the canvas loads (agent ADR 0024)
 # Types the standard library may not know on every Python version.
-FONT_PATH = "/fonts/" + FONT.name
 EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-icon"}
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")

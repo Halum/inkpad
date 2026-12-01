@@ -104,6 +104,15 @@ def test_a_file_with_legacy_strokes_and_text_items_still_loads(app: App) -> None
     assert only.json["strokes"][0]["points"] == old["points"]
 
 
+def test_a_stored_text_item_without_an_id_makes_the_page_corrupt(app: App) -> None:
+    sheet = app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    item = {k: v for k, v in text_item().items() if k != "id"}
+    app.page_path(sheet["id"], page, ".ink.json").write_text(json.dumps({"strokes": [item]}))
+    got = app.client.get(f"/api/sheets/{sheet['id']}/pages/{page}/ink")
+    assert got.status == 500
+
+
 LONG = "x" * 300
 BAD_ITEMS: list[tuple[str, dict[str, Any]]] = [
     ("size 20", {"size": 20}),
@@ -119,6 +128,8 @@ BAD_ITEMS: list[tuple[str, dict[str, Any]]] = [
     ("zero width space", {"text": "a\u200bb"}),
     ("bidi override", {"text": "a\u202eb"}),
     ("soft hyphen", {"text": "a\u00adb"}),
+    ("line separator", {"text": "a\u2028b"}),
+    ("paragraph separator", {"text": "a\u2029b"}),
     ("lone surrogate", {"text": "a\ud800b"}),
     ("text not a string", {"text": 5}),
     ("bad color", {"color": "green"}),

@@ -1078,8 +1078,8 @@ def _validate_text(item: object) -> TextItem:
         raise InvalidError("text x and y must be numbers")
     if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT:
         raise InvalidError(f"text must be 1..{MAX_TEXT} characters")
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs") and c != ZWJ for c in text):
-        raise InvalidError("text must be one line without control or format characters")
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") and c != ZWJ for c in text):
+        raise InvalidError("text must be one line without control, format or separator characters")
     return {
         "id": item.get("id", ""),
         "kind": "text",
@@ -1272,12 +1272,13 @@ def _validate_ink(raw: object) -> Ink:
             if not _hex_id(given["id"]):
                 raise InvalidError("stroke id must be 12 lowercase hex characters")
             stroke["id"] = given["id"]
-        elif "text" in stroke:
+        elif _is_text(stroke):
             raise InvalidError("a text item needs an id")
         else:
-            key = json.dumps([stroke["color"], stroke["width"], stroke["points"]])
+            old = cast(Stroke, stroke)
+            key = json.dumps([old["color"], old["width"], old["points"]])
             seen[key] = seen.get(key, -1) + 1
-            stroke["id"] = stroke_id(dict(stroke), seen[key])
+            stroke["id"] = stroke_id(dict(old), seen[key])
     return {
         "strokes": strokes,
         "erased": _id_list(raw.get("erased")),
