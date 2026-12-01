@@ -11,11 +11,10 @@
   /* One spacing scale, 4 px base; every margin, padding and gap below uses it. */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   --touch: 44px;
-  --tool: 40px;
   --pad-x: var(--s4);
   --radius: 10px;
   --radius-lg: 14px;
-  --fs-small: 13px; --fs-meta: 15px; --fs-body: 17px; --fs-title: 20px;
+  --fs-small: 13px; --fs-meta: 15px; --fs-title: 20px;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -28,7 +27,7 @@ body {
 }
 #bar {
   position: sticky; top: 0; z-index: 10;
-  display: flex; align-items: center; gap: var(--s1); flex-wrap: nowrap; overflow-x: auto;
+  display: flex; align-items: center; gap: var(--s2); flex-wrap: nowrap; overflow-x: auto;
   min-height: 60px; padding: var(--s2);
   background: var(--bar); border-bottom: 1px solid var(--line);
 }
@@ -49,24 +48,24 @@ button[aria-pressed="true"], button.on { border-color: var(--accent); box-shadow
 button.pen, button.size { border-radius: 50%; }
 button.pen[aria-pressed="true"], button.size[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #fff, 0 0 0 0 transparent; border-color: var(--accent); border-width: 2px; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:disabled { background: #8fa6e0; border-color: #8fa6e0; color: #fff; }
+button.primary:disabled { opacity: .5; }
 button.primary:hover { background: #1745b8; }
 button.danger { color: var(--danger); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-/* Round pen and size tools and the icon buttons are 40 px wide: the bar holds 14 controls on one row at 820 px. */
-button.size, button.pen { width: var(--tool); height: var(--tool); min-width: 0; min-height: 0; padding: 0; }
-.glyph { min-width: var(--tool); padding: 0; font-size: 24px; line-height: 1; }
-/* Icon groups sit tighter than text buttons; a hairline and one step more room separate the groups. */
-.group { display: flex; align-items: center; gap: var(--s1); }
-#bar .group + .group { padding-left: 0; border-left: 1px solid var(--hair); }
-/* The sheet toolbar carries 14 controls on one row at 820 px, so its icon controls are 40 px and its text tools use half the padding. */
-#bar .group button:not(.pen):not(.size):not(.glyph) { padding: 0 var(--s2); }
+button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0; }
+.glyph { min-width: var(--touch); padding: 0; font-size: 24px; line-height: 1; }
+/* The sheet view has two fixed rows (agent ADR 0012): the sheet on top, the writing tools under it. */
+#bar.two-rows { display: block; padding: 0; overflow: visible; }
+#bar .row { display: flex; align-items: center; gap: var(--s2); flex-wrap: nowrap; min-height: 60px; padding: var(--s2); }
+#bar .row.tools { overflow-x: auto; border-top: 1px solid var(--hair); }
+.group { display: flex; align-items: center; gap: var(--s2); }
+#bar .group + .group { padding-left: var(--s2); border-left: 1px solid var(--hair); }
+/* The list and folder bars start where the cards do. */
+#bar.aligned { padding-inline: max(var(--s2), calc((100vw - 720px) / 2)); }
 #bar h1 { margin: 0; min-width: 0; }
-/* One row whatever the font: the name ellipsizes first, then the bar scrolls sideways. */
-#bar > :not(h1) { flex-shrink: 0; }
+/* One line per row whatever the font: the name ellipsizes first, then the tools row scrolls sideways. */
+#bar > :not(h1), #bar .row > :not(h1), #bar .group { flex-shrink: 0; }
 #status { margin-left: auto; }
-/* Text buttons placed straight in the bar (lists, folders) are 8 px apart; the icon groups inside the sheet bar stay at 4. */
-#bar > button { margin-left: var(--s1); }
 .dot { border-radius: 50%; display: inline-block; background: currentColor; vertical-align: middle; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; display: inline-block; }
 .spacer { flex: 1; }
@@ -134,7 +133,7 @@ button.size, button.pen { width: var(--tool); height: var(--tool); min-width: 0;
 .dialog .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--touch); }
 .dialog textarea { font: inherit; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
 .dialog .actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
-#agent-note { position: fixed; left: 50%; bottom: var(--s5); transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: var(--s3); max-width: calc(100vw - 2 * var(--s4)); padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--radius-lg); background: #fbe4e4; color: #7d1014; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); }
+#agent-note { position: fixed; left: 50%; width: max-content; bottom: var(--s5); transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: var(--s3); max-width: calc(100vw - 2 * var(--s4)); padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--radius-lg); background: #fbe4e4; color: #7d1014; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); }
 #glow { position: fixed; inset: 0; z-index: 20; display: none; pointer-events: none; box-shadow: inset 0 0 28px 6px rgba(88, 86, 214, .55), inset 0 0 70px 12px rgba(255, 45, 146, .35), inset 0 0 120px 18px rgba(52, 170, 220, .3); }
 body[data-agent="working"] #glow { display: block; animation: glow 5s ease-in-out infinite alternate; }
 @keyframes glow {

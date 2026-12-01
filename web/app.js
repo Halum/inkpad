@@ -1566,7 +1566,12 @@ async function showSheet(id, token) {
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
   const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude about this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
-  bar.replaceChildren(back, h("h1", { title: data.name }, data.name), group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch), group(undo, redo), group(marks, penModeButton), ...(agentOn ? [group(askSheet)] : []), hereEl, statusEl);
+  // Two fixed rows: the sheet (back, name, marks, Ask Claude, count, status) and the writing tools.
+  bar.className = "two-rows";
+  bar.replaceChildren(
+    h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, ...(agentOn ? [askSheet] : []), hereEl, statusEl),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch, penModeButton), group(undo, redo)),
+  );
   view.replaceChildren(list);
   s.refreshTools();
 
@@ -1742,6 +1747,7 @@ async function showList(token) {
     await api("POST", "/api/folders", { name });
     void showList(route);
   }));
+  bar.className = "aligned";
   bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, newFolder, create);
 
   if (!sheets.length && !folders.length) {
@@ -1775,6 +1781,7 @@ async function showFolder(id, token) {
     await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: id });
     location.hash = "#/sheet/" + sheet.id;
   }));
+  bar.className = "aligned";
   bar.replaceChildren(back, h("h1", {}, folder.name), statusEl, create);
   const inside = sheets.filter((s) => s.folder === id);
   if (!inside.length) {
