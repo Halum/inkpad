@@ -34,6 +34,12 @@ from inkpad.store import (
 
 log = logging.getLogger("inkpad")
 
+TYPED_LINE = (
+    'Typed answers are exact in <pageId>.ink.json: its items with kind "text" hold the typed text'
+    " (id, color, size, x, y, text; x and y are the baseline-left in page units). Read the text"
+    " from the file and use the PNG to see where it stands."
+)
+
 KEY_NAME = "INKPAD_AGENT_KEY"
 TOKEN_SECONDS = 3 * 24 * 3600
 NOTE_MAX = 1000
@@ -247,6 +253,7 @@ class Agent:
             f"You are checking handwriting on an Ink Pad sheet (sheet id {sheet_id}).",
             "Your working folder is that sheet's folder; sheet.json lists its pages in order.",
             "Each page has a PNG named <pageId>.png: the page as it was written, without marks.",
+            TYPED_LINE,
             f"Request: {request['kind']} "
             + (f"page {page}." if page else "every page of the sheet."),
         ]
@@ -274,6 +281,7 @@ class Agent:
             "Your working folder is that sheet's folder; sheet.json lists its pages in order.",
             "Each page has a PNG named <pageId>.png: the page as it was written. Read it: the"
             " writer may have written the request on it.",
+            TYPED_LINE,
             "Request: "
             + (
                 "make the pages this sheet should hold."

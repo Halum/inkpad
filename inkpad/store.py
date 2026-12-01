@@ -17,10 +17,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict, TypeGuard
+from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, PngImagePlugin
 
@@ -62,17 +63,32 @@ class Stroke(TypedDict):
     points: list[list[float]]
 
 
-class Ink(TypedDict):
-    """ink.json: strokes in drawing order, erased stroke ids, applied op ids, revision."""
+class TextItem(TypedDict):
+    """A typed answer (agent ADR 0024): ink like a stroke, anchored at its baseline-left."""
 
-    strokes: list[Stroke]
+    id: str
+    kind: Literal["text"]
+    color: str
+    size: int
+    x: float
+    y: float
+    text: str
+
+
+Item = Stroke | TextItem  # one entry of the ink's `strokes` list; no `kind` means a stroke
+
+
+class Ink(TypedDict):
+    """ink.json: items in drawing order, erased item ids, applied op ids, revision."""
+
+    strokes: list[Item]
     erased: list[str]
     ops: list[str]
     rev: int
 
 
 class InkView(TypedDict):
-    strokes: list[Stroke]
+    strokes: list[Item]
     erased: list[str]
     rev: int
 
@@ -86,6 +102,9 @@ MAX_STROKES = 20000
 MAX_POINTS_PER_STROKE = 5000
 MAX_POINTS_TOTAL = 1_000_000
 MAX_LABEL = 200
+ZWJ = chr(0x200D)  # the one format character allowed in text: it joins emoji sequences
+TEXT_SIZES = (24, 32, 44)  # the three pen sizes
+MAX_TEXT = 300  # Unicode code points in one typed answer
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 IMPORT_EXTS = (".pdf", ".png", ".jpg", ".jpeg")
 FRESH_SECONDS = 2
@@ -1047,6 +1066,48 @@ def _valid_mark(item: object) -> Json | None:
     return None
 
 
+def _validate_text(item: object) -> TextItem:
+    """A text item as stored: shape and values; coordinate ranges are checked on write only."""
+    if not isinstance(item, dict) or item.get("color") not in COLORS:
+        raise InvalidError("text color must be black, blue or red")
+    size = item.get("size")
+    if isinstance(size, bool) or not isinstance(size, int) or size not in TEXT_SIZES:
+        raise InvalidError("text size must be 24, 32 or 44")
+    x, y, text = item.get("x"), item.get("y"), item.get("text")
+    if not (_is_number(x) and _is_number(y)):
+        raise InvalidError("text x and y must be numbers")
+    if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT:
+        raise InvalidError(f"text must be 1..{MAX_TEXT} characters")
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") and c != ZWJ for c in text):
+        raise InvalidError("text must be one line without control, format or separator characters")
+    return {
+        "id": item.get("id", ""),
+        "kind": "text",
+        "color": item["color"],
+        "size": size,
+        "x": item["x"],
+        "y": item["y"],
+        "text": text,
+    }
+
+
+def _validate_item(item: object) -> Item:
+    kind = item.get("kind") if isinstance(item, dict) else None
+    if kind == "text":
+        return _validate_text(item)
+    if kind not in (None, "stroke"):
+        raise InvalidError("item kind must be stroke or text")
+    return _validate_stroke(item)
+
+
+def _is_text(item: Item) -> TypeGuard[TextItem]:
+    return "text" in item
+
+
+def _point_count(item: Item) -> int:
+    return 0 if _is_text(item) else len(cast(Stroke, item)["points"])
+
+
 def _validate_stroke(stroke: object) -> Stroke:
     if not isinstance(stroke, dict) or stroke.get("color") not in COLORS:
         raise InvalidError("stroke color must be black, blue or red")
@@ -1062,15 +1123,15 @@ def _validate_stroke(stroke: object) -> Stroke:
     return clean
 
 
-def _validate_strokes(body: object) -> list[Stroke]:
+def _validate_strokes(body: object) -> list[Item]:
     strokes = body.get("strokes") if isinstance(body, dict) else None
     if not isinstance(strokes, list) or len(strokes) > MAX_STROKES:
         raise InvalidError(f"strokes must be a list of at most {MAX_STROKES}")
     total = 0
-    clean: list[Stroke] = []
+    clean: list[Item] = []
     for stroke in strokes:
-        checked = _validate_stroke(stroke)
-        total += len(checked["points"])
+        checked = _validate_item(stroke)
+        total += _point_count(checked)
         if total > MAX_POINTS_TOTAL:
             raise InvalidError(f"at most {MAX_POINTS_TOTAL} points in total")
         clean.append(checked)
@@ -1086,14 +1147,14 @@ def _apply(ink: Ink, op: Json) -> bool:
         del ink["strokes"][index]
         ink["erased"] = [*ink["erased"], op["id"]][-MAX_REMEMBERED:]
         return True
-    stroke: Stroke = op["stroke"]
+    stroke: Item = op["stroke"]
     if op["type"] == "restore":
         if stroke["id"] not in ink["erased"]:
             return False
         ink["erased"].remove(stroke["id"])
     elif stroke["id"] in ink["erased"] or any(s["id"] == stroke["id"] for s in ink["strokes"]):
         return False
-    total = sum(len(s["points"]) for s in ink["strokes"]) + len(stroke["points"])
+    total = sum(_point_count(s) for s in ink["strokes"]) + _point_count(stroke)
     if len(ink["strokes"]) >= MAX_STROKES or total > MAX_POINTS_TOTAL:
         raise InvalidError("page is full: erase some ink or start a new page")
     ink["strokes"].append(stroke)  # a restored stroke is drawn last, on every device too
@@ -1115,14 +1176,29 @@ def _parse_op(msg: object) -> tuple[str, Json]:
         if not _hex_id(msg.get("id")):
             raise InvalidError("stroke id must be 12 lowercase hex characters")
         return op_id, {"type": "erase", "page": page_id, "id": msg["id"]}
-    return op_id, {"type": msg["type"], "page": page_id, "stroke": _op_stroke(msg.get("stroke"))}
+    return op_id, {"type": msg["type"], "page": page_id, "stroke": _op_item(msg.get("stroke"))}
+
+
+def _op_item(item: object) -> Item:
+    """An item arriving in an op: stored-ink rules plus coordinate ranges."""
+    if not isinstance(item, dict) or not _hex_id(item.get("id")):
+        raise InvalidError("stroke id must be 12 lowercase hex characters")
+    clean = _validate_item(item)
+    if _is_text(clean):
+        if not (-PAGE_W <= clean["x"] <= 2 * PAGE_W and -PAGE_H <= clean["y"] <= 2 * PAGE_H):
+            raise InvalidError("text out of range")
+        return clean
+    return _check_stroke_range(cast(Stroke, clean))
 
 
 def _op_stroke(stroke: object) -> Stroke:
-    """A stroke arriving in an op: stored-ink rules plus coordinate and pressure ranges."""
+    """A stroke arriving in a draw: stroke only, with the op's coordinate and pressure ranges."""
     if not isinstance(stroke, dict) or not _hex_id(stroke.get("id")):
         raise InvalidError("stroke id must be 12 lowercase hex characters")
-    clean = _validate_stroke(stroke)
+    return _check_stroke_range(_validate_stroke(stroke))
+
+
+def _check_stroke_range(clean: Stroke) -> Stroke:
     for x, y, pressure in clean["points"]:
         if not (-PAGE_W <= x <= 2 * PAGE_W and -PAGE_H <= y <= 2 * PAGE_H and 0 <= pressure <= 1):
             raise InvalidError("point out of range")
@@ -1196,10 +1272,13 @@ def _validate_ink(raw: object) -> Ink:
             if not _hex_id(given["id"]):
                 raise InvalidError("stroke id must be 12 lowercase hex characters")
             stroke["id"] = given["id"]
+        elif _is_text(stroke):
+            raise InvalidError("a text item needs an id")
         else:
-            key = json.dumps([stroke["color"], stroke["width"], stroke["points"]])
+            old = cast(Stroke, stroke)
+            key = json.dumps([old["color"], old["width"], old["points"]])
             seen[key] = seen.get(key, -1) + 1
-            stroke["id"] = stroke_id(dict(stroke), seen[key])
+            stroke["id"] = stroke_id(dict(old), seen[key])
     return {
         "strokes": strokes,
         "erased": _id_list(raw.get("erased")),

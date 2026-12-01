@@ -1,0 +1,21 @@
+# Typed text is ink: text items in the ink model
+
+Status: agent decision, awaiting review. Builds on 0009 (stroke ids), 0014 (the canvas draws from the saved ink), 0015 (unacked ops survive a reload) and 0016 (live draw). Spec: GitHub issue 34, server ticket: issue 35.
+
+Sajjad's friend has no tablet or pen, so a page must take typed answers where handwriting would go, and Claude must check them like ink.
+
+**Typed text is ink, not marks.** It belongs to the writer, so it travels as the same add, erase and restore ops over the same socket, survives a reload through the unacked-ops queue, shows on other devices, undoes like a stroke and is drawn into the page PNG. Marks stay Claude's separate layer.
+
+**Item shape.** An entry of the `strokes` list in `<pageId>.ink.json` gets an optional `kind`. Missing (or `"stroke"`) means a stroke, so every existing file stays valid and a file with only strokes loads unchanged. A text item is `{ id, kind: "text", color, size, x, y, text }`: `x`, `y` are the baseline-left in page units (ranges as for stroke points, checked on ops only), `size` is exactly 24, 32 or 44 (the three pen sizes; any other value, a float or a string is refused), `text` is 1 to 300 Unicode code points (the client counts with `[...text].length`; 300 emoji are fine). The ops keep their shapes: `add` and `restore` carry the item in `stroke`, so the op queue, acks, `late-ops.json`, undo and the id rules (12 hex, resend and erased-id checks) stay one code path. A text item without an id in a stored file is refused as corrupt; only strokes get ids made up for them (0009). An item kind other than stroke or text is refused.
+
+**What text may hold.** One line only. Any character of category Cc (control: newline, tab, NUL), Zl or Zp (the line and paragraph separators U+2028 and U+2029), Cf (format: zero width space, bidi overrides, soft hyphen) or Cs (a lone surrogate, which could not be written to disk) is refused, except U+200D (zero width joiner), which emoji sequences need. Every refusal is an ordinary refused op (`error` with the op id, no `retry`, nothing saved, the error never echoes the text). Unknown fields are dropped.
+
+**Limits.** A text item counts as 1 item toward `MAX_STROKES` (20,000 per page) and 0 points toward the page point budget, so the page-full rule still bites on item count and a page full of points still takes text. `draw` stays stroke-only (`parse_draw` rebuilds a stroke from its own fields, so a draw carrying `kind` or `text` gets no text through); text appears on other devices when it is committed.
+
+**Font.** DejaVu Sans (`inkpad/fonts/DejaVuSans.ttf`) everywhere. Pillow draws text into the page PNG at the item's size, baseline-left, in the pen colour, in drawing order with the strokes, at the PNG's 2x supersampling like strokes. The server serves the same file at `GET /fonts/DejaVuSans.ttf` as `font/ttf` (one exact path, no directory listing, so nothing else under `inkpad/fonts` is reachable) so the canvas loads the one source file; it draws text only after `document.fonts.load` resolves and redraws then. Pillow lays text out with Raqm (HarfBuzz) when it is installed, which kerns the way the canvas does; without Raqm the basic layout kerns from the font's kern table only, a small difference accepted. Characters DejaVu lacks, emoji above all, show as boxes in the PNG while the canvas falls back to a system font: accepted and documented, the exact text stays readable in `ink.json`.
+
+**Claude.** AGENTS.md documents text items and the agent prompt (check, make and update) says typed answers are exact in `<pageId>.ink.json` (items with kind `"text"`), so a check reads the exact text from the file and uses the PNG for position and context.
+
+**Edit order (the page app, issue 36).** Editing a text item sends the add of the new item first, then the erase of the old one, so a refused add never loses the answer; undo is the erase of the new plus the restore of the old. The server needs nothing special: both are ordinary ops.
+
+**Old tabs.** A tab opened before this release throws when it draws a text item, until it reloads (static files are no-cache, so a reload or relaunch fixes it). From the page app of issue 36 on, the client skips item kinds it does not know. A stroke-only sheet behaves exactly as before.
