@@ -30,6 +30,8 @@ log = logging.getLogger("inkpad")
 
 APP_DIR = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 20 * 1024 * 1024
+# Types the standard library may not know on every Python version.
+EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-icon"}
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
@@ -339,7 +341,11 @@ def make_handler(
             if not target.is_relative_to(root) or not target.is_file():
                 self._json(404, {"error": "not found"})
                 return
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            ctype = (
+                EXTRA_TYPES.get(target.suffix.lower())
+                or mimetypes.guess_type(target.name)[0]
+                or "application/octet-stream"
+            )
             if ctype.startswith("text/"):
                 ctype += "; charset=utf-8"
             self._send(200, ctype, target.read_bytes())

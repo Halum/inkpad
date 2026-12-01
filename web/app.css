@@ -11,6 +11,9 @@
   /* One spacing scale, 4 px base; every margin, padding and gap below uses it. */
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   --touch: 44px;
+  /* Standalone safe areas (agent ADR 0023): the status bar, home indicator and rounded corners. Tests set these to simulate a notch. */
+  --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px);
   --pad-x: var(--s4);
   --radius: 10px;
   --radius-lg: 14px;
@@ -28,10 +31,11 @@ body {
 #bar {
   position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; gap: var(--s2); flex-wrap: nowrap; overflow-x: auto;
-  min-height: 60px; padding: var(--s2);
+  min-height: calc(60px + var(--sat));
+  padding: calc(var(--s2) + var(--sat)) calc(var(--s2) + var(--sar)) var(--s2) calc(var(--s2) + var(--sal));
   background: var(--bar); border-bottom: 1px solid var(--line);
 }
-#screen { padding: var(--s5) var(--s4) var(--s6); }
+#screen { padding: var(--s5) calc(var(--s4) + var(--sar)) calc(var(--s6) + var(--sab)) calc(var(--s4) + var(--sal)); }
 h1 { margin: 0; font-size: var(--fs-title); font-weight: 600; flex: 1 1 0; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button, .btn {
   min-width: var(--touch); min-height: var(--touch); padding: 0 var(--pad-x);
@@ -55,13 +59,16 @@ button.danger { color: var(--danger); }
 button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0; }
 .glyph { min-width: var(--touch); padding: 0; font-size: 24px; line-height: 1; }
 /* The sheet view has two fixed rows (agent ADR 0012): the sheet on top, the writing tools under it. */
-#bar.two-rows { display: block; padding: 0; overflow: visible; }
+#bar.two-rows { display: block; padding: var(--sat) var(--sar) 0 var(--sal); overflow: visible; }
 #bar .row { display: flex; align-items: center; gap: var(--s2); flex-wrap: nowrap; min-height: 60px; padding: var(--s2); }
 #bar .row.tools { overflow-x: auto; border-top: 1px solid var(--hair); }
 .group { display: flex; align-items: center; gap: var(--s2); }
 #bar .group + .group { padding-left: var(--s2); border-left: 1px solid var(--hair); }
 /* The list and folder bars start where the cards do. */
-#bar.aligned { padding-inline: max(var(--s2), calc((100vw - 720px) / 2)); }
+#bar.aligned {
+  padding-left: max(calc(var(--s2) + var(--sal)), calc((100vw - 720px) / 2));
+  padding-right: max(calc(var(--s2) + var(--sar)), calc((100vw - 720px) / 2));
+}
 #bar h1 { margin: 0; min-width: 0; }
 /* One line per row whatever the font: the name ellipsizes first, then the tools row scrolls sideways. */
 #bar > :not(h1), #bar .row > :not(h1), #bar .group { flex-shrink: 0; }
@@ -121,7 +128,7 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 .caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--muted); font-size: var(--fs-meta); padding: var(--s2) var(--s3); border-top: 1px solid #e3e6ec; background: #f6f7f9; }
 
 /* Ask Claude: the key dialog, the note after a failed run, and the glow while Claude works. */
-.dialog { border: 0; border-radius: var(--radius-lg); padding: var(--s5); width: min(92vw, 400px); color: var(--text); box-shadow: 0 12px 40px rgba(20, 30, 45, .35); }
+.dialog { inset: var(--sat) var(--sar) var(--sab) var(--sal); margin: auto; max-height: calc(100dvh - var(--sat) - var(--sab) - 2 * var(--s2)); overflow-y: auto; border: 0; border-radius: var(--radius-lg); padding: var(--s5); width: min(92vw, 400px); color: var(--text); box-shadow: 0 12px 40px rgba(20, 30, 45, .35); }
 .dialog::backdrop { background: rgba(20, 30, 45, .45); }
 .dialog h2 { margin: 0 0 var(--s4); font-size: var(--fs-title); font-weight: 600; }
 .dialog b { font-weight: 600; }
@@ -133,7 +140,7 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 .dialog .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--touch); }
 .dialog textarea { font: inherit; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
 .dialog .actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
-#agent-note { position: fixed; left: 50%; width: max-content; bottom: var(--s5); transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: var(--s3); max-width: calc(100vw - 2 * var(--s4)); padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--radius-lg); background: #fbe4e4; color: #7d1014; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); }
+#agent-note { position: fixed; left: 50%; width: max-content; bottom: calc(var(--s5) + var(--sab)); transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: var(--s3); max-width: calc(100vw - 2 * var(--s4) - var(--sal) - var(--sar)); padding: var(--s2) var(--s2) var(--s2) var(--s4); border-radius: var(--radius-lg); background: #fbe4e4; color: #7d1014; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); }
 #glow { position: fixed; inset: 0; z-index: 20; display: none; pointer-events: none; box-shadow: inset 0 0 28px 6px rgba(88, 86, 214, .55), inset 0 0 70px 12px rgba(255, 45, 146, .35), inset 0 0 120px 18px rgba(52, 170, 220, .3); }
 body[data-agent="working"] #glow { display: block; animation: glow 5s ease-in-out infinite alternate; }
 @keyframes glow {
