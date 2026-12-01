@@ -448,3 +448,35 @@ def test_the_open_input_is_a_caret_box_that_grows_with_the_text(
     grown = box.bounding_box()["width"]  # type: ignore[index]
     assert grown > empty
     assert grown <= page_width
+
+
+WRAP_SOCKET_JS = """
+(() => { const O = window.WebSocket; window.__off = false;
+  window.WebSocket = class extends O { constructor(u, ...a) {
+    super(window.__off ? 'ws://127.0.0.1:1/ws' : u, ...a); window.__ws = this; } }; })();
+"""
+
+
+def test_edit_then_undo_while_offline_keeps_the_answer(page: Page, app: App, ink: Ink) -> None:
+    page.add_init_script(WRAP_SOCKET_JS)
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    page.get_by_role("button", name="Text", exact=True).click()
+    type_at(page, ink, [200, 400], "Tisch")
+    ink.wait_for(lambda: len(items(ink, sheet)) == 1)
+    ink.wait_for(lambda: ink.status() == "saved")
+    page.evaluate("window.__off = true; window.__ws.close()")
+    ink.wait_for(lambda: page.evaluate("document.body.dataset.live") == "no")
+    ink.draw([[210, 395]])
+    box = page.get_by_label(INPUT)
+    box.wait_for(state="visible")
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.type("der Tisch")
+    page.keyboard.press("Enter")
+    box.wait_for(state="detached")
+    page.get_by_role("button", name="Undo").click()
+    page.evaluate("window.__off = false")
+    ink.wait_for(lambda: page.evaluate("document.body.dataset.live") == "yes", timeout=20)
+    ink.wait_for(lambda: ink.status() == "saved", timeout=20)
+    page.wait_for_timeout(1000)
+    assert [i["text"] for i in items(ink, sheet)] == ["Tisch"]

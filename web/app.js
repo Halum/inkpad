@@ -402,9 +402,24 @@ function settle(sheetId, op) {
 /** The wire form of a queued op: "after" is client-only. @param {object} msg */
 const wireOp = (msg) => JSON.stringify(Object.fromEntries(Object.entries(msg).filter(([k]) => k !== "after")));
 /** An op that waits for the ack of another (an edit's erase waits for its add, agent ADR 0024) is not sent before it. @param {Map<string, OpMsg>} q @param {OpMsg} msg */
-const blocked = (q, msg) => msg.after !== undefined && q.has(msg.after);
+const waits = (q, msg) => msg.after !== undefined && q.has(msg.after);
+/** Once an op waits, every later op of the sheet waits too, so the server sees them in queue order (an Undo never overtakes an edit's erase). @param {Map<string, OpMsg>} q @param {OpMsg} msg */
+function blocked(q, msg) {
+  let held = false;
+  for (const m of q.values()) {
+    if (m === msg) return held || waits(q, m);
+    if (waits(q, m)) held = true;
+  }
+  return false;
+}
 /** The queued ops waiting for the ack of op. @param {Map<string, OpMsg>} q @param {string} op */
 const dependents = (q, op) => [...q.values()].filter((m) => m.after === op);
+/** What waits on op: its dependents and every op queued after the first of them, in queue order. @param {Map<string, OpMsg>} q @param {string} op */
+function heldBy(q, op) {
+  const all = [...q.values()];
+  const i = all.findIndex((m) => m.after === op);
+  return i < 0 ? [] : all.slice(i);
+}
 
 function refreshStatus() {
   const q = current ? queueOf(current.id) : null;
@@ -1497,10 +1512,10 @@ function flushSheet(id) {
         sent = true;
         for (const m of q.values()) if (!blocked(q, m)) sock.send(wireOp(m));
       } else if ((msg.type === "ack" || msg.type === "error") && msg.op && q.has(msg.op)) {
-        const waiting = dependents(q, msg.op);
+        const held = heldBy(q, msg.op);
         if (msg.type === "ack" || !msg.retry) settle(id, msg.op);
-        if (msg.type === "ack") for (const d of waiting) sock.send(wireOp(d));
-        else if (!msg.retry) for (const d of waiting) settle(id, /** @type {string} */ (d.op)); // a refused add: its erase must not go
+        if (msg.type === "error" && !msg.retry) for (const d of dependents(q, msg.op)) settle(id, /** @type {string} */ (d.op)); // a refused add: its erase must not go
+        if (msg.type === "ack" || !msg.retry) for (const m of held) if (m.op && q.has(m.op) && !blocked(q, m)) sock.send(wireOp(m));
         if (!q.size) stop();
       }
     };
@@ -1634,8 +1649,9 @@ function liveSocket(s) {
       stop(); // the sheet was deleted: nothing to listen for
     } else if (msg.type === "ack" && msg.op) {
       const acked = queueOf(s.id).get(msg.op);
+      const held = heldBy(queueOf(s.id), msg.op);
       settle(s.id, msg.op);
-      for (const d of dependents(queueOf(s.id), msg.op)) s.send(d); // an edit's erase goes out now its add is saved
+      for (const m of held) if (m.op && queueOf(s.id).has(m.op)) s.send(m); // an edit's erase, and what queued behind it, go out now its add is saved
       // The page's GET may have read the ink before this op landed: replay it on top of the reply.
       if (acked) s.pages.find((q) => q.id === acked.page)?.buffer?.push(acked);
       s.refused = null;
@@ -1646,10 +1662,12 @@ function liveSocket(s) {
         const refused = queueOf(s.id).get(msg.op);
         if (!msg.retry) {
           const waiting = dependents(queueOf(s.id), msg.op);
+          const held = heldBy(queueOf(s.id), msg.op);
           settle(s.id, msg.op);
           if (waiting.length && refused?.type === "add") {
             // A refused edit: the old answer stays. Its erase is dropped, the edit's Undo step goes, and the page is read again.
             for (const d of waiting) settle(s.id, /** @type {string} */ (d.op));
+            for (const m of held) if (m.op && queueOf(s.id).has(m.op)) s.send(m); // what queued behind it is no longer held
             dropSteps(s, refused.stroke.id);
             const p = s.pages.find((q) => q.id === refused.page);
             if (p && p.canvas && !p.dropped) fetchInk(s, p);
