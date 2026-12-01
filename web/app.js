@@ -5,6 +5,11 @@ const H = 1754;
 const MAX_LIVE = 6;
 const PEN_SIZES = { thin: 3, medium: 6, thick: 10 };
 const ERASE_RADIUS = 16;
+const TEXT_SIZES = { thin: 24, medium: 32, thick: 44 }; // typed text uses the three pen sizes (agent ADR 0024)
+const MAX_TEXT = 300; // code points in one typed answer
+const TAP_PX = 10; // a tap moves no more than this, in CSS pixels
+const TAP_MS = 300; // a finger tap lasts no longer than this
+const TEXT_FONT = '"Ink Pad Text", "DejaVu Sans", sans-serif'; // the served DejaVu Sans (app.css @font-face)
 const MAX_POINTS = 5000; // the server rejects longer strokes
 const DRAW_POINTS = 32; // most points in one draw message (the server's limit)
 const PROVISIONAL_MS = 4000; // a provisional stroke with no add by then is dropped (agent ADR 0016)
@@ -20,13 +25,18 @@ const SCRATCH_COVER = 0.5; // share of a stroke's points inside the swept box fo
 const SCRATCH_PAD = 12; // the swept box grows by this much on every side
 
 /** @typedef {"black" | "blue" | "red"} PenColor */
-/** @typedef {{ id: string, color: PenColor, width: number, points: number[][] }} Stroke */
+/** @typedef {{ id: string, kind?: "stroke", color: PenColor, width: number, points: number[][] }} Stroke */
+/** A typed answer: baseline-left at x, y in page units, size 24, 32 or 44 (agent ADR 0024). */
+/** @typedef {{ id: string, kind: "text", color: PenColor, size: number, x: number, y: number, text: string }} TextItem */
+/** An entry of a page's ink list; a kind this client does not know is skipped, never drawn. */
+/** @typedef {Stroke | TextItem} Item */
 /** @typedef {{ kind: "stroke", points: number[][], width?: number } | { kind: "label", x: number, y: number, text: string, size?: number }} Mark */
 /** One Undo or Redo entry: something this device did. */
-/** @typedef {{ type: "add" | "erase", pageId: string, strokes: Stroke[] }} Step */
+/** An edit holds the new item in strokes and the item it replaced in old. */
+/** @typedef {{ type: "add" | "erase" | "edit", pageId: string, strokes: Item[], old?: Item }} Step */
 /**
  * An op on the socket. From this device it carries an op id; forwarded ops from others do not.
- * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Stroke } | { type: "erase", op?: string, page: string, id: string }} OpMsg
+ * @typedef {{ type: "add" | "restore", op?: string, page: string, stroke: Item } | { type: "erase", op?: string, page: string, id: string }} OpMsg
  */
 /** New points of a stroke being written, sent per frame and never saved: `first` is the index of points[0]. */
 /** @typedef {{ type: "draw", page: string, id: string, color: PenColor, width: number, first: number, points: number[][] }} DrawMsg */
@@ -36,7 +46,8 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {string} id
  * @property {string} sheetId
  * @property {string | null} background
- * @property {Stroke[]} strokes
+ * @property {Item[]} strokes
+ * @property {string | null} editing id of the text item being edited, left out of the drawing meanwhile
  * @property {Set<string>} erased ids of strokes erased on this page, so a late add stays out
  * @property {boolean} loaded
  * @property {object | null} loading token of the ink GET in flight
@@ -55,7 +66,8 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
  * @property {string} id
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
- * @property {PenColor | "eraser"} tool
+ * @property {PenColor | "eraser" | "text"} tool
+ * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
  * @property {Step[]} undo
  * @property {Step[]} redo
@@ -73,7 +85,7 @@ const SCRATCH_PAD = 12; // the swept box grows by this much on every side
 /** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]> }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string }} FolderRow */
-/** @typedef {{ strokes: Stroke[], erased: string[], rev: number }} InkReply */
+/** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
 
 class ApiError extends Error {
   /** @param {string} message @param {number} status */
@@ -438,11 +450,47 @@ function pressureOf(pt) {
   return Math.min(1, Math.max(0, raw));
 }
 
-/** @param {CanvasRenderingContext2D} ctx @param {Stroke[]} strokes */
+/** @param {Item} item @returns {item is TextItem} */
+const isText = (item) => item.kind === "text";
+/** @param {Item} item @returns {item is Stroke} */
+const isStroke = (item) => item.kind === undefined || item.kind === "stroke";
+
+/** Text is drawn only once the served font is ready (or has failed), then every page is redrawn. */
+let fontState = "loading";
+const textFont = (/** @type {number} */ size) => size + "px " + TEXT_FONT;
+const measureCtx = /** @type {CanvasRenderingContext2D} */ (document.createElement("canvas").getContext("2d"));
+
+/** @param {CanvasRenderingContext2D} ctx @param {TextItem} item */
+function drawText(ctx, item) {
+  if (fontState === "loading") return;
+  ctx.fillStyle = COLORS[item.color];
+  ctx.font = textFont(item.size);
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  ctx.fillText(item.text, item.x, item.y);
+}
+
+/** Does pt lie in the item's box, [x, y - ascent, x + width, y + descent] from the font, padded by the erase radius? @param {TextItem} item @param {number[]} pt */
+function inTextBox(item, pt) {
+  measureCtx.font = textFont(item.size);
+  const m = measureCtx.measureText(item.text);
+  const [px = 0, py = 0] = pt;
+  return (
+    px >= item.x - ERASE_RADIUS && px <= item.x + m.width + ERASE_RADIUS &&
+    py >= item.y - m.fontBoundingBoxAscent - ERASE_RADIUS && py <= item.y + m.fontBoundingBoxDescent + ERASE_RADIUS
+  );
+}
+
+/** @param {CanvasRenderingContext2D} ctx @param {Item[]} strokes */
 function drawStrokes(ctx, strokes) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   for (const stroke of strokes) {
+    if (isText(stroke)) {
+      drawText(ctx, stroke);
+      continue;
+    }
+    if (!isStroke(stroke)) continue; // a kind this client does not know
     ctx.strokeStyle = ctx.fillStyle = COLORS[stroke.color];
     const pts = stroke.points;
     const first = pts[0];
@@ -495,7 +543,7 @@ function redraw(s, p) {
   const ctx = p.canvas?.getContext("2d");
   if (!p.canvas || !ctx) return;
   ctx.clearRect(0, 0, W, H);
-  drawStrokes(ctx, p.strokes);
+  drawStrokes(ctx, p.editing ? p.strokes.filter((it) => it.id !== p.editing) : p.strokes);
   for (const pr of p.prov.values()) drawStrokes(ctx, [pr.stroke]);
   if (s.marksOn) drawMarks(ctx, s.marks[p.id] ?? []);
 }
@@ -576,7 +624,10 @@ function onDraw(s, msg) {
 /** @param {Session} s @param {string} id */
 function dropSteps(s, id) {
   const without = (/** @type {Step[]} */ steps) => {
-    for (const st of steps) st.strokes = st.strokes.filter((x) => x.id !== id);
+    for (const st of steps) {
+      st.strokes = st.strokes.filter((x) => x.id !== id);
+      if (st.old?.id === id) st.strokes = []; // an edit has two items: losing either ends the step
+    }
     return steps.filter((st) => st.strokes.length);
   };
   s.undo = without(s.undo);
@@ -854,9 +905,13 @@ function scratchTargets(pts, others) {
 /** @param {Session} s @param {PageState} p @param {number[]} pt */
 function eraseAt(s, p, pt) {
   let hit = false;
+  let textHit = false; // only the topmost text item under the eraser goes
   for (let i = p.strokes.length - 1; i >= 0; i--) {
-    const stroke = /** @type {Stroke} */ (p.strokes[i]);
-    if (!nearStroke(pt, stroke.points)) continue;
+    const stroke = /** @type {Item} */ (p.strokes[i]);
+    if (isText(stroke)) {
+      if (textHit || !inTextBox(stroke, pt)) continue;
+      textHit = true;
+    } else if (!isStroke(stroke) || !nearStroke(pt, stroke.points)) continue;
     applyOp(p, { type: "erase", page: p.id, id: stroke.id });
     s.undo.push({ type: "erase", pageId: p.id, strokes: [stroke] });
     sendOp(s, { type: "erase", page: p.id, id: stroke.id });
@@ -869,8 +924,142 @@ function eraseAt(s, p, pt) {
   }
 }
 
+// ----------------------------------------------------------------- typed answers
+
+/** The server's DejaVu Sans, loaded for the canvas; text appears (and every page redraws) when it is ready. */
+/** @param {string} state */
+function fontSettled(state) {
+  fontState = state;
+  if (current) for (const p of current.pages) redraw(current, p);
+}
+document.fonts.load(textFont(32)).then((faces) => fontSettled(faces.length ? "ready" : "failed"), () => fontSettled("failed"));
+
+/**
+ * The one open text input, if any: where it sits in page units, the item it edits and the pen it uses.
+ * @type {{ s: Session, p: PageState, x: number, y: number, old: TextItem | null, color: PenColor, size: number, input: HTMLInputElement } | null}
+ */
+let typing = null;
+
+/** One line of at most MAX_TEXT code points without control, format or separator characters (the zero width joiner stays, emoji need it). @param {string} raw */
+const cleanText = (raw) =>
+  Array.from(raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (c) => (c.codePointAt(0) === 0x200d ? c : "")))
+    .slice(0, MAX_TEXT)
+    .join("")
+    .trim();
+
+/** Commit (or drop) the open input and take it away. @param {boolean} commit */
+function closeText(commit) {
+  const t = typing;
+  if (!t) return;
+  typing = null; // first, so the blur that removing the input may cause does nothing
+  const text = cleanText(t.input.value);
+  t.input.remove();
+  t.p.editing = null;
+  if (commit && !t.p.dropped) commitText(t, text);
+  redraw(t.s, t.p);
+}
+
+/** @param {NonNullable<typeof typing>} t @param {string} text */
+function commitText({ s, p, x, y, color, size, old }, text) {
+  const was = old && p.strokes.includes(old) ? old : null; // someone else may have erased it meanwhile
+  /** @param {TextItem} item */
+  const add = (item) => {
+    applyOp(p, { type: "add", page: p.id, stroke: item });
+    sendOp(s, { type: "add", page: p.id, stroke: item });
+  };
+  /** @param {TextItem} item */
+  const erase = (item) => {
+    applyOp(p, { type: "erase", page: p.id, id: item.id });
+    sendOp(s, { type: "erase", page: p.id, id: item.id });
+  };
+  const fresh = () => /** @type {TextItem} */ ({ id: newId(), kind: "text", color, size, x, y, text });
+  if (was && text === was.text) return;
+  if (was && !text) {
+    erase(was); // an empty edit deletes
+    s.undo.push({ type: "erase", pageId: p.id, strokes: [was] });
+  } else if (!text) return;
+  else if (was) {
+    const item = fresh();
+    add(item); // the new item first, then the old one goes: a refused add never loses the answer
+    erase(was);
+    s.undo.push({ type: "edit", pageId: p.id, strokes: [item], old: was });
+  } else {
+    const item = fresh();
+    add(item);
+    s.undo.push({ type: "add", pageId: p.id, strokes: [item] });
+  }
+  s.redo.length = 0;
+  s.refreshTools();
+}
+
+/** Open the one-line input on a page with the text baseline at (x, y); old is the item it edits. @param {Session} s @param {PageState} p @param {number} x @param {number} y @param {TextItem | null} old */
+function openText(s, p, x, y, old) {
+  closeText(true);
+  if (!p.el) return;
+  const width = p.el.getBoundingClientRect().width;
+  const scale = width / W;
+  const color = old?.color ?? s.color;
+  const size = old?.size ?? TEXT_SIZES[penSize];
+  const font = Math.max(16, size * scale); // 16 px at least, or iOS zooms into the field
+  const left = Math.min(Math.max(0, x * scale), Math.max(0, width - 160));
+  const input = h("input", {
+    type: "text", class: "typed", "aria-label": "Typed answer", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done",
+    style: `left:${left}px;top:${y * scale - 0.846 * font}px;width:${width - left}px;height:${font}px;font-size:${font}px;color:${COLORS[color]}`,
+  });
+  input.value = old?.text ?? "";
+  for (const type of ["pointerdown", "pointermove", "pointerup"]) input.addEventListener(type, (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      closeText(true);
+    } else if (e.key === "Escape") closeText(false);
+  });
+  input.addEventListener("blur", () => {
+    if (typing?.input === input) closeText(true);
+  });
+  p.el.append(input);
+  typing = { s, p, x, y, old, color, size, input };
+  p.editing = old?.id ?? null;
+  redraw(s, p);
+  input.focus({ preventScroll: true });
+  input.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// Tapping anywhere but the input commits it; a phone keyboard shrinks the visual viewport, so keep the input in sight.
+document.addEventListener("pointerdown", (e) => {
+  if (typing && e.target !== typing.input) closeText(true);
+}, true);
+window.visualViewport?.addEventListener("resize", () => typing?.input.scrollIntoView({ block: "center", inline: "nearest" }));
+
 /** @param {Session} s @param {PageState} p @param {HTMLElement} el */
 function attachDrawing(s, p, el) {
+  // Text mode (agent ADR 0024): a tap places the input, or edits the text item under it. A finger tap is a
+  // pointerup within TAP_PX and TAP_MS of its pointerdown; a drag ends in pointercancel or moves too far and still scrolls.
+  /** @type {{ id: number, x: number, y: number, t: number } | null} */
+  let tap = null;
+  el.addEventListener("pointerdown", (e) => {
+    tap = s.tool === "text" ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+  });
+  el.addEventListener("pointercancel", () => {
+    tap = null;
+  });
+  el.addEventListener("pointerup", (e) => {
+    const t = tap;
+    tap = null;
+    if (!t || t.id !== e.pointerId || s.tool !== "text") return;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_PX || (e.pointerType === "touch" && e.timeStamp - t.t > TAP_MS)) return;
+    const rect = el.getBoundingClientRect();
+    const pt = [((e.clientX - rect.left) * W) / rect.width, ((e.clientY - rect.top) * H) / rect.height];
+    const round = (/** @type {number} */ v) => Math.round(v * 10) / 10;
+    const old = p.strokes.findLast((it) => isText(it) && inTextBox(it, pt));
+    if (old && isText(old)) openText(s, p, old.x, old.y, old);
+    else openText(s, p, round(pt[0] ?? 0), round(pt[1] ?? 0), null);
+  });
+  // iOS only opens the keyboard from a gesture it counts: the click after a tap is one.
+  el.addEventListener("click", () => {
+    if (typing && document.activeElement !== typing.input) typing.input.focus({ preventScroll: true });
+  });
+
   /** @type {{ id: number, stroke: Stroke | null } | null} */
   let active = null;
 
@@ -971,7 +1160,7 @@ function attachDrawing(s, p, el) {
   el.addEventListener("pointerup", fingerUp);
   el.addEventListener("pointercancel", fingerUp);
   el.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch" || s.tool === "text") return;
     // A pen down while a stroke is still active means its pointerup never reached us: commit it.
     // No other early return: before the ink is read or the canvas exists the stroke is still kept
     // (fetchInk re-adds p.active, redraw runs when the canvas appears), never dropped.
@@ -988,7 +1177,7 @@ function attachDrawing(s, p, el) {
       return;
     }
     /** @type {Stroke} */
-    const stroke = { id: newId(), color: s.tool, width: PEN_SIZES[penSize], points: [point(e)] };
+    const stroke = { id: newId(), color: s.color, width: PEN_SIZES[penSize], points: [point(e)] };
     p.strokes.push(stroke);
     p.active = stroke;
     active = { id: e.pointerId, stroke };
@@ -1008,7 +1197,7 @@ function attachDrawing(s, p, el) {
     cancelAnimationFrame(drawFrame); // the add that follows replaces the provisional stroke
     drawFrame = 0;
     if (stroke) {
-      const hit = scratchOut ? scratchTargets(stroke.points, p.strokes.filter((x) => x !== stroke)) : [];
+      const hit = scratchOut ? scratchTargets(stroke.points, /** @type {Stroke[]} */ (p.strokes.filter((x) => x !== stroke && isStroke(x)))) : [];
       if (hit.length) {
         p.strokes.splice(p.strokes.indexOf(stroke), 1); // the scratch itself is never saved
         for (const t of hit) {
@@ -1142,6 +1331,7 @@ function addPageEl(s, p, list, prev) {
 /** @param {Session} s @param {PageState} p */
 function removePage(s, p) {
   p.dropped = true;
+  if (typing?.p === p) closeText(false);
   for (const pr of p.prov.values()) clearTimeout(pr.timer);
   p.prov.clear();
   freeCanvas(p);
@@ -1199,7 +1389,7 @@ function setBackground(p, background) {
 /** @param {PageReply} raw @param {string} sheetId @returns {PageState} */
 function newPage(raw, sheetId) {
   return {
-    id: raw.id, sheetId, background: raw.background, strokes: [], erased: new Set(), loaded: false,
+    id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
   };
 }
@@ -1487,7 +1677,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;
@@ -1499,16 +1689,14 @@ async function showSheet(id, token) {
 
   const { list } = s;
   const toolButtons = /** @type {[string, HTMLButtonElement][]} */ ([]);
-  /** @type {PenColor} */
-  let lastPen = "black";
   /** @param {string} label @param {string} tool @param {(Node | string)[]} kids @param {string} [cls] */
   const toolButton = (label, tool, kids, cls = "") => {
     const b = h("button", { type: "button", class: cls, "aria-label": label }, ...kids);
     b.addEventListener("click", () => {
-      if (tool === "eraser" && s.tool === "eraser") s.tool = lastPen; // second click leaves the eraser
+      if (tool === "eraser" || tool === "text") s.tool = s.tool === tool ? s.color : tool; // a second click leaves it
       else {
-        s.tool = /** @type {Session["tool"]} */ (tool);
-        if (s.tool !== "eraser") lastPen = s.tool;
+        s.color = /** @type {PenColor} */ (tool); // a pen colour also colours the text
+        if (s.tool !== "text") s.tool = s.color;
       }
       s.refreshTools();
     });
@@ -1533,6 +1721,7 @@ async function showSheet(id, token) {
     return [size, b];
   }));
   const eraser = toolButton("Eraser", "eraser", ["Eraser"]);
+  const text = toolButton("Text", "text", ["Text"]);
   const scratch = h("button", { type: "button", "aria-label": "Scratch out to erase" }, "Scratch");
   scratch.addEventListener("click", () => {
     scratchOut = !scratchOut;
@@ -1548,7 +1737,11 @@ async function showSheet(id, token) {
   const redo = h("button", { type: "button", "aria-label": "Redo", class: "glyph" }, "↷");
   const marks = h("button", { type: "button", "aria-pressed": "true" }, "Marks");
   s.refreshTools = () => {
-    for (const [tool, b] of toolButtons) b.setAttribute("aria-pressed", String(tool === s.tool));
+    for (const [tool, b] of toolButtons) {
+      const mode = tool === "eraser" || tool === "text";
+      b.setAttribute("aria-pressed", String(mode ? tool === s.tool : tool === s.color && s.tool !== "eraser"));
+    }
+    document.body.classList.toggle("text-mode", s.tool === "text");
     for (const [size, b] of sizes) b.setAttribute("aria-pressed", String(size === penSize));
     scratch.setAttribute("aria-pressed", String(scratchOut));
     undo.disabled = s.undo.length === 0;
@@ -1570,7 +1763,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, ...(agentOn ? [askSheet] : []), hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, scratch, penModeButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), group(eraser, text, scratch, penModeButton), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
@@ -1599,12 +1792,17 @@ function step(s, from, to, undoing) {
   const st = from.pop();
   const p = st && s.pages.find((q) => q.id === st.pageId);
   if (!st || !p) return;
-  for (const stroke of st.strokes) {
-    /** @type {OpMsg} */
-    const msg = (st.type === "add") === undoing
-      ? { type: "erase", page: p.id, id: stroke.id }
-      : { type: "restore", page: p.id, stroke };
-    if (msg.type === "restore") p.erased.add(stroke.id); // restore applies only to an erased id
+  /** @param {Item} it @returns {OpMsg} */
+  const erase = (it) => ({ type: "erase", page: p.id, id: it.id });
+  /** @param {Item} it @returns {OpMsg} */
+  const restore = (it) => ({ type: "restore", page: p.id, stroke: it });
+  const first = /** @type {Item} */ (st.strokes[0]);
+  // An edit puts the item that is coming back first, so a refused op never loses the answer.
+  const msgs = st.type === "edit" && st.old
+    ? (undoing ? [restore(st.old), erase(first)] : [restore(first), erase(st.old)])
+    : st.strokes.map((it) => ((st.type === "add") === undoing ? erase(it) : restore(it)));
+  for (const msg of msgs) {
+    if (msg.type === "restore") p.erased.add(msg.stroke.id); // restore applies only to an erased id
     applyOp(p, msg);
     sendOp(s, msg);
   }
@@ -1798,6 +1996,7 @@ async function showFolder(id, token) {
 function navigate() {
   const token = ++route;
   setAgent("idle"); // the next sheet's socket tells its own state
+  closeText(true); // the answer being typed goes to its own sheet first
   if (current) {
     current.stopLive();
     current.observer?.disconnect();

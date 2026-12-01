@@ -65,6 +65,10 @@ Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; 
 - Sessions (agent ADR 0021): the first run of a sheet starts `claude -p --session-id <uuid>`, later runs `--resume <uuid>`; the id is kept in `agent-session.json` after the first successful run. A custom `INKPAD_AGENT_COMMAND` sees `INKPAD_SESSION` and `INKPAD_RESUME` (`0` or `1`) in its environment instead.
 - Page app: an Ask Claude button in each page footer (that page) and one in the toolbar (the whole sheet). A press opens a request dialog: check, make or update (check by default) and an optional note (the iPad keyboard can dictate it), then Send; a make is always about the whole sheet. Without a stored token Send opens a key dialog first; the token is kept in localStorage as `inkpad:agent-token`. The dialogs are fixed overlays, so the toolbar and footers never shift.
 
+### Typed answers (page app)
+
+Agent ADR 0024. A Text button in the writing-tools row (next to Eraser, aria-pressed, no shortcut) uses the selected pen colour and size (text size 24, 32 or 44 for thin, medium, thick). A tap or click on a page opens a one-line input (aria-label "Typed answer", font size at least 16 CSS px so iOS does not zoom) with its baseline on that spot; Enter (not while composing) or a tap elsewhere commits, Escape cancels, an empty commit cancels, or deletes when editing. Tapping an existing text item edits it: the add of the new item goes first, then the erase of the old one, as one Undo step (Undo restores the old and erases the new; a remote erase of either id drops the step). The canvas draws text with `fillText` in the served DejaVu Sans, only after `document.fonts.load` resolves (then every page redraws). The eraser hits a text item by the box [x, y - ascent, x + width, y + descent] padded by the erase radius, topmost text first; scratch-out ignores text. A client skips item kinds it does not know.
+
 ### Writing marks
 
 Marks are Claude's corrections, shown in bright red over the ink. Write `data/sheets/<sheetId>/marks.json` to a temp file in the same folder (name starting with `.tmp-`), then rename it over `marks.json` so the server never reads a half-written file:
@@ -81,7 +85,7 @@ Circles, underlines and strikes are all `stroke` marks. A label anchors at its b
 ## Hard rules
 
 - Page PNGs never contain marks, and eraser and undo never touch marks.
-- Only the Pencil (and the mouse, for tests) draws; fingers scroll.
+- Only the Pencil (and the mouse, for tests) draws; fingers scroll. The one exception is the Text tool: in Text mode a finger tap (pointerup within 10 px and 300 ms of its pointerdown, no pointercancel) places or edits typed text, and a drag still scrolls (agent ADR 0005, amended).
 - Deleting goes to the trash folder, never to the void. Do not remove files from `data/` by hand without asking.
 - Ink is written only over the socket, as add, erase and restore ops. `PUT .../ink` and `PUT .../png` answer 405, never 404 (a v1 tab treats 404 as "page deleted"). Claude never writes ink.json or page PNGs.
 - No auth and no CORS: the network is the lock, except the agent endpoints, which need the agent key or a device token. The WebSocket handshake is refused (403) unless its Host passes the same allow-list as HTTP and its Origin is the page's own origin: `http://<host>:<INKPAD_PORT>` with host a listed name or the same host as the Host header, or `https://<listed name>` on 443; above 32 open sockets it answers 503. Every mutating request must send `Content-Type: application/json` (DELETE included) or gets 415.
