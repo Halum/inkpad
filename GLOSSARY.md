@@ -16,10 +16,13 @@ One A4 portrait surface of a sheet, with an optional background and the ink on i
 The printed content under a page's ink, taken from a source; blank pages have none. _Avoid_: Template, worksheet
 
 **Ink**:
-Everything written on a page with a pen, by anyone who has the sheet open. _Avoid_: Drawing, annotation, handwriting
+Everything written on a page, with a pen or typed on a keyboard, by anyone who has the sheet open: strokes and text items. _Avoid_: Drawing, annotation, handwriting
 
 **Stroke**:
 One continuous line of ink, from Pencil down to Pencil up; the eraser removes whole strokes. _Avoid_: Path, line
+
+**Text item**:
+One typed answer on a page: a single line of text at a spot, in one pen colour and one of the three pen sizes. It is ink, not marks, so it is saved, erased, undone and drawn into the page PNG like a stroke; the eraser removes it whole. _Avoid_: Label (that is a mark), text box, annotation
 
 **Provisional stroke**:
 A stroke another device is still writing, drawn from its live draw messages until the saved stroke arrives; the eraser ignores it and it is dropped after a few seconds without the saved stroke. _Avoid_: Ghost stroke

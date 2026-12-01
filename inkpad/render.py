@@ -5,6 +5,7 @@ Same colours and pressure widths as the page app's canvas; close to the screen, 
 
 import itertools
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,11 @@ FONT = (
 )  # has ä ö ü ß; Pillow's own font draws boxes
 LAYOUT_COLORS = {"black": "#111111", "grey": "#808080", "lightgrey": "#d0d0d0"}
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
+
+
+@lru_cache(maxsize=16)
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(FONT), size)
 
 
 def _pressure(raw: float) -> float:
@@ -56,6 +62,15 @@ def draw_page(
 
     for stroke in strokes:
         color = COLORS[stroke["color"]]
+        if stroke.get("kind") == "text":  # a typed answer: baseline-left, in drawing order
+            pen.text(
+                at((stroke["x"], stroke["y"])),
+                stroke["text"],
+                fill=color,
+                font=_font(SCALE * stroke["size"]),
+                anchor="ls",
+            )
+            continue
         pts = stroke["points"]
         if len(pts) == 1:
             dot(at(pts[0]), _diameter(stroke["width"], pts[0][2]), color)

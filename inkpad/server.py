@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from inkpad.agent import Agent
+from inkpad.render import FONT
 from inkpad.store import (
     ConflictError,
     DisabledError,
@@ -31,6 +32,7 @@ log = logging.getLogger("inkpad")
 APP_DIR = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 20 * 1024 * 1024
 # Types the standard library may not know on every Python version.
+FONT_PATH = "/fonts/" + FONT.name
 EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-icon"}
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
@@ -253,6 +255,8 @@ def make_handler(
                     self._api(method, path)
                 elif path.startswith("/files/") and method == "GET":
                     self._file(path)
+                elif path == FONT_PATH and method == "GET":
+                    self._send(200, "font/ttf", FONT.read_bytes())  # the one font file, ADR 0024
                 elif method == "GET":
                     self._static(path)
                 else:
