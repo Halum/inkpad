@@ -20,6 +20,8 @@
   --fs-small: 13px; --fs-meta: 15px; --fs-title: 20px;
   color-scheme: light;
 }
+/* The one font behind typed answers: the server serves the file the page PNG is drawn with (agent ADR 0024). */
+@font-face { font-family: "Ink Pad Text"; src: url("/fonts/DejaVuSans.ttf") format("truetype"); font-display: block; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -72,6 +74,11 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 #bar h1 { margin: 0; min-width: 0; }
 /* One line per row whatever the font: the name ellipsizes first, then the tools row scrolls sideways. */
 #bar > :not(h1), #bar .row > :not(h1), #bar .group { flex-shrink: 0; }
+/* On a phone the tools row scrolls sideways, so the modes (Text first) come first: a keyboard user must see Text at once. */
+@media (max-width: 560px) {
+  #bar .row.tools .group.modes { order: -1; padding-left: 0; border-left: 0; }
+  #bar .row.tools .group:first-child { padding-left: var(--s2); border-left: 1px solid var(--hair); }
+}
 #status { margin-left: auto; }
 .dot { border-radius: 50%; display: inline-block; background: currentColor; vertical-align: middle; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; display: inline-block; }
@@ -122,6 +129,13 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 .page img, .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .page img { object-fit: contain; pointer-events: none; }
 .page canvas { touch-action: pan-x pan-y pinch-zoom; }
+/* Text mode: the open field sits on the page with its baseline on the tapped spot. */
+body.text-mode .page canvas { cursor: text; }
+.page input.typed {
+  position: absolute; margin: 0; padding: 0; border: 0; border-bottom: 2px solid var(--accent); border-radius: 0;
+  background: rgba(26, 79, 214, .07); outline: none; box-shadow: 0 2px 0 rgba(26, 79, 214, .25); line-height: 1; font-family: "Ink Pad Text", "DejaVu Sans", sans-serif;
+  -webkit-user-select: text; user-select: text; scroll-margin: 160px 0 var(--s5); touch-action: manipulation;
+}
 /* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */
 .pen-mode .page, .pen-mode .page canvas { touch-action: none; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
