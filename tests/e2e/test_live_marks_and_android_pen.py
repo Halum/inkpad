@@ -15,7 +15,7 @@ from tests.conftest import App
 from tests.e2e.conftest import CANVAS_RED_JS, Ink
 
 PEN_JS = """
-([kind, withPointerDown]) => {
+async ([kind, withPointerDown]) => {
   const el = document.querySelector('.page canvas');
   const rect = el.getBoundingClientRect();
   const x = rect.left + 100, y = rect.top + 100;
@@ -34,6 +34,7 @@ PEN_JS = """
   out.start = touch('touchstart');
   out.move = touch('touchmove');
   if (withPointerDown) fire('pointerup');
+  await new Promise((r) => setTimeout(r, 700)); // past the palm guard window (600 ms)
   out.after = touch('touchstart');
   return out;
 }
@@ -181,6 +182,7 @@ def test_pen_lifted_over_another_element_does_not_block_fingers(
       document.querySelector('#bar').dispatchEvent(up);
     }"""
     )
+    page.wait_for_timeout(700)  # past the palm guard window (600 ms)
     assert page.evaluate(TOUCH_JS, [".page canvas", False]) is False
 
 
