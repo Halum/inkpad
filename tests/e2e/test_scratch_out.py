@@ -8,21 +8,22 @@ from playwright.sync_api import Page
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
-from tests.e2e.handwriting import cursive, earlier_ink, scratch, word_ink
+from tests.e2e.handwriting import cursive, earlier_ink, run_on, scratch, word_ink
 
 WORD = [[200, 500], [260, 480], [320, 520], [380, 480], [440, 520], [500, 500]]
 WORD2 = [[200, 600], [260, 580], [320, 620], [380, 580], [440, 620], [500, 600]]
-ZIGZAG = [[180, 470], [520, 482], [180, 494], [520, 506], [180, 518], [520, 530], [180, 542]]
+ZIGZAG = [[190, 480], [510, 488], [190, 496], [510, 504], [190, 512], [510, 520], [190, 522]]
+# A scratch lands on ink (issue 53): its own points lie inside the padded box of what it erases.
 ZIGZAG_BOTH = [
-    [180, 470],
-    [520, 490],
-    [180, 510],
-    [520, 530],
-    [180, 550],
-    [520, 570],
-    [180, 590],
-    [520, 610],
-    [180, 630],
+    [190, 475],
+    [510, 495],
+    [190, 515],
+    [510, 535],
+    [190, 555],
+    [510, 575],
+    [190, 595],
+    [510, 615],
+    [190, 628],
 ]
 STAR = [[350, 380], [410, 560], [260, 450], [440, 450], [290, 560], [350, 380]]
 STAR_OVER_WORD = [[350, 400], [410, 580], [260, 470], [440, 470], [290, 580], [350, 400]]
@@ -145,7 +146,88 @@ SCRATCHES = [
 def test_a_fast_back_and_forth_over_a_word_erases_it(
     ink: Ink, sheet: dict[str, Any], width: int, pitch: int, legs: int
 ) -> None:
-    ink.draw(word_ink(300, 500, width))
+    ink.draw(word_ink(300, 490 + legs * pitch / 2, width, max(12, legs * pitch / 2)))
     ink.wait_strokes(sheet, 1)
     ink.draw(scratch(290, 490, width + 20, legs, pitch))
     ink.wait_strokes(sheet, 0)
+
+
+# Issue 53: "ung" written in one stroke that runs past the last letter. Only its first leg clips
+# the letter before it, the rest lies on blank paper, so it is writing, never a scratch-out.
+# The shapes (leg, legs, tilt, drift) pass the zigzag rule; the old coverage test erased the "n".
+RUN_ON = [(60, 5, 10, 19.8), (60, 6, 20, 16.5), (60, 7, 10, 14.1), (80, 6, 20, 16.5)]
+
+
+@pytest.mark.parametrize("shape", RUN_ON)
+def test_writing_that_runs_past_the_last_letter_stays_as_ink(
+    ink: Ink, sheet: dict[str, Any], shape: tuple[int, int, int, float]
+) -> None:
+    leg, legs, tilt, drift = shape
+    ink.draw(cursive("n", 785, 500, 40, 5.5))
+    ink.wait_strokes(sheet, 1)
+    ink.draw(run_on(823, 500, leg=leg, legs=legs, tilt=tilt, drift=drift))
+    ink.wait_strokes(sheet, 2)
+
+
+def test_a_zigzag_over_a_written_word_still_erases_it(ink: Ink, sheet: dict[str, Any]) -> None:
+    ink.draw(cursive("nun", 540, 500, 40, 11))
+    ink.draw(cursive("ung", 650, 500, 40, 11))
+    ink.wait_strokes(sheet, 2)
+    ink.draw(scratch(530, 480, 230, 9, 8))
+    ink.wait_strokes(sheet, 0)
+
+
+def debug_text(page: Page) -> str:
+    return page.locator("#debug pre").text_content() or ""
+
+
+def scratch_lines(page: Page) -> list[str]:
+    return [ln for ln in debug_text(page).splitlines() if "scratch-check" in ln]
+
+
+def test_a_scratch_out_logs_its_metrics_and_points(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    page.get_by_role("button", name="Debug", exact=True).click()
+    ink.draw(word_ink(300, 500, 100))
+    ink.wait_strokes(sheet, 1)
+    ink.draw(scratch(290, 490, 120, 6, 4))
+    ink.wait_strokes(sheet, 0)
+    (line,) = scratch_lines(page)
+    for part in (
+        "verdict=scratch-out",
+        "legs=6",
+        "meanLeg=",
+        "onAxis=",
+        "ink=1.00",
+        "targets=1",
+        "pts=[[290,",
+    ):
+        assert part in line
+
+
+def test_a_run_on_that_fails_the_ink_check_logs_why(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    page.get_by_role("button", name="Debug", exact=True).click()
+    ink.draw(cursive("n", 785, 500, 40, 5.5))
+    ink.wait_strokes(sheet, 1)
+    ink.draw(run_on(823, 500, leg=60, legs=5, tilt=10, drift=19.8))
+    ink.wait_strokes(sheet, 2)
+    (line,) = scratch_lines(page)
+    assert "verdict=ink" in line
+    assert "covered=1" in line
+    assert "targets=0" in line
+    assert "ink=0." in line  # a share below SCRATCH_INK
+
+
+def test_a_long_scratch_log_line_stays_under_16_kib(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    page.get_by_role("button", name="Debug", exact=True).click()
+    ink.draw(word_ink(300, 500, 100))
+    ink.wait_strokes(sheet, 1)
+    ink.draw(scratch(290, 490, 120, 800, 0.01))
+    ink.wait_strokes(sheet, 0)
+    (line,) = scratch_lines(page)
+    assert 1000 < len(line) < 16 * 1024
