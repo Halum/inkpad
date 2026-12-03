@@ -56,14 +56,28 @@ def test_finger_while_the_pen_is_down_does_not_scroll(page: Page, app: App, ink:
     pen(page, "pointerup")
 
 
-def test_finger_just_after_the_pen_lifts_does_not_scroll_even_off_the_page(
+def test_finger_just_after_the_pen_lifts_does_not_scroll_even_between_pages(
     page: Page, app: App, ink: Ink
 ) -> None:
     ink.open_sheet(app.new_sheet())
     pen(page, "pointerdown")
     pen(page, "pointerup")
     assert finger(page) is True
-    assert finger(page, "body") is True  # the guard covers the whole document, not only the page
+    assert finger(page, "main, .pages") is True  # a margin, not only the canvas
+
+
+def test_a_finger_tap_on_a_control_works_right_after_the_pen_lifts(
+    page: Page, app: App, ink: Ink
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    pen(page, "pointerdown")
+    pen(page, "pointerup")
+    assert finger(page, "#bar button") is False
+    button = page.get_by_role("button", name="Debug", exact=True)
+    box = button.bounding_box()
+    assert box is not None
+    page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    assert button.get_attribute("aria-pressed") == "true"
 
 
 def test_a_later_finger_still_scrolls(page: Page, app: App, ink: Ink) -> None:
@@ -75,15 +89,24 @@ def test_a_later_finger_still_scrolls(page: Page, app: App, ink: Ink) -> None:
     assert finger(page) is False
 
 
+def test_a_stuck_pen_does_not_block_fingers_for_ever(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet())
+    pen(page, "pointerdown")  # its pointerup never arrives
+    assert finger(page) is True
+    page.wait_for_timeout(5200)
+    assert finger(page) is False
+
+
 def test_the_guard_leaves_a_stylus_touch_to_the_page_handler(
     page: Page, app: App, ink: Ink
 ) -> None:
     ink.open_sheet(app.new_sheet())
-    pen(page, "pointerdown")
-    pen(page, "pointerup")
-    # no palm guard line for a stylus touch
     page.get_by_role("button", name="Debug", exact=True).click()
-    finger(page, touch_type="stylus")
+    pen(page, "pointerdown")
+    assert finger(page, ".pages", touch_type="direct") is True  # a palm is guarded
+    assert "palm guard" in log_text(page)
+    page.get_by_role("button", name="Clear").click()
+    assert finger(page, ".pages", touch_type="stylus") is False  # the pen's own touch is not
     assert "palm guard" not in log_text(page)
 
 

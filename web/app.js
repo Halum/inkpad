@@ -1106,8 +1106,17 @@ document.addEventListener(
   },
   { capture: true, passive: true },
 );
+/** performance.now() of the last pen pointerdown or pointermove: a pen down this long without a sign of life is stuck. */
+let penSeenAt = -Infinity;
+const STUCK_PEN_MS = 5000;
 document.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "pen") penDown = true;
+  if (e.pointerType === "pen") {
+    penDown = true;
+    penSeenAt = performance.now();
+  }
+}, true);
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "pen" && penDown) penSeenAt = performance.now();
 }, true);
 /** performance.now() of the last Pencil lift. */
 let penUpAt = -Infinity;
@@ -1119,20 +1128,28 @@ const penLifted = (/** @type {PointerEvent} */ e) => {
 };
 /** A finger that lands while the Pencil is down, or this soon after it lifts, is a palm (agent ADR 0005, amended). */
 const PALM_MS = 600;
-// Anywhere in the document, and not passive: a palm must not start a native scroll that swallows the next stroke.
+/** The Pencil is down and was seen moving lately, or lifted a moment ago. */
+const penHeld = () => penDown && performance.now() - penSeenAt < STUCK_PEN_MS;
+const penBusy = () => penHeld() || performance.now() - penUpAt < PALM_MS;
+/** Controls where a finger tap must always work: the toolbar, dialogs, panels, buttons and fields. */
+const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog, #bar, #debug, #agent-reply";
+// On the whole document apart from controls, and not passive: a palm in a margin between pages must not
+// start a native scroll that swallows the next stroke, but a tap on Undo right after writing must work.
 document.addEventListener(
   "touchstart",
   (e) => {
-    if (!e.cancelable || !(penDown || performance.now() - penUpAt < PALM_MS)) return;
+    if (!e.cancelable || !penBusy()) return;
+    if (e.target instanceof Element && e.target.closest(TAP_TARGETS)) return;
     const fingers = Array.from(e.changedTouches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus");
     if (!fingers.length) return;
-    e.preventDefault();
+    prevent(e, "palm guard");
     dlog(`palm guard: finger touchstart ${penDown ? "while the pen is down" : `${Math.round(performance.now() - penUpAt)} ms after the pen lifted`}`);
   },
   { capture: true, passive: false },
 );
 document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
+document.addEventListener("lostpointercapture", penLifted, true);
 
 /** @param {Session} s @param {PageState} p */
 function makeLive(s, p) {
@@ -1524,7 +1541,7 @@ function attachDrawing(s, p, el) {
     if (e.pointerType === "touch" && penMode) finger = { id: e.pointerId, x: e.clientX, y: e.clientY };
   });
   el.addEventListener("pointermove", (e) => {
-    if (!finger || e.pointerId !== finger.id || penDown || active) return; // a palm while writing
+    if (!finger || e.pointerId !== finger.id || penHeld() || active) return; // a palm while writing
     window.scrollBy(finger.x - e.clientX, finger.y - e.clientY);
     finger.x = e.clientX;
     finger.y = e.clientY;
@@ -1640,7 +1657,7 @@ function attachDrawing(s, p, el) {
       last[2] = stylus.force;
       pending = false;
     }
-    if (penDown) prevent(e, "pen is down");
+    if (penHeld()) prevent(e, "pen is down");
     for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") prevent(e, "stylus touch");
   };
   el.addEventListener("touchstart", blockStylus, { passive: false });
