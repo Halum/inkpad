@@ -334,3 +334,33 @@ def test_an_upload_in_flight_is_not_beaconed_again(page: Page, app: App, ink: In
     page.evaluate(STUB_BEACON_JS, False)
     page.evaluate(HIDE_JS)
     assert page.evaluate(BEACONS_JS) == []
+
+
+def test_the_beacon_fits_the_keepalive_budget_left_by_an_upload_in_flight(
+    page: Page, app: App, ink: Ink
+) -> None:
+    # Browsers share one 64 KiB budget between sendBeacon and keepalive fetches in flight.
+    debug_on(page, app, ink)
+    page.evaluate(
+        "window.__init = null; const real = window.fetch.bind(window); "
+        "window.fetch = (url, init) => String(url).includes('debug-log') "
+        "? (window.__init = init, new Promise(() => {})) : real(url, init);"
+    )
+    page.evaluate(FLOOD_JS, 300)
+    page.get_by_role("button", name="Flag", exact=True).click()
+    page.clock.run_for(10100)  # flag 1 uploads and hangs, with keepalive
+    assert page.evaluate("window.__init.keepalive") is True
+    in_flight = page.evaluate("new TextEncoder().encode(window.__init.body).length")
+    assert 40 * 1024 < in_flight < 60 * 1024
+    room = 64 * 1024 - in_flight
+    page.get_by_role("button", name="Flag", exact=True).click()  # flag 2 is still waiting
+    page.evaluate(
+        "(room) => { window.__beacons = []; navigator.sendBeacon = (url, blob) => "
+        "(window.__beacons.push(blob), blob.size <= room); }",
+        room,
+    )
+    page.evaluate(HIDE_JS)
+    beacons = page.evaluate(BEACONS_JS)
+    accepted = [b for b in beacons if b["size"] <= room]
+    assert len(accepted) == 1  # the browser would have refused the others
+    assert [f["n"] for f in accepted[0]["body"]["flags"]] == [2]

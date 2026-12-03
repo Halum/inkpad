@@ -509,7 +509,7 @@ const FLAG_BEFORE = 30000; // ms of log kept before a flag
 const FLAG_AFTER = 10000; // ms after a flag, also how long the upload waits
 const FLAG_RETRY = 10000; // ms between upload attempts (two retries)
 const FLAG_BYTES = 240 * 1024; // upload size limit
-const BEACON_BYTES = 60 * 1024; // sendBeacon budget is 64 KiB in flight
+const BEACON_BYTES = 60 * 1024; // sendBeacon budget: 64 KiB in flight, shared with keepalive fetches (issue 55)
 const FLAGS_MAX = 50; // the server refuses more flags in one body
 /** @typedef {{ n: number, t: number, at: string }} Flag */
 /** @type {"off" | "panel" | "quiet"} */
@@ -625,7 +625,7 @@ function debugBody(from, to, flags, limit) {
   return { log, ...head };
 }
 
-let keepaliveBusy = false;
+let keepaliveBytes = 0; // body bytes of the one keepalive upload in flight, 0 when none
 /** Upload one flag's window; a network error or 5xx is retried twice, a 4xx is not.
  * @param {DebugFlag} flag */
 async function uploadFlag(flag) {
@@ -635,8 +635,8 @@ async function uploadFlag(flag) {
     if (attempt) await new Promise((r) => setTimeout(r, FLAG_RETRY));
     if (flag.sent) return;
     // keepalive lets one small upload finish if the page goes away meanwhile; browsers cap all keepalive bodies in flight at 64 KiB together
-    const keepalive = !keepaliveBusy && bytes < BEACON_BYTES;
-    keepaliveBusy ||= keepalive;
+    const keepalive = !keepaliveBytes && bytes < BEACON_BYTES;
+    if (keepalive) keepaliveBytes = bytes;
     flag.busy = true;
     flag.small = keepalive;
     try {
@@ -651,7 +651,7 @@ async function uploadFlag(flag) {
       /* network error: retry */
     } finally {
       flag.busy = false;
-      if (keepalive) keepaliveBusy = false;
+      if (keepalive) keepaliveBytes = 0;
     }
   }
   if (!flag.sent) {
@@ -679,7 +679,7 @@ function beaconFlags() {
   const waiting = debugFlags.filter((f) => !f.sent && !(f.busy && f.small));
   if (!waiting.length) return;
   for (const f of waiting) f.sent = true;
-  const body = debugBody(Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE, Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER, waiting, BEACON_BYTES);
+  const body = debugBody(Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE, Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER, waiting, Math.max(0, BEACON_BYTES - keepaliveBytes)); // the 64 KiB budget is shared with the upload in flight
   const send = () => navigator.sendBeacon("/api/debug-log", new Blob([JSON.stringify(body)], { type: "application/json" }));
   if (!send()) {
     body.log = body.log.slice(Math.ceil(body.log.length / 2)); // halve the entries, newest kept
