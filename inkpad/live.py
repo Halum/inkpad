@@ -227,9 +227,14 @@ class LiveServer:
             seen["pages"] = listed
             member.put(json.dumps({"type": "pages", "pages": listed}))
 
-    def _agent_changed(self, sheet_id: str, state: str) -> None:
+    @staticmethod
+    def _agent_message(state: str, reply: Json | None) -> str:
+        """The agent message; the reply field is there only when the last run left a reply."""
+        return json.dumps({"type": "agent", "state": state, **({"reply": reply} if reply else {})})
+
+    def _agent_changed(self, sheet_id: str, state: str, reply: Json | None) -> None:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
-        text = json.dumps({"type": "agent", "state": state})
+        text = self._agent_message(state, reply)
         with self._hub_lock:
             for member in self._hub.get(sheet_id, ()):
                 member.put(text)
@@ -254,7 +259,7 @@ class LiveServer:
             if pages is not None and first != {"type": "gone"}:
                 member.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
             if self.agent and first != {"type": "gone"}:
-                member.put(json.dumps({"type": "agent", "state": self.agent.state(sheet_id)}))
+                member.put(self._agent_message(*self.agent.status(sheet_id)))
             if first != {"type": "gone"}:
                 self._announce(sheet_id)
         try:
