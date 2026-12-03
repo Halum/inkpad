@@ -11,7 +11,7 @@ Point = list[float]
 # Turning points of a letter, as a share of the letter height below the x-height line
 # (0 = top, 1 = baseline, 1.7 = bottom of the descender of a g). A joined stroke goes
 # from one turning point to the next, one leg each.
-LETTERS = {
+LETTERS: dict[str, list[float]] = {
     "u": [0, 1, 0, 1],
     "n": [1, 0, 1, 0, 1],
     "m": [1, 0, 1, 0, 1, 0, 1],
@@ -41,7 +41,7 @@ def cursive(word: str, x: float, y: float, height: float, step: float) -> list[P
 
 
 def earlier_ink(x: float, y: float, height: float) -> list[Point]:
-    """An earlier stroke of the same line: a small "n" that ends just past x, where the next stroke starts."""
+    """An earlier small "n" that ends just past x, where the next stroke starts."""
     return cursive("n", x - 30, y, height, 11)
 
 
@@ -51,7 +51,7 @@ def word_ink(x: float, y: float, width: float) -> list[Point]:
 
 
 def scratch(x: float, y: float, width: float, legs: int, pitch: float) -> list[Point]:
-    """A fast back-and-forth over a word: legs of width units, pitch units of travel down per leg."""
+    """A fast back-and-forth: legs of width units, pitch units of travel down per leg."""
     pts: list[Point] = []
     for i in range(legs):
         x0, x1 = (x, x + width) if i % 2 == 0 else (x + width, x)

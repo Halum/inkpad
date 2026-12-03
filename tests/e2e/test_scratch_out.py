@@ -129,7 +129,16 @@ def test_small_cursive_next_to_earlier_ink_stays_as_ink(
 
 
 # A real scratch: legs at least as long as a small word is wide, little sideways travel per leg.
-SCRATCHES = [(40, 4, 6), (40, 6, 9), (60, 3, 9), (60, 8, 9), (100, 6, 9), (100, 12, 9), (200, 8, 14), (340, 12, 9)]
+SCRATCHES = [
+    (40, 4, 6),
+    (40, 6, 9),
+    (60, 3, 9),
+    (60, 8, 9),
+    (100, 6, 9),
+    (100, 12, 9),
+    (200, 8, 14),
+    (340, 12, 9),
+]
 
 
 @pytest.mark.parametrize(("width", "pitch", "legs"), SCRATCHES)
