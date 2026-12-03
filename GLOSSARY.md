@@ -55,6 +55,9 @@ Claude reading a sheet's pages and giving feedback on them, in the terminal and 
 **Agent request**:
 A press of Ask Claude, kept as a file in the sheet's requests folder and answered by one agent run that writes marks; a sheet has at most one run at a time, on any device. _Avoid_: Job, task, prompt
 
+**Reply**:
+What the agent printed as its final answer (stdout of the run, at most 2000 characters), plus the reason when the server refused its changes file; kept in the request's result file and, for a sheet's last run, in memory, and sent to every device on the sheet in the `agent` message until the next request. _Avoid_: Response, output, answer (a typed answer is the writer's)
+
 **Agent key**:
 The secret a device enters once to be allowed to send agent requests; the server answers with a device token that lasts three days from its last use. _Avoid_: Password, login
 

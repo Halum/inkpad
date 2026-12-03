@@ -19,6 +19,9 @@ Path("ran.json").write_text(
         }
     )
 )
+if os.environ.get("INKPAD_FAKE_STDOUT"):  # the agent's final answer, as claude -p prints it
+    sys.stdout.write(os.environ["INKPAD_FAKE_STDOUT"])
+    sys.stdout.flush()
 gate = Path(note[5:]) if note.startswith("wait:") else None
 if os.environ.get("INKPAD_FAKE_GATE"):  # the page sends no note: the test names the gate here
     gate = Path(os.environ["INKPAD_FAKE_GATE"])

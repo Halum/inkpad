@@ -1,0 +1,23 @@
+# A debug log for Pencil input, saved on the server
+
+Status: agent decision, awaiting review. Spec: GitHub issue 43; amended by issue 50 (quiet view and flags).
+
+The writer sometimes sees a Pencil stroke vanish on the iPad and cannot say why. The page decides in many places not to draw (a finger in pen mode, the text tool, a pointer id that does not match, a scratch-out), and the browser may also drop events before the page sees them. Without a record the two cannot be told apart.
+
+**The log lives in the page.** A Debug button in the toolbar (off by default, saved per device) turns on an in-memory log of 5000 entries (1000 before the flags amendment) and a small corner panel. Each entry is `{ t, msg }`: a time in ms since page load and a one-line message. Pointer events on a page are logged at the document in the capture phase, so they show even when the page's own handlers never run. The page's own decisions, every early return in the input path, log their reason. Pointermove is never logged one by one (an iPad Pencil sends hundreds a second): the stroke's end line carries the counts, so a stroke whose moves were ignored still shows it. Typed text is logged by length only.
+
+**Saving is a plain HTTP POST.** `POST /api/debug-log` writes `data/debug/<UTC stamp>.json` and keeps the newest 50. It needs no agent key, like the rest of the API, and takes at most 256 KiB. Debug files are the one place where the server deletes without the trash: they are scratch evidence, capped by count, and never hold ink or sheet data.
+
+**Cost.** With Debug off the document listeners return at once and no entry is made. The panel sits over the page's bottom-left corner but ignores pointer events except on its buttons, so writing under it still works.
+
+## Amendment: quiet view and flags (issue 50)
+
+Watching a panel and pressing Save at the right moment breaks the writing. Debug now has two views, saved in `inkpad.debug` as `"1"` (panel) and `"quiet"`. Quiet shows no log lines, only a small bar in the same corner with Flag and Show; logging is identical in both. An older build that only knows `"1"` reads quiet as off, which is accepted.
+
+**A flag marks the moment.** Flag logs `flag <n>` (n counts from 1 per page load) and records `{ n, t, at }`. Ten seconds later the page posts the entries from 30 s before to 10 s after the flag, with `ua`, `viewport`, `started` (the page's wall-clock start) and every flag in that window, trimmed to 240 KiB by dropping the oldest entries. A network error or 5xx is retried twice, 10 s apart; a 4xx is not. When the page is hidden or unloaded, every flag still waiting leaves in one `sendBeacon` (60 KiB of JSON, oldest entries dropped first), so a reload right after a flag does not lose it.
+
+**The server keeps flagged logs apart.** A log with a non-empty `flags` list is written to `data/debug/flags/<UTC stamp>.json`, and that folder keeps its newest 200 files, so a busy session of plain saves cannot push a flagged log out. The 50-file cap of `data/debug` is unchanged.
+
+**Known ceiling.** The memory log drops its oldest entries past 5000. In normal use that is far more than 30 s; a long unbroken burst of input could still push the start of the window out, and the file then simply begins later.
+
+A body carries at most the newest 50 flags of its window (the server refuses more). An upload in flight with a body under 60 KiB uses `keepalive` (one at a time, since browsers share a 64 KiB keepalive budget) and is not beaconed again; the quiet bar can cover part of the last page's footer on a short viewport, which is accepted because the spec forbids shifting pages.

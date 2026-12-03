@@ -31,6 +31,8 @@ log = logging.getLogger("inkpad")
 
 APP_DIR = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 20 * 1024 * 1024
+DEBUG_PATH = "/api/debug-log"
+MAX_DEBUG_BODY = 256 * 1024
 FONT_PATH = "/fonts/" + FONT.name  # the one font file the canvas loads (agent ADR 0024)
 # Types the standard library may not know on every Python version.
 EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-icon"}
@@ -112,6 +114,12 @@ def make_handler(
                 202,
                 {"state": agent.ask(m["sheet"], ctx.headers.get("X-Inkpad-Agent-Token"), b)},
             ),
+            wants_body=True,
+        ),
+        route(
+            "POST",
+            DEBUG_PATH,
+            lambda m, b: (201, store.save_debug_log(b)),
             wants_body=True,
         ),
         route("GET", "/api/folders", lambda m, b: (200, {"folders": store.list_folders()})),
@@ -286,7 +294,7 @@ def make_handler(
                     if not CONTENT_LENGTH_RE.fullmatch(length_header):
                         self._json(400, {"error": "bad Content-Length"})
                         return
-                    if int(length_header) > MAX_BODY:
+                    if int(length_header) > (MAX_DEBUG_BODY if path == DEBUG_PATH else MAX_BODY):
                         self._json(413, {"error": "body too large"})
                         return
                     try:
