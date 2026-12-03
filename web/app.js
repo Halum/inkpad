@@ -695,23 +695,58 @@ window.addEventListener("pagehide", beaconFlags);
 const pageOf = (e) => (e.target instanceof Element ? e.target.closest(".page") : null);
 /** @param {PointerEvent} e */
 function logPointer(e) {
-  const page = debugOn ? pageOf(e) : null;
-  if (!page) return;
+  if (!debugOn) return;
+  const page = pageOf(e);
+  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
+  const rest = `id=${e.pointerId} pressure=${e.pressure.toFixed(2)} primary=${Number(e.isPrimary)} buttons=${e.buttons} on=${on}`;
+  if (!page) {
+    dlog(`${e.type} ${e.pointerType} ${rest} outside-page cx=${Math.round(e.clientX)} cy=${Math.round(e.clientY)}`);
+    return;
+  }
   const rect = page.getBoundingClientRect();
   const at = (/** @type {number} */ v, /** @type {number} */ from, /** @type {number} */ size, /** @type {number} */ units) => Math.round(((v - from) * units * 10) / size) / 10;
   const x = at(e.clientX, rect.left, rect.width, W);
   const y = at(e.clientY, rect.top, rect.height, H);
-  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
   dlog(`${e.type} ${e.pointerType} id=${e.pointerId} pressure=${e.pressure.toFixed(2)} x=${x} y=${y} primary=${Number(e.isPrimary)} buttons=${e.buttons} on=${on}`);
 }
 /** @param {TouchEvent} e */
 function logTouch(e) {
-  if (!debugOn || !pageOf(e)) return;
-  const types = Array.from(e.changedTouches, (t) => ("touchType" in t ? String(t.touchType) : "unknown"));
-  dlog(`${e.type} touches=${e.touches.length} types=${types.join(",")}`);
+  if (!debugOn) return;
+  const types = Array.from(e.changedTouches ?? [], (t) => ("touchType" in t ? String(t.touchType) : "unknown"));
+  const each = Array.from(e.changedTouches ?? [], (t) => `[${"touchType" in t ? String(t.touchType) : "unknown"} r=${Math.round(t.radiusX)}x${Math.round(t.radiusY)} force=${t.force.toFixed(2)} cx=${Math.round(t.clientX)} cy=${Math.round(t.clientY)}]`);
+  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
+  dlog(`${e.type} touches=${e.touches.length} types=${types.join(",")} on=${on}${pageOf(e) ? "" : " outside-page"} ${each.join(" ")}`);
+}
+/** Throttled log of the page list's scroll: one line per 100 ms (the last position is always logged). */
+let scrollTimer = 0;
+let scrollLoggedAt = -Infinity;
+function logScroll() {
+  if (!debugOn) return;
+  const now = performance.now();
+  if (now - scrollLoggedAt >= 100) {
+    scrollLoggedAt = now;
+    dlog(`scroll top=${Math.round(window.scrollY)}`);
+  } else if (!scrollTimer) {
+    scrollTimer = window.setTimeout(() => {
+      scrollTimer = 0;
+      scrollLoggedAt = performance.now();
+      dlog(`scroll top=${Math.round(window.scrollY)}`);
+    }, 100);
+  }
+}
+window.addEventListener("scroll", logScroll, { passive: true });
+/** @type {Record<string, number>} */
+const preventedAt = {};
+/** preventDefault on an input event, logged (one line per event type per 100 ms). @param {Event} e @param {string} why */
+function prevent(e, why) {
+  e.preventDefault();
+  const now = performance.now();
+  if (now - (preventedAt[e.type] ?? -Infinity) < 100) return;
+  preventedAt[e.type] = now;
+  dlog(`preventDefault ${e.type} ${why}`);
 }
 for (const type of ["pointerdown", "pointerup", "pointercancel", "lostpointercapture"]) document.addEventListener(type, (e) => logPointer(/** @type {PointerEvent} */ (e)), true);
-for (const type of ["touchstart", "touchend"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
+for (const type of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
 /** @param {string} state */
 function statusIcon(state) {
   const svg = document.createElementNS(SVG, "svg");
@@ -1073,14 +1108,50 @@ document.addEventListener(
   },
   { capture: true, passive: true },
 );
+/** performance.now() of the last pen pointerdown or pointermove: a pen down this long without a sign of life is stuck. */
+let penSeenAt = -Infinity;
+const STUCK_PEN_MS = 5000;
 document.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "pen") penDown = true;
+  if (e.pointerType === "pen") {
+    penDown = true;
+    penSeenAt = performance.now();
+  }
 }, true);
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "pen" && penDown) penSeenAt = performance.now();
+}, true);
+/** performance.now() of the last Pencil lift. */
+let penUpAt = -Infinity;
 const penLifted = (/** @type {PointerEvent} */ e) => {
-  if (e.pointerType === "pen") penDown = false;
+  if (e.pointerType === "pen") {
+    penDown = false;
+    penUpAt = performance.now();
+  }
 };
+/** A finger that lands while the Pencil is down, or this soon after it lifts, is a palm (agent ADR 0005, amended). */
+const PALM_MS = 600;
+/** The Pencil is down and was seen moving lately, or lifted a moment ago. */
+const penHeld = () => penDown && performance.now() - penSeenAt < STUCK_PEN_MS;
+const penBusy = () => penHeld() || performance.now() - penUpAt < PALM_MS;
+/** Controls where a finger tap must always work: the toolbar, dialogs, panels, buttons and fields. */
+const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog, #bar, #debug, #agent-reply";
+// On the whole document apart from controls, and not passive: a palm in a margin between pages must not
+// start a native scroll that swallows the next stroke, but a tap on Undo right after writing must work.
+document.addEventListener(
+  "touchstart",
+  (e) => {
+    if (!e.cancelable || !penBusy()) return;
+    if (e.target instanceof Element && e.target.closest(TAP_TARGETS)) return;
+    const fingers = Array.from(e.changedTouches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus");
+    if (!fingers.length) return;
+    prevent(e, "palm guard");
+    dlog(`palm guard: finger touchstart ${penDown ? "while the pen is down" : `${Math.round(performance.now() - penUpAt)} ms after the pen lifted`}`);
+  },
+  { capture: true, passive: false },
+);
 document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
+document.addEventListener("lostpointercapture", penLifted, true);
 
 /** @param {Session} s @param {PageState} p */
 function makeLive(s, p) {
@@ -1501,7 +1572,7 @@ function attachDrawing(s, p, el) {
     if (e.pointerType === "touch" && penMode) finger = { id: e.pointerId, x: e.clientX, y: e.clientY };
   });
   el.addEventListener("pointermove", (e) => {
-    if (!finger || e.pointerId !== finger.id || penDown || active) return; // a palm while writing
+    if (!finger || e.pointerId !== finger.id || penHeld() || active) return; // a palm while writing
     window.scrollBy(finger.x - e.clientX, finger.y - e.clientY);
     finger.x = e.clientX;
     finger.y = e.clientY;
@@ -1523,7 +1594,7 @@ function attachDrawing(s, p, el) {
       dlog(`pen down while stroke ${active.stroke?.id ?? "(eraser)"} was still active: ending it first`);
       endStroke();
     }
-    e.preventDefault();
+    prevent(e, "pointerdown (stroke)");
     try {
       el.setPointerCapture(e.pointerId);
     } catch {
@@ -1554,7 +1625,7 @@ function attachDrawing(s, p, el) {
       return;
     }
     moves++;
-    e.preventDefault();
+    prevent(e, "pointermove (stroke)");
     extend(e);
   });
   const endStroke = () => {
@@ -1619,8 +1690,8 @@ function attachDrawing(s, p, el) {
       last[2] = stylus.force;
       pending = false;
     }
-    if (penDown) e.preventDefault();
-    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") e.preventDefault();
+    if (penHeld()) prevent(e, "pen is down");
+    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") prevent(e, "stylus touch");
   };
   el.addEventListener("touchstart", blockStylus, { passive: false });
   el.addEventListener("touchmove", blockStylus, { passive: false });
