@@ -24,7 +24,7 @@ const SCRATCH_AXIS_DEG = 30; // a leg counts as on-axis within this angle of the
 const SCRATCH_AXIS_SHARE = 0.8; // share of legs that must be on-axis
 const SCRATCH_COVER = 0.5; // share of a stroke's points inside the swept box for it to be a target
 const SCRATCH_PAD = 12; // the swept box grows by this much on every side
-const SCRATCH_INK = 0.7; // share of the stroke's own points that must lie inside the padded box of the strokes it erases (issue 53)
+const SCRATCH_INK = 0.3; // share of the stroke's own points that must lie inside the padded box of the strokes it erases (issue 53)
 const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many points, so it stays well under 16 KiB
 
 /** @typedef {"black" | "blue" | "red"} PenColor */
@@ -1143,8 +1143,8 @@ function nearStroke(pt, pts) {
 }
 
 /**
- * @typedef {{ zigzag: boolean, legs: number, meanLeg: number, onAxis: number, ink: number, covered: number, targets: Stroke[] }} ScratchCheck
- * zigzag: pts passed the zigzag rule; covered: strokes the swept box covers; ink: share of pts inside the padded box of those; targets: covered, when ink is high enough.
+ * @typedef {{ zigzag: boolean, legs: number, meanLeg: number, onAxis: number, ink: number, over: number[], covered: number, targets: Stroke[] }} ScratchCheck
+ * zigzag: pts passed the zigzag rule; covered: strokes the swept box covers; ink: share of pts inside the padded box of those; over: how far the stroke's bounding box sticks out of theirs (left, right, top, bottom); targets: covered, when ink is high enough.
  */
 /**
  * Judges a stroke at pen up. targets are the strokes a scratch-out erases: [] when pts is not a zigzag
@@ -1154,7 +1154,7 @@ function nearStroke(pt, pts) {
  */
 function scratchCheck(pts, others) {
   /** @type {ScratchCheck} */
-  const res = { zigzag: false, legs: 0, meanLeg: 0, onAxis: 0, ink: 0, covered: 0, targets: [] };
+  const res = { zigzag: false, legs: 0, meanLeg: 0, onAxis: 0, ink: 0, over: [], covered: 0, targets: [] };
   if (pts.length < 2) return res;
   const n = pts.length;
   const mx = pts.reduce((a, q) => a + (q[0] ?? 0), 0) / n;
@@ -1202,6 +1202,8 @@ function scratchCheck(pts, others) {
   const xs = targets.flatMap((st) => st.points.map((q) => q[0] ?? 0)), ys = targets.flatMap((st) => st.points.map((q) => q[1] ?? 0));
   const [x0, x1, y0, y1] = [Math.min(...xs) - SCRATCH_PAD, Math.max(...xs) + SCRATCH_PAD, Math.min(...ys) - SCRATCH_PAD, Math.max(...ys) + SCRATCH_PAD];
   res.ink = pts.filter((q) => (q[0] ?? 0) >= x0 && (q[0] ?? 0) <= x1 && (q[1] ?? 0) >= y0 && (q[1] ?? 0) <= y1).length / pts.length;
+  const px = pts.map((q) => q[0] ?? 0), py = pts.map((q) => q[1] ?? 0);
+  res.over = [x0 + SCRATCH_PAD - Math.min(...px), Math.max(...px) - (x1 - SCRATCH_PAD), y0 + SCRATCH_PAD - Math.min(...py), Math.max(...py) - (y1 - SCRATCH_PAD)];
   if (res.ink >= SCRATCH_INK) res.targets = targets;
   return res;
 }
@@ -1211,7 +1213,7 @@ function logScratch(id, pts, r) {
   const step = Math.ceil(pts.length / SCRATCH_LOG_POINTS);
   const kept = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map((q) => [Math.round(q[0] ?? 0), Math.round(q[1] ?? 0)]);
   dlog(
-    `scratch-check verdict=${r.targets.length ? "scratch-out" : "ink"} id=${id} legs=${r.legs} meanLeg=${r.meanLeg.toFixed(1)} onAxis=${r.onAxis.toFixed(2)} ink=${r.ink.toFixed(2)} covered=${r.covered} targets=${r.targets.length} points=${pts.length} pts=${JSON.stringify(kept)}`,
+    `scratch-check verdict=${r.targets.length ? "scratch-out" : "ink"} id=${id} legs=${r.legs} meanLeg=${r.meanLeg.toFixed(1)} onAxis=${r.onAxis.toFixed(2)} ink=${r.ink.toFixed(2)} over=${r.over.map(Math.round).join(",")} covered=${r.covered} targets=${r.targets.length} points=${pts.length} pts=${JSON.stringify(kept)}`,
   );
 }
 
