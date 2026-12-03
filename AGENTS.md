@@ -54,7 +54,7 @@ Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; 
 - `GET /api/folders`: `{ folders: [ { id, name, created } ] }`. `GET /api/sheets` rows and the sheet reply also carry `folder` (an id or null).
 - `POST /api/folders` with `{ name }` (1 to 120 characters after trimming): 201 with the folder. `PATCH /api/folders/<id>` with `{ name }`: 200 with the folder. `DELETE /api/folders/<id>`: 200 `{ ok: true }`; the record goes to the trash and its sheets return to the main list, nothing else is deleted.
 - `PUT /api/sheets/<id>/folder` with `{ folder: "<folderId>" | null }`: 200 with the sheet. The key must be present. A move leaves `updated` alone.
-- Page app: the main list shows folders first, then sheets in no folder; a folder opens at `#/folder/<id>` with a Back link; each sheet has a Move button (a dialog with a choice per folder and "No folder"). Other devices see changes on their next list load, not live.
+- Page app: the main list shows folders first, then sheets in no folder; a folder opens at `#/folder/<id>` with a Back link; a sheet's Back link goes to its folder ("Back to <name>") when it has one that exists, else to the main list; each sheet has a Move button (a dialog with a choice per folder and "No folder"). Other devices see changes on their next list load, not live.
 
 ### Ask Claude (HTTP)
 
