@@ -1742,7 +1742,8 @@ function liveSocket(s) {
 
 /** @param {string} id @param {number} token */
 async function showSheet(id, token) {
-  const data = /** @type {SheetReply} */ (await api("GET", "/api/sheets/" + id));
+  const [sheetReply, folderReply] = await Promise.all([api("GET", "/api/sheets/" + id), api("GET", "/api/folders").catch(() => ({ folders: [] }))]);
+  const data = /** @type {SheetReply} */ (sheetReply);
   if (token !== route) return;
   /** @type {Session} */
   const s = {
@@ -1825,9 +1826,7 @@ async function showSheet(id, token) {
   });
 
   // Back goes to the sheet's folder when it has one that still exists, else to the main list.
-  const folders = data.folder ? /** @type {{ folders: FolderRow[] }} */ (await api("GET", "/api/folders").catch(() => ({ folders: [] }))).folders : [];
-  const folder = folders.find((f) => f.id === data.folder);
-  if (token !== route) return;
+  const folder = /** @type {{ folders: FolderRow[] }} */ (folderReply).folders.find((f) => f.id === data.folder);
   const back = h("a", { class: "btn glyph", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
   const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude about this sheet" }, "✦");

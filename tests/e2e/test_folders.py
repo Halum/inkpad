@@ -91,3 +91,15 @@ def test_back_from_a_sheet_in_no_folder_lands_in_the_main_list(page: Page, app: 
     page.goto("/#/sheet/" + sheet["id"])
     page.get_by_role("link", name="Sheets").click()
     expect(page).to_have_url(re.compile(r"#/$"))
+
+
+def test_back_from_a_sheet_whose_folder_was_deleted_lands_in_the_main_list(
+    page: Page, app: App
+) -> None:
+    folder = app.client.post("/api/folders", {"name": "Weg"}).json
+    sheet = app.new_sheet("Gamma")
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    app.client.delete("/api/folders/" + folder["id"])
+    page.goto("/#/sheet/" + sheet["id"])
+    page.get_by_role("link", name="Sheets").click()
+    expect(page).to_have_url(re.compile(r"#/$"))
