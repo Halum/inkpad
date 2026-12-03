@@ -449,13 +449,103 @@ const ICONS = {
   saving: ["M6 12h.01M12 12h.01M18 12h.01"],
   offline: ["M7 18h9.5a3.5 3.5 0 0 0 .9-6.9A5.5 5.5 0 0 0 7.2 9.6 4.2 4.2 0 0 0 7 18z", "M4 4l16 16"],
   warn: ["M12 4l9 16H3z", "M12 10v4M12 17.5h.01"],
+  debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
+
+// ------------------------------------------------------------ debug log (agent ADR 0026)
+
+const DEBUG_KEY = "inkpad.debug";
+const DEBUG_MAX = 1000; // entries kept in memory
+const DEBUG_SHOWN = 15; // lines in the panel
+let debugOn = false;
+try {
+  debugOn = localStorage.getItem(DEBUG_KEY) === "1";
+} catch {
+  /* storage blocked: off */
+}
+/** @type {{ t: number, msg: string }[]} t is ms since the page loaded */
+const debugEntries = [];
+const debugLines = h("pre");
+const debugNote = h("span");
+const debugButtons = ["Copy", "Save", "Clear"].map((name) => h("button", { type: "button" }, name));
+const debugPanel = h("div", { id: "debug", class: debugOn ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, debugNote));
+document.body.append(debugPanel);
+const debugButton = h("button", { type: "button", class: "icon", "aria-label": "Debug", title: "Debug", "aria-pressed": String(debugOn) }, statusIcon("debug"));
+
+/** Add a line to the log while Debug is on. @param {string} msg */
+function dlog(msg) {
+  if (!debugOn) return;
+  debugEntries.push({ t: Math.round(performance.now() * 10) / 10, msg });
+  if (debugEntries.length > DEBUG_MAX) debugEntries.shift();
+  debugLines.textContent = debugEntries.slice(-DEBUG_SHOWN).map(debugLine).join("\n");
+}
+/** @param {{ t: number, msg: string }} e */
+const debugLine = (e) => e.t.toFixed(1) + " " + e.msg;
+
+/** @param {boolean} on */
+function setDebug(on) {
+  debugOn = on;
+  debugPanel.classList.toggle("hidden", !on);
+  debugButton.setAttribute("aria-pressed", String(on));
+  try {
+    if (on) localStorage.setItem(DEBUG_KEY, "1");
+    else localStorage.removeItem(DEBUG_KEY);
+  } catch {
+    /* session only */
+  }
+  dlog("debug on");
+}
+debugButton.addEventListener("click", () => setDebug(!debugOn));
+const [debugCopy, debugSave, debugClear] = debugButtons;
+debugClear?.addEventListener("click", () => {
+  debugEntries.length = 0;
+  debugLines.textContent = "";
+  debugNote.textContent = "";
+});
+debugCopy?.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(debugEntries.map(debugLine).join("\n"));
+    debugNote.textContent = "Copied";
+  } catch {
+    debugNote.textContent = "Copy failed";
+  }
+});
+debugSave?.addEventListener("click", async () => {
+  try {
+    const reply = /** @type {{ file: string }} */ (await api("POST", "/api/debug-log", { log: debugEntries, ua: navigator.userAgent, viewport: { w: window.innerWidth, h: window.innerHeight } }));
+    debugNote.textContent = "Saved " + reply.file;
+  } catch (err) {
+    debugNote.textContent = "Save failed: " + errorText(err);
+  }
+});
+
+/** The page element an input event landed in, if any. @param {Event} e */
+const pageOf = (e) => (e.target instanceof Element ? e.target.closest(".page") : null);
+/** @param {PointerEvent} e */
+function logPointer(e) {
+  const page = debugOn ? pageOf(e) : null;
+  if (!page) return;
+  const rect = page.getBoundingClientRect();
+  const at = (/** @type {number} */ v, /** @type {number} */ from, /** @type {number} */ size, /** @type {number} */ units) => Math.round(((v - from) * units * 10) / size) / 10;
+  const x = at(e.clientX, rect.left, rect.width, W);
+  const y = at(e.clientY, rect.top, rect.height, H);
+  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
+  dlog(`${e.type} ${e.pointerType} id=${e.pointerId} pressure=${e.pressure.toFixed(2)} x=${x} y=${y} primary=${Number(e.isPrimary)} buttons=${e.buttons} on=${on}`);
+}
+/** @param {TouchEvent} e */
+function logTouch(e) {
+  if (!debugOn || !pageOf(e)) return;
+  const types = Array.from(e.changedTouches, (t) => ("touchType" in t ? String(t.touchType) : "unknown"));
+  dlog(`${e.type} touches=${e.touches.length} types=${types.join(",")}`);
+}
+for (const type of ["pointerdown", "pointerup", "pointercancel", "lostpointercapture"]) document.addEventListener(type, (e) => logPointer(/** @type {PointerEvent} */ (e)), true);
+for (const type of ["touchstart", "touchend"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
 /** @param {string} state */
 function statusIcon(state) {
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
-  for (const d of ICONS[state === "saved" || state === "saving" || state === "offline" ? state : "warn"] ?? []) {
+  for (const d of ICONS[state === "saved" || state === "saving" || state === "offline" || state === "debug" ? state : "warn"] ?? []) {
     const path = document.createElementNS(SVG, "path");
     path.setAttribute("d", d);
     svg.append(path);
@@ -579,6 +669,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) =>
 /** @param {Session} s @param {OpMsg} msg */
 function sendOp(s, msg) {
   msg.op = newId();
+  dlog(`op send ${msg.type} op=${msg.op} id=${msg.type === "erase" ? msg.id : msg.stroke.id} ${s.live ? "live" : "socket down, queued"}`);
   queueOf(s.id).set(msg.op, msg);
   persistOp(s.id, msg);
   s.send(msg);
@@ -991,6 +1082,7 @@ function commitText({ s, p, x, y, color, size, old }, text) {
     /** @type {OpMsg} */
     const msg = { type: "add", page: p.id, stroke: item };
     applyOp(p, msg);
+    if (!old || item.id !== old.id) dlog(`text item placed id=${item.id} x=${item.x} y=${item.y} chars=${[...item.text].length}`);
     sendOp(s, msg);
     return msg.op;
   };
@@ -1095,7 +1187,10 @@ function attachDrawing(s, p, el) {
     const t = tap;
     tap = null;
     if (!t || t.id !== e.pointerId || s.tool !== "text") return;
-    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_PX || (e.pointerType === "touch" && e.timeStamp - t.t > TAP_MS)) return;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_PX || (e.pointerType === "touch" && e.timeStamp - t.t > TAP_MS)) {
+      dlog("text tap rejected: moved too far or took too long");
+      return;
+    }
     const rect = el.getBoundingClientRect();
     const pt = [((e.clientX - rect.left) * W) / rect.width, ((e.clientY - rect.top) * H) / rect.height];
     const round = (/** @type {number} */ v) => Math.round(v * 10) / 10;
@@ -1150,8 +1245,14 @@ function attachDrawing(s, p, el) {
     if (!drawFrame) drawFrame = requestAnimationFrame(flushDraw);
   };
 
+  // Counted per stroke for its end line in the debug log.
+  let moves = 0;
+  let ignoredMoves = 0;
+  let coalesced = 0;
+
   /** @param {Stroke} stroke */
   const commit = (stroke) => {
+    dlog(`stroke committed id=${stroke.id} points=${stroke.points.length}`);
     s.undo.push({ type: "add", pageId: p.id, strokes: [stroke] });
     s.redo.length = 0;
     sendOp(s, { type: "add", page: p.id, stroke });
@@ -1164,6 +1265,7 @@ function attachDrawing(s, p, el) {
     if (!cur) return;
     // All coalesced samples share the latest stylus force: touches carry one force per frame.
     const events = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+    coalesced += events.length;
     for (const ev of events.length ? events : [e]) {
       const pt = point(ev);
       const stroke = cur.stroke;
@@ -1208,18 +1310,29 @@ function attachDrawing(s, p, el) {
   el.addEventListener("pointerup", fingerUp);
   el.addEventListener("pointercancel", fingerUp);
   el.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch" || s.tool === "text") return;
+    if (e.pointerType === "touch" || s.tool === "text") {
+      dlog(`pointerdown not drawn: ${e.pointerType === "touch" ? "finger touch" : "text tool"}`);
+      return;
+    }
     // A pen down while a stroke is still active means its pointerup never reached us: commit it.
     // No other early return: before the ink is read or the canvas exists the stroke is still kept
     // (fetchInk re-adds p.active, redraw runs when the canvas appears), never dropped.
-    if (active) endStroke();
+    if (active) {
+      dlog(`pen down while stroke ${active.stroke?.id ?? "(eraser)"} was still active: ending it first`);
+      endStroke();
+    }
     e.preventDefault();
     try {
       el.setPointerCapture(e.pointerId);
     } catch {
       /* synthetic pointers cannot be captured */
+      dlog("setPointerCapture failed");
     }
+    moves = 0;
+    ignoredMoves = 0;
+    coalesced = 0;
     if (s.tool === "eraser") {
+      dlog("erase start tool=eraser");
       active = { id: e.pointerId, stroke: null };
       eraseAt(s, p, point(e));
       return;
@@ -1229,17 +1342,23 @@ function attachDrawing(s, p, el) {
     p.strokes.push(stroke);
     p.active = stroke;
     active = { id: e.pointerId, stroke };
+    dlog(`stroke start id=${stroke.id} tool=${s.tool} penMode=${penMode ? "on" : "off"}`);
     redraw(s, p);
     scheduleDraw();
   });
   el.addEventListener("pointermove", (e) => {
-    if (!active || e.pointerId !== active.id || e.buttons === 0) return;
+    if (!active || e.pointerId !== active.id || e.buttons === 0) {
+      if (active) ignoredMoves++; // another pointer, or no button down
+      return;
+    }
+    moves++;
     e.preventDefault();
     extend(e);
   });
   const endStroke = () => {
     if (!active) return;
     const { stroke } = active;
+    dlog(`${stroke ? "stroke" : "erase"} end id=${stroke?.id ?? "-"} moves=${moves} ignoredMoves=${ignoredMoves} coalesced=${coalesced}`);
     active = null;
     p.active = null;
     cancelAnimationFrame(drawFrame); // the add that follows replaces the provisional stroke
@@ -1247,6 +1366,7 @@ function attachDrawing(s, p, el) {
     if (stroke) {
       const hit = scratchOut ? scratchTargets(stroke.points, /** @type {Stroke[]} */ (p.strokes.filter((x) => x !== stroke && isStroke(x)))) : [];
       if (hit.length) {
+        dlog(`stroke dropped id=${stroke.id} reason=scratch-out targets=${hit.length}`);
         p.strokes.splice(p.strokes.indexOf(stroke), 1); // the scratch itself is never saved
         for (const t of hit) {
           applyOp(p, { type: "erase", page: p.id, id: t.id });
@@ -1261,9 +1381,15 @@ function attachDrawing(s, p, el) {
   };
   /** @param {PointerEvent} e */
   const finish = (e) => {
-    if (!active || e.pointerId !== active.id) return;
+    if (!active || e.pointerId !== active.id) {
+      dlog(`${e.type} ignored: ${active ? `pointer ${e.pointerId} is not the active ${active.id}` : "no active stroke"}`);
+      return;
+    }
     // Android: the browser took the stroke for a pan. Never on iPad, where it means a system gesture.
-    if (e.type === "pointercancel" && e.pointerType === "pen" && !stylusSeen) setPenMode(true);
+    if (e.type === "pointercancel" && e.pointerType === "pen" && !stylusSeen) {
+      dlog("pen pointercancel with no stylus seen: pen mode on");
+      setPenMode(true);
+    }
     endStroke();
   };
   el.addEventListener("pointerup", finish);
@@ -1272,6 +1398,7 @@ function attachDrawing(s, p, el) {
   el.addEventListener("lostpointercapture", (e) => {
     penLifted(e);
     if (active && e.pointerId === active.id) endStroke();
+    else dlog(`lostpointercapture ignored: ${active ? "not the active pointer" : "no active stroke"}`);
   });
 
   // The Pencil must never scroll the page; fingers keep native scrolling. iOS marks stylus touches
@@ -1638,6 +1765,8 @@ function liveSocket(s) {
       if (p.canvas) fetchInk(s, p);
       else p.loaded = false; // read again when it is next shown
     }
+    const waiting = queueOf(s.id).size;
+    if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
   /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string }} msg */
@@ -1648,6 +1777,7 @@ function liveSocket(s) {
     } else if (msg.type === "gone") {
       stop(); // the sheet was deleted: nothing to listen for
     } else if (msg.type === "ack" && msg.op) {
+      dlog(`op ack ${msg.op}`);
       const acked = queueOf(s.id).get(msg.op);
       const held = heldBy(queueOf(s.id), msg.op);
       settle(s.id, msg.op);
@@ -1658,6 +1788,7 @@ function liveSocket(s) {
       refreshStatus();
     } else if (msg.type === "error") {
       // A refusal drops the op; a server failure (retry) keeps it for the next socket open.
+      dlog(`op error ${msg.op ?? "-"} retry=${Boolean(msg.retry)}: ${msg.error ?? "?"}`);
       if (msg.op && queueOf(s.id).has(msg.op)) {
         const refused = queueOf(s.id).get(msg.op);
         if (!msg.retry) {
@@ -1698,6 +1829,7 @@ function liveSocket(s) {
     if (!live() || ws) return;
     const sock = new WebSocket(url);
     ws = sock;
+    sock.onopen = () => dlog("socket open");
     sock.onmessage = (e) => {
       if (ws !== sock || current !== s) return;
       retryMs = 1000; // reset on a message, not on open: a server may accept and close at once
@@ -1712,6 +1844,7 @@ function liveSocket(s) {
     };
     sock.onclose = (e) => {
       if (ws !== sock) return;
+      dlog(`socket close code=${e.code}`);
       ws = null;
       setLive(false);
       if (e.code === 1008) stop(); // the server says this URL is wrong: retrying cannot help
@@ -1832,7 +1965,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, ...(agentOn ? [askSheet] : []), hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton, debugButton), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
