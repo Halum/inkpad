@@ -20,7 +20,7 @@ Watching a panel and pressing Save at the right moment breaks the writing. Debug
 
 **Known ceiling.** The memory log drops its oldest entries past 5000. In normal use that is far more than 30 s; a long unbroken burst of input could still push the start of the window out, and the file then simply begins later.
 
-A body carries at most the newest 50 flags of its window (the server refuses more). An upload in flight with a body under 60 KiB uses `keepalive` (one at a time, since browsers share a 64 KiB keepalive budget) and is not beaconed again; the quiet bar can cover part of the last page's footer on a short viewport, which is accepted because the spec forbids shifting pages.
+A body carries at most the newest 50 flags of its window (the server refuses more). An upload in flight with a body under 60 KiB uses `keepalive` (one at a time, since browsers share a 64 KiB keepalive budget) and is not beaconed again, and the beacon is sized to 60 KiB minus that upload's body, since beacon and keepalive fetches share the browser's 64 KiB budget (issue 55); the quiet bar can cover part of the last page's footer on a short viewport, which is accepted because the spec forbids shifting pages.
 
 ## Amendment: tracing palm scrolls (issue 54)
 
