@@ -108,7 +108,6 @@ button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; s
 #debug pre { margin: 0 0 var(--s2); min-height: calc(15 * 1.35em); font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: hidden; }
 #debug-bar { padding: var(--s1); }
 #debug .row, #debug-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--fs-meta); }
-#debug-bar.hidden { display: none; }
 #debug button, #debug-bar button { pointer-events: auto; min-width: var(--touch); min-height: var(--touch); }
 
 .sheets { list-style: none; margin: 0 auto; padding: 0; max-width: 720px; display: grid; gap: var(--s3); }

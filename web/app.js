@@ -508,6 +508,7 @@ const FLAG_AFTER = 10000; // ms after a flag, also how long the upload waits
 const FLAG_RETRY = 10000; // ms between upload attempts (two retries)
 const FLAG_BYTES = 240 * 1024; // upload size limit
 const BEACON_BYTES = 60 * 1024; // sendBeacon budget is 64 KiB in flight
+const FLAGS_MAX = 50; // the server refuses more flags in one body
 /** @typedef {{ n: number, t: number, at: string }} Flag */
 /** @type {"off" | "panel" | "quiet"} */
 let debugView = "off";
@@ -520,7 +521,8 @@ try {
 let debugOn = debugView !== "off";
 /** @type {{ t: number, msg: string }[]} t is ms since the page loaded */
 const debugEntries = [];
-/** @type {(Flag & { sent: boolean })[]} */
+/** @typedef {Flag & { sent: boolean, busy: boolean, small: boolean }} DebugFlag */
+/** @type {DebugFlag[]} */
 const debugFlags = [];
 let flagCount = 0;
 const debugLines = h("pre");
@@ -530,16 +532,21 @@ const debugButtons = ["Copy", "Save", "Clear", "Flag", "Hide"].map((name) => h("
 const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, debugNote));
 const barFlag = h("button", { type: "button" }, "Flag");
 const barShow = h("button", { type: "button" }, "Show");
-const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "row" : "row hidden" }, barFlag, barShow, barNote);
+const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, barNote);
 document.body.append(debugPanel, debugBar);
 const debugButton = h("button", { type: "button", class: "icon", "aria-label": "Debug", title: "Debug", "aria-pressed": String(debugOn) }, statusIcon("debug"));
 
-/** Add a line to the log while Debug is on. @param {string} msg */
-function dlog(msg) {
-  if (!debugOn) return;
-  debugEntries.push({ t: Math.round(performance.now() * 10) / 10, msg });
+/** Add a line to the log whatever the view. @param {string} msg */
+function logEntry(msg) {
+  const entry = { t: Math.round(performance.now() * 10) / 10, msg };
+  debugEntries.push(entry);
   if (debugEntries.length > DEBUG_MAX) debugEntries.shift();
   debugLines.textContent = debugEntries.slice(-DEBUG_SHOWN).map(debugLine).join("\n");
+  return entry;
+}
+/** Add a line to the log while Debug is on. @param {string} msg */
+function dlog(msg) {
+  if (debugOn) logEntry(msg);
 }
 /** @param {{ t: number, msg: string }} e */
 const debugLine = (e) => e.t.toFixed(1) + " " + e.msg;
@@ -572,7 +579,7 @@ barShow.addEventListener("click", () => setDebugView("panel"));
 debugClear?.addEventListener("click", () => {
   // keep what a flag still waiting for its upload needs
   const waiting = debugFlags.filter((f) => !f.sent);
-  const keep = debugEntries.filter((e) => waiting.some((f) => e.t >= f.t - FLAG_BEFORE && e.t <= f.t + FLAG_AFTER));
+  const keep = debugEntries.filter((e) => waiting.some((f) => inWindow(e.t, f)));
   debugEntries.splice(0, debugEntries.length, ...keep);
   debugLines.textContent = debugEntries.slice(-DEBUG_SHOWN).map(debugLine).join("\n");
   setDebugNote("");
@@ -594,11 +601,16 @@ debugSave?.addEventListener("click", async () => {
   }
 });
 
+/** Is time t inside the window kept around a flag? @param {number} t @param {Flag} flag */
+const inWindow = (t, flag) => t >= flag.t - FLAG_BEFORE && t <= flag.t + FLAG_AFTER;
+/** The newest 50 of these flags, as sent (the server refuses more). @param {Flag[]} flags */
+const flagsOut = (flags) => flags.slice(-FLAGS_MAX).map(({ n, t, at }) => ({ n, t, at }));
+
 /** The JSON of one debug upload: entries in [from, to], newest kept when over the byte limit.
  * @param {number} from @param {number} to @param {Flag[]} flags @param {number} limit */
 function debugBody(from, to, flags, limit) {
   const bytes = (/** @type {unknown} */ v) => new TextEncoder().encode(JSON.stringify(v)).length;
-  const head = { ua: navigator.userAgent, viewport: { w: window.innerWidth, h: window.innerHeight }, started: new Date(performance.timeOrigin).toISOString(), flags };
+  const head = { ua: navigator.userAgent, viewport: { w: window.innerWidth, h: window.innerHeight }, started: new Date(performance.timeOrigin).toISOString(), flags: flagsOut(flags) };
   let room = limit - bytes({ ...head, log: [] });
   const log = [];
   for (let i = debugEntries.length - 1; i >= 0; i--) {
@@ -610,18 +622,23 @@ function debugBody(from, to, flags, limit) {
   }
   return { log, ...head };
 }
-/** @param {Flag} flag */
-const flagWindow = (flag) => debugBody(flag.t - FLAG_BEFORE, flag.t + FLAG_AFTER, debugFlags.filter((f) => f.t >= flag.t - FLAG_BEFORE && f.t <= flag.t + FLAG_AFTER).map(({ n, t, at }) => ({ n, t, at })), FLAG_BYTES);
 
+let keepaliveBusy = false;
 /** Upload one flag's window; a network error or 5xx is retried twice, a 4xx is not.
- * @param {Flag & { sent: boolean }} flag */
+ * @param {DebugFlag} flag */
 async function uploadFlag(flag) {
-  const body = JSON.stringify(flagWindow(flag));
+  const body = JSON.stringify(debugBody(flag.t - FLAG_BEFORE, flag.t + FLAG_AFTER, debugFlags.filter((f) => inWindow(f.t, flag)), FLAG_BYTES));
+  const bytes = new TextEncoder().encode(body).length;
   for (let attempt = 0; attempt < 3 && !flag.sent; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, FLAG_RETRY));
     if (flag.sent) return;
+    // keepalive lets one small upload finish if the page goes away meanwhile; browsers cap all keepalive bodies in flight at 64 KiB together
+    const keepalive = !keepaliveBusy && bytes < BEACON_BYTES;
+    keepaliveBusy ||= keepalive;
+    flag.busy = true;
+    flag.small = keepalive;
     try {
-      const res = await fetch("/api/debug-log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      const res = await fetch("/api/debug-log", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive });
       if (res.ok) {
         flag.sent = true;
         setDebugNote(`Flag ${flag.n} saved`);
@@ -630,6 +647,9 @@ async function uploadFlag(flag) {
       if (res.status < 500) break;
     } catch {
       /* network error: retry */
+    } finally {
+      flag.busy = false;
+      if (keepalive) keepaliveBusy = false;
     }
   }
   if (!flag.sent) {
@@ -640,11 +660,8 @@ async function uploadFlag(flag) {
 
 function pressFlag() {
   const n = ++flagCount;
-  const was = debugOn;
-  debugOn = true; // a flag is logged even when Debug was switched off meanwhile
-  dlog(`flag ${n}`);
-  debugOn = was;
-  const flag = { n, t: /** @type {{ t: number }} */ (debugEntries[debugEntries.length - 1]).t, at: new Date().toISOString(), sent: false };
+  const entry = logEntry(`flag ${n}`);
+  const flag = { n, t: entry.t, at: new Date().toISOString(), sent: false, busy: false, small: false };
   debugFlags.push(flag);
   setDebugNote(`Flag ${n} set`);
   setTimeout(() => {
@@ -656,16 +673,14 @@ barFlag.addEventListener("click", pressFlag);
 
 /** Send every flag still waiting in one beacon when the page goes away. */
 function beaconFlags() {
-  const waiting = debugFlags.filter((f) => !f.sent);
+  // a small upload already in flight carries keepalive and finishes by itself: do not send it twice
+  const waiting = debugFlags.filter((f) => !f.sent && !(f.busy && f.small));
   if (!waiting.length) return;
   for (const f of waiting) f.sent = true;
-  const from = Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE;
-  const to = Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER;
-  const flags = waiting.map(({ n, t, at }) => ({ n, t, at }));
-  let limit = BEACON_BYTES;
-  const send = () => navigator.sendBeacon("/api/debug-log", new Blob([JSON.stringify(debugBody(from, to, flags, limit))], { type: "application/json" }));
+  const body = debugBody(Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE, Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER, waiting, BEACON_BYTES);
+  const send = () => navigator.sendBeacon("/api/debug-log", new Blob([JSON.stringify(body)], { type: "application/json" }));
   if (!send()) {
-    limit = Math.floor(limit / 2); // halve the entries, newest kept
+    body.log = body.log.slice(Math.ceil(body.log.length / 2)); // halve the entries, newest kept
     send();
   }
 }
