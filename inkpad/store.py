@@ -103,6 +103,8 @@ class InkView(TypedDict):
 ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 DEBUG_KEEP = 50  # debug log files kept in data/debug
+DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
+DEBUG_MAX_FLAGS = 50
 PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 COLORS = ("black", "blue", "red")
@@ -197,6 +199,22 @@ def parse_json(raw: bytes) -> object:
         return json.loads(raw, parse_constant=_reject_constant)
     except (ValueError, RecursionError) as exc:
         raise InvalidError("invalid JSON") from exc
+
+
+def _valid_flags(flags: object) -> bool:
+    """A debug flag is { n: whole number >= 1, t: number >= 0, at: string }; extra keys are kept."""
+    if not isinstance(flags, list) or len(flags) > DEBUG_MAX_FLAGS:
+        return False
+    return all(
+        isinstance(f, dict)
+        and _is_number(f.get("n"))
+        and f["n"] >= 1
+        and f["n"] == int(f["n"])
+        and _is_number(f.get("t"))
+        and f["t"] >= 0
+        and isinstance(f.get("at"), str)
+        for f in flags
+    )
 
 
 def _clean_name(name: object) -> str:
@@ -382,12 +400,16 @@ class Store:
             or not isinstance(body.get("viewport"), dict)
         ):
             raise InvalidError("log, ua and viewport are required")
-        folder = self.data / "debug"
+        flags = body.get("flags", [])
+        if not isinstance(body.get("started", ""), str) or not _valid_flags(flags):
+            raise InvalidError("started must be a string and flags a list of at most 50 flags")
+        keep = DEBUG_FLAGS_KEEP if flags else DEBUG_KEEP
+        folder = self.data / "debug" / "flags" if flags else self.data / "debug"
         with self._lock:
-            folder.mkdir(exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
             name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + ".json"
             _atomic_write(folder / name, _dump(body))
-            for old in sorted(folder.glob("*.json"))[:-DEBUG_KEEP]:
+            for old in sorted(folder.glob("*.json"))[:-keep]:
                 old.unlink(missing_ok=True)
             return {"file": name}
 

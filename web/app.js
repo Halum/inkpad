@@ -501,21 +501,37 @@ const ICONS = {
 // ------------------------------------------------------------ debug log (agent ADR 0026)
 
 const DEBUG_KEY = "inkpad.debug";
-const DEBUG_MAX = 1000; // entries kept in memory
+const DEBUG_MAX = 5000; // entries kept in memory (the oldest drop silently)
 const DEBUG_SHOWN = 15; // lines in the panel
-let debugOn = false;
+const FLAG_BEFORE = 30000; // ms of log kept before a flag
+const FLAG_AFTER = 10000; // ms after a flag, also how long the upload waits
+const FLAG_RETRY = 10000; // ms between upload attempts (two retries)
+const FLAG_BYTES = 240 * 1024; // upload size limit
+const BEACON_BYTES = 60 * 1024; // sendBeacon budget is 64 KiB in flight
+/** @typedef {{ n: number, t: number, at: string }} Flag */
+/** @type {"off" | "panel" | "quiet"} */
+let debugView = "off";
 try {
-  debugOn = localStorage.getItem(DEBUG_KEY) === "1";
+  const saved = localStorage.getItem(DEBUG_KEY);
+  debugView = saved === "1" ? "panel" : saved === "quiet" ? "quiet" : "off";
 } catch {
   /* storage blocked: off */
 }
+let debugOn = debugView !== "off";
 /** @type {{ t: number, msg: string }[]} t is ms since the page loaded */
 const debugEntries = [];
+/** @type {(Flag & { sent: boolean })[]} */
+const debugFlags = [];
+let flagCount = 0;
 const debugLines = h("pre");
-const debugNote = h("span");
-const debugButtons = ["Copy", "Save", "Clear"].map((name) => h("button", { type: "button" }, name));
-const debugPanel = h("div", { id: "debug", class: debugOn ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, debugNote));
-document.body.append(debugPanel);
+const debugNote = h("span", { "aria-live": "polite" });
+const barNote = h("span", { "aria-live": "polite" });
+const debugButtons = ["Copy", "Save", "Clear", "Flag", "Hide"].map((name) => h("button", { type: "button" }, name));
+const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, debugNote));
+const barFlag = h("button", { type: "button" }, "Flag");
+const barShow = h("button", { type: "button" }, "Show");
+const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "row" : "row hidden" }, barFlag, barShow, barNote);
+document.body.append(debugPanel, debugBar);
 const debugButton = h("button", { type: "button", class: "icon", "aria-label": "Debug", title: "Debug", "aria-pressed": String(debugOn) }, statusIcon("debug"));
 
 /** Add a line to the log while Debug is on. @param {string} msg */
@@ -527,43 +543,136 @@ function dlog(msg) {
 }
 /** @param {{ t: number, msg: string }} e */
 const debugLine = (e) => e.t.toFixed(1) + " " + e.msg;
+/** @param {string} text */
+function setDebugNote(text) {
+  debugNote.textContent = text;
+  barNote.textContent = text;
+}
 
-/** @param {boolean} on */
-function setDebug(on) {
-  debugOn = on;
-  debugPanel.classList.toggle("hidden", !on);
-  debugButton.setAttribute("aria-pressed", String(on));
+/** @param {"off" | "panel" | "quiet"} view */
+function setDebugView(view) {
+  const wasOn = debugOn;
+  debugView = view;
+  debugOn = view !== "off";
+  debugPanel.classList.toggle("hidden", view !== "panel");
+  debugBar.classList.toggle("hidden", view !== "quiet");
+  debugButton.setAttribute("aria-pressed", String(debugOn));
   try {
-    if (on) localStorage.setItem(DEBUG_KEY, "1");
-    else localStorage.removeItem(DEBUG_KEY);
+    if (view === "off") localStorage.removeItem(DEBUG_KEY);
+    else localStorage.setItem(DEBUG_KEY, view === "quiet" ? "quiet" : "1");
   } catch {
     /* session only */
   }
-  dlog("debug on");
+  if (debugOn && !wasOn) dlog("debug on");
 }
-debugButton.addEventListener("click", () => setDebug(!debugOn));
-const [debugCopy, debugSave, debugClear] = debugButtons;
+debugButton.addEventListener("click", () => setDebugView(debugOn ? "off" : "panel"));
+const [debugCopy, debugSave, debugClear, debugFlag, debugHide] = debugButtons;
+debugHide?.addEventListener("click", () => setDebugView("quiet"));
+barShow.addEventListener("click", () => setDebugView("panel"));
 debugClear?.addEventListener("click", () => {
-  debugEntries.length = 0;
-  debugLines.textContent = "";
-  debugNote.textContent = "";
+  // keep what a flag still waiting for its upload needs
+  const waiting = debugFlags.filter((f) => !f.sent);
+  const keep = debugEntries.filter((e) => waiting.some((f) => e.t >= f.t - FLAG_BEFORE && e.t <= f.t + FLAG_AFTER));
+  debugEntries.splice(0, debugEntries.length, ...keep);
+  debugLines.textContent = debugEntries.slice(-DEBUG_SHOWN).map(debugLine).join("\n");
+  setDebugNote("");
 });
 debugCopy?.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(debugEntries.map(debugLine).join("\n"));
-    debugNote.textContent = "Copied";
+    setDebugNote("Copied");
   } catch {
-    debugNote.textContent = "Copy failed";
+    setDebugNote("Copy failed");
   }
 });
 debugSave?.addEventListener("click", async () => {
   try {
     const reply = /** @type {{ file: string }} */ (await api("POST", "/api/debug-log", { log: debugEntries, ua: navigator.userAgent, viewport: { w: window.innerWidth, h: window.innerHeight } }));
-    debugNote.textContent = "Saved " + reply.file;
+    setDebugNote("Saved " + reply.file);
   } catch (err) {
-    debugNote.textContent = "Save failed: " + errorText(err);
+    setDebugNote("Save failed: " + errorText(err));
   }
 });
+
+/** The JSON of one debug upload: entries in [from, to], newest kept when over the byte limit.
+ * @param {number} from @param {number} to @param {Flag[]} flags @param {number} limit */
+function debugBody(from, to, flags, limit) {
+  const bytes = (/** @type {unknown} */ v) => new TextEncoder().encode(JSON.stringify(v)).length;
+  const head = { ua: navigator.userAgent, viewport: { w: window.innerWidth, h: window.innerHeight }, started: new Date(performance.timeOrigin).toISOString(), flags };
+  let room = limit - bytes({ ...head, log: [] });
+  const log = [];
+  for (let i = debugEntries.length - 1; i >= 0; i--) {
+    const e = /** @type {{ t: number, msg: string }} */ (debugEntries[i]);
+    if (e.t > to || e.t < from) continue;
+    room -= bytes(e) + 1;
+    if (room < 0) break;
+    log.unshift(e);
+  }
+  return { log, ...head };
+}
+/** @param {Flag} flag */
+const flagWindow = (flag) => debugBody(flag.t - FLAG_BEFORE, flag.t + FLAG_AFTER, debugFlags.filter((f) => f.t >= flag.t - FLAG_BEFORE && f.t <= flag.t + FLAG_AFTER).map(({ n, t, at }) => ({ n, t, at })), FLAG_BYTES);
+
+/** Upload one flag's window; a network error or 5xx is retried twice, a 4xx is not.
+ * @param {Flag & { sent: boolean }} flag */
+async function uploadFlag(flag) {
+  const body = JSON.stringify(flagWindow(flag));
+  for (let attempt = 0; attempt < 3 && !flag.sent; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, FLAG_RETRY));
+    if (flag.sent) return;
+    try {
+      const res = await fetch("/api/debug-log", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (res.ok) {
+        flag.sent = true;
+        setDebugNote(`Flag ${flag.n} saved`);
+        return;
+      }
+      if (res.status < 500) break;
+    } catch {
+      /* network error: retry */
+    }
+  }
+  if (!flag.sent) {
+    flag.sent = true;
+    setDebugNote(`Flag ${flag.n} not saved`);
+  }
+}
+
+function pressFlag() {
+  const n = ++flagCount;
+  const was = debugOn;
+  debugOn = true; // a flag is logged even when Debug was switched off meanwhile
+  dlog(`flag ${n}`);
+  debugOn = was;
+  const flag = { n, t: /** @type {{ t: number }} */ (debugEntries[debugEntries.length - 1]).t, at: new Date().toISOString(), sent: false };
+  debugFlags.push(flag);
+  setDebugNote(`Flag ${n} set`);
+  setTimeout(() => {
+    if (!flag.sent) void uploadFlag(flag);
+  }, FLAG_AFTER);
+}
+debugFlag?.addEventListener("click", pressFlag);
+barFlag.addEventListener("click", pressFlag);
+
+/** Send every flag still waiting in one beacon when the page goes away. */
+function beaconFlags() {
+  const waiting = debugFlags.filter((f) => !f.sent);
+  if (!waiting.length) return;
+  for (const f of waiting) f.sent = true;
+  const from = Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE;
+  const to = Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER;
+  const flags = waiting.map(({ n, t, at }) => ({ n, t, at }));
+  let limit = BEACON_BYTES;
+  const send = () => navigator.sendBeacon("/api/debug-log", new Blob([JSON.stringify(debugBody(from, to, flags, limit))], { type: "application/json" }));
+  if (!send()) {
+    limit = Math.floor(limit / 2); // halve the entries, newest kept
+    send();
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") beaconFlags();
+});
+window.addEventListener("pagehide", beaconFlags);
 
 /** The page element an input event landed in, if any. @param {Event} e */
 const pageOf = (e) => (e.target instanceof Element ? e.target.closest(".page") : null);

@@ -1,4 +1,4 @@
-"""Seam: POST /api/debug-log saves the page's input log as a file under data/debug."""
+"""Seam: POST /api/debug-log saves the input log under data/debug, flagged logs under flags/."""
 
 import json
 from typing import Any
@@ -59,3 +59,61 @@ def test_only_the_newest_50_files_are_kept(app: App) -> None:
     names = [app.client.post("/api/debug-log", BODY).json["file"] for _ in range(53)]
     assert len(set(names)) == 53
     assert files(app) == sorted(names)[-50:]
+
+
+FLAG: dict[str, Any] = {"n": 1, "t": 5000.5, "at": "2026-12-03T10:00:00.000Z", "extra": "kept"}
+
+
+def flag_files(app: App) -> list[str]:
+    folder = app.data / "debug" / "flags"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def test_a_log_with_flags_is_saved_under_flags(app: App) -> None:
+    body = {**BODY, "started": "2026-12-03T09:59:00.000Z", "flags": [FLAG]}
+    reply = app.client.post("/api/debug-log", body)
+    assert reply.status == 201, reply.body
+    name = reply.json["file"]
+    assert flag_files(app) == [name]
+    assert files(app) == ["flags"]  # nothing else in data/debug
+    assert json.loads((app.data / "debug" / "flags" / name).read_text("utf-8")) == body
+
+
+def test_no_flags_or_an_empty_list_changes_nothing(app: App) -> None:
+    plain = app.client.post("/api/debug-log", BODY).json["file"]
+    empty = app.client.post("/api/debug-log", {**BODY, "flags": [], "started": "x"}).json["file"]
+    assert files(app) == sorted([plain, empty])
+    assert flag_files(app) == []
+
+
+def test_only_the_newest_200_flag_files_are_kept(app: App) -> None:
+    folder = app.data / "debug" / "flags"
+    folder.mkdir(parents=True)
+    old = [f"2020010{i // 100}T{i % 100:06d}000000Z.json" for i in range(200)]
+    for name in old:
+        (folder / name).write_text("{}", "utf-8")
+    (app.data / "debug" / "20200101T000000000000Z.json").write_text("{}", "utf-8")
+    new = app.client.post("/api/debug-log", {**BODY, "flags": [FLAG]}).json["file"]
+    assert flag_files(app) == sorted([*old[1:], new])
+    assert len(flag_files(app)) == 200
+    assert (app.data / "debug" / "20200101T000000000000Z.json").exists()  # own cap
+
+
+def test_bad_flags_answer_400(app: App) -> None:
+    def post(flags: object, **more: object) -> int:
+        return app.client.post("/api/debug-log", {**BODY, "flags": flags, **more}).status
+
+    assert post("x") == 400
+    assert post([1]) == 400
+    assert post([{**FLAG, "n": True}]) == 400
+    assert post([{**FLAG, "n": 0}]) == 400
+    assert post([{**FLAG, "n": 1.5}]) == 400
+    assert post([{**FLAG, "t": -1}]) == 400
+    assert post([{**FLAG, "t": False}]) == 400
+    assert post([{**FLAG, "t": "5"}]) == 400
+    assert post([{**FLAG, "at": 3}]) == 400
+    assert post([{"n": 1, "t": 1}]) == 400
+    assert post([FLAG] * 51) == 400
+    assert post([FLAG] * 50) == 201
+    assert post([FLAG], started=3) == 400
+    assert len(flag_files(app)) == 1
