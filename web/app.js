@@ -24,6 +24,8 @@ const SCRATCH_AXIS_DEG = 30; // a leg counts as on-axis within this angle of the
 const SCRATCH_AXIS_SHARE = 0.8; // share of legs that must be on-axis
 const SCRATCH_COVER = 0.5; // share of a stroke's points inside the swept box for it to be a target
 const SCRATCH_PAD = 12; // the swept box grows by this much on every side
+const SCRATCH_INK = 0.3; // share of the stroke's own points that must lie inside the padded box of the strokes it erases (issue 53)
+const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many points, so it stays well under 16 KiB
 
 /** @typedef {"black" | "blue" | "red"} PenColor */
 /** @typedef {{ id: string, kind?: "stroke", color: PenColor, width: number, points: number[][] }} Stroke */
@@ -507,7 +509,7 @@ const FLAG_BEFORE = 30000; // ms of log kept before a flag
 const FLAG_AFTER = 10000; // ms after a flag, also how long the upload waits
 const FLAG_RETRY = 10000; // ms between upload attempts (two retries)
 const FLAG_BYTES = 240 * 1024; // upload size limit
-const BEACON_BYTES = 60 * 1024; // sendBeacon budget is 64 KiB in flight
+const BEACON_BYTES = 60 * 1024; // sendBeacon budget: 64 KiB in flight, shared with keepalive fetches (issue 55)
 const FLAGS_MAX = 50; // the server refuses more flags in one body
 /** @typedef {{ n: number, t: number, at: string }} Flag */
 /** @type {"off" | "panel" | "quiet"} */
@@ -623,7 +625,7 @@ function debugBody(from, to, flags, limit) {
   return { log, ...head };
 }
 
-let keepaliveBusy = false;
+let keepaliveBytes = 0; // body bytes of the one keepalive upload in flight, 0 when none
 /** Upload one flag's window; a network error or 5xx is retried twice, a 4xx is not.
  * @param {DebugFlag} flag */
 async function uploadFlag(flag) {
@@ -633,8 +635,8 @@ async function uploadFlag(flag) {
     if (attempt) await new Promise((r) => setTimeout(r, FLAG_RETRY));
     if (flag.sent) return;
     // keepalive lets one small upload finish if the page goes away meanwhile; browsers cap all keepalive bodies in flight at 64 KiB together
-    const keepalive = !keepaliveBusy && bytes < BEACON_BYTES;
-    keepaliveBusy ||= keepalive;
+    const keepalive = !keepaliveBytes && bytes < BEACON_BYTES;
+    if (keepalive) keepaliveBytes = bytes;
     flag.busy = true;
     flag.small = keepalive;
     try {
@@ -649,7 +651,7 @@ async function uploadFlag(flag) {
       /* network error: retry */
     } finally {
       flag.busy = false;
-      if (keepalive) keepaliveBusy = false;
+      if (keepalive) keepaliveBytes = 0;
     }
   }
   if (!flag.sent) {
@@ -677,7 +679,7 @@ function beaconFlags() {
   const waiting = debugFlags.filter((f) => !f.sent && !(f.busy && f.small));
   if (!waiting.length) return;
   for (const f of waiting) f.sent = true;
-  const body = debugBody(Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE, Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER, waiting, BEACON_BYTES);
+  const body = debugBody(Math.min(...waiting.map((f) => f.t)) - FLAG_BEFORE, Math.max(...waiting.map((f) => f.t)) + FLAG_AFTER, waiting, Math.max(0, BEACON_BYTES - keepaliveBytes)); // the 64 KiB budget is shared with the upload in flight
   const send = () => navigator.sendBeacon("/api/debug-log", new Blob([JSON.stringify(body)], { type: "application/json" }));
   if (!send()) {
     body.log = body.log.slice(Math.ceil(body.log.length / 2)); // halve the entries, newest kept
@@ -693,23 +695,58 @@ window.addEventListener("pagehide", beaconFlags);
 const pageOf = (e) => (e.target instanceof Element ? e.target.closest(".page") : null);
 /** @param {PointerEvent} e */
 function logPointer(e) {
-  const page = debugOn ? pageOf(e) : null;
-  if (!page) return;
+  if (!debugOn) return;
+  const page = pageOf(e);
+  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
+  const rest = `id=${e.pointerId} pressure=${e.pressure.toFixed(2)} primary=${Number(e.isPrimary)} buttons=${e.buttons} on=${on}`;
+  if (!page) {
+    dlog(`${e.type} ${e.pointerType} ${rest} outside-page cx=${Math.round(e.clientX)} cy=${Math.round(e.clientY)}`);
+    return;
+  }
   const rect = page.getBoundingClientRect();
   const at = (/** @type {number} */ v, /** @type {number} */ from, /** @type {number} */ size, /** @type {number} */ units) => Math.round(((v - from) * units * 10) / size) / 10;
   const x = at(e.clientX, rect.left, rect.width, W);
   const y = at(e.clientY, rect.top, rect.height, H);
-  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
   dlog(`${e.type} ${e.pointerType} id=${e.pointerId} pressure=${e.pressure.toFixed(2)} x=${x} y=${y} primary=${Number(e.isPrimary)} buttons=${e.buttons} on=${on}`);
 }
 /** @param {TouchEvent} e */
 function logTouch(e) {
-  if (!debugOn || !pageOf(e)) return;
-  const types = Array.from(e.changedTouches, (t) => ("touchType" in t ? String(t.touchType) : "unknown"));
-  dlog(`${e.type} touches=${e.touches.length} types=${types.join(",")}`);
+  if (!debugOn) return;
+  const types = Array.from(e.changedTouches ?? [], (t) => ("touchType" in t ? String(t.touchType) : "unknown"));
+  const each = Array.from(e.changedTouches ?? [], (t) => `[${"touchType" in t ? String(t.touchType) : "unknown"} r=${Math.round(t.radiusX)}x${Math.round(t.radiusY)} force=${t.force.toFixed(2)} cx=${Math.round(t.clientX)} cy=${Math.round(t.clientY)}]`);
+  const on = e.target instanceof Element ? e.target.tagName.toLowerCase() : "?";
+  dlog(`${e.type} touches=${e.touches.length} types=${types.join(",")} on=${on}${pageOf(e) ? "" : " outside-page"} ${each.join(" ")}`);
+}
+/** Throttled log of the page list's scroll: one line per 100 ms (the last position is always logged). */
+let scrollTimer = 0;
+let scrollLoggedAt = -Infinity;
+function logScroll() {
+  if (!debugOn) return;
+  const now = performance.now();
+  if (now - scrollLoggedAt >= 100) {
+    scrollLoggedAt = now;
+    dlog(`scroll top=${Math.round(window.scrollY)}`);
+  } else if (!scrollTimer) {
+    scrollTimer = window.setTimeout(() => {
+      scrollTimer = 0;
+      scrollLoggedAt = performance.now();
+      dlog(`scroll top=${Math.round(window.scrollY)}`);
+    }, 100);
+  }
+}
+window.addEventListener("scroll", logScroll, { passive: true });
+/** @type {Record<string, number>} */
+const preventedAt = {};
+/** preventDefault on an input event, logged (one line per event type per 100 ms). @param {Event} e @param {string} why */
+function prevent(e, why) {
+  e.preventDefault();
+  const now = performance.now();
+  if (now - (preventedAt[e.type] ?? -Infinity) < 100) return;
+  preventedAt[e.type] = now;
+  dlog(`preventDefault ${e.type} ${why}`);
 }
 for (const type of ["pointerdown", "pointerup", "pointercancel", "lostpointercapture"]) document.addEventListener(type, (e) => logPointer(/** @type {PointerEvent} */ (e)), true);
-for (const type of ["touchstart", "touchend"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
+for (const type of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
 /** @param {string} state */
 function statusIcon(state) {
   const svg = document.createElementNS(SVG, "svg");
@@ -1071,14 +1108,50 @@ document.addEventListener(
   },
   { capture: true, passive: true },
 );
+/** performance.now() of the last pen pointerdown or pointermove: a pen down this long without a sign of life is stuck. */
+let penSeenAt = -Infinity;
+const STUCK_PEN_MS = 5000;
 document.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "pen") penDown = true;
+  if (e.pointerType === "pen") {
+    penDown = true;
+    penSeenAt = performance.now();
+  }
 }, true);
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "pen" && penDown) penSeenAt = performance.now();
+}, true);
+/** performance.now() of the last Pencil lift. */
+let penUpAt = -Infinity;
 const penLifted = (/** @type {PointerEvent} */ e) => {
-  if (e.pointerType === "pen") penDown = false;
+  if (e.pointerType === "pen") {
+    penDown = false;
+    penUpAt = performance.now();
+  }
 };
+/** A finger that lands while the Pencil is down, or this soon after it lifts, is a palm (agent ADR 0005, amended). */
+const PALM_MS = 600;
+/** The Pencil is down and was seen moving lately, or lifted a moment ago. */
+const penHeld = () => penDown && performance.now() - penSeenAt < STUCK_PEN_MS;
+const penBusy = () => penHeld() || performance.now() - penUpAt < PALM_MS;
+/** Controls where a finger tap must always work: the toolbar, dialogs, panels, buttons and fields. */
+const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog, #bar, #debug, #agent-reply";
+// On the whole document apart from controls, and not passive: a palm in a margin between pages must not
+// start a native scroll that swallows the next stroke, but a tap on Undo right after writing must work.
+document.addEventListener(
+  "touchstart",
+  (e) => {
+    if (!e.cancelable || !penBusy()) return;
+    if (e.target instanceof Element && e.target.closest(TAP_TARGETS)) return;
+    const fingers = Array.from(e.changedTouches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus");
+    if (!fingers.length) return;
+    prevent(e, "palm guard");
+    dlog(`palm guard: finger touchstart ${penDown ? "while the pen is down" : `${Math.round(performance.now() - penUpAt)} ms after the pen lifted`}`);
+  },
+  { capture: true, passive: false },
+);
 document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
+document.addEventListener("lostpointercapture", penLifted, true);
 
 /** @param {Session} s @param {PageState} p */
 function makeLive(s, p) {
@@ -1141,12 +1214,19 @@ function nearStroke(pt, pts) {
 }
 
 /**
- * The strokes a scratch-out erases: [] when pts is not a zigzag along one axis or covers no ink.
- * @param {number[][]} pts @param {Stroke[]} others
- * @returns {Stroke[]}
+ * @typedef {{ zigzag: boolean, legs: number, meanLeg: number, onAxis: number, ink: number, over: number[], covered: number, targets: Stroke[] }} ScratchCheck
+ * zigzag: pts passed the zigzag rule; covered: strokes the swept box covers; ink: share of pts inside the padded box of those; over: how far the stroke's bounding box sticks out of theirs (left, right, top, bottom); targets: covered, when ink is high enough.
  */
-function scratchTargets(pts, others) {
-  if (pts.length < 2) return [];
+/**
+ * Judges a stroke at pen up. targets are the strokes a scratch-out erases: [] when pts is not a zigzag
+ * along one axis, covers no ink, or lies mostly off the ink it covers (writing that runs on past the last letter).
+ * @param {number[][]} pts @param {Stroke[]} others
+ * @returns {ScratchCheck}
+ */
+function scratchCheck(pts, others) {
+  /** @type {ScratchCheck} */
+  const res = { zigzag: false, legs: 0, meanLeg: 0, onAxis: 0, ink: 0, over: [], covered: 0, targets: [] };
+  if (pts.length < 2) return res;
   const n = pts.length;
   const mx = pts.reduce((a, q) => a + (q[0] ?? 0), 0) / n;
   const my = pts.reduce((a, q) => a + (q[1] ?? 0), 0) / n;
@@ -1172,18 +1252,40 @@ function scratchTargets(pts, others) {
     }
   }
   legs.push([(ext[0] ?? 0) - (from[0] ?? 0), (ext[1] ?? 0) - (from[1] ?? 0)]);
-  if (legs.length < SCRATCH_MIN_LEGS) return [];
-  if (legs.reduce((s, [x = 0, y = 0]) => s + Math.hypot(x, y), 0) < SCRATCH_MIN_MEAN_LEG * legs.length) return []; // handwriting, not a scratch
+  if (legs.length < SCRATCH_MIN_LEGS) return res;
+  const total = legs.reduce((s, [x = 0, y = 0]) => s + Math.hypot(x, y), 0);
   const cos = Math.cos((SCRATCH_AXIS_DEG * Math.PI) / 180);
   const onAxis = legs.filter(([x = 0, y = 0]) => Math.abs(x * ux + y * uy) >= cos * Math.hypot(x, y)).length;
-  if (onAxis < SCRATCH_AXIS_SHARE * legs.length) return [];
+  Object.assign(res, { legs: legs.length, meanLeg: total / legs.length, onAxis: onAxis / legs.length });
+  if (total < SCRATCH_MIN_MEAN_LEG * legs.length) return res; // handwriting, not a scratch
+  if (onAxis < SCRATCH_AXIS_SHARE * legs.length) return res;
+  res.zigzag = true;
   const a = pts.map(along), c = pts.map(across);
   const [a0, a1] = [Math.min(...a) - SCRATCH_PAD, Math.max(...a) + SCRATCH_PAD];
   const [c0, c1] = [Math.min(...c) - SCRATCH_PAD, Math.max(...c) + SCRATCH_PAD];
-  return others.filter((st) => {
+  const targets = others.filter((st) => {
     const inside = st.points.filter((q) => along(q) >= a0 && along(q) <= a1 && across(q) >= c0 && across(q) <= c1).length;
     return inside >= SCRATCH_COVER * st.points.length;
   });
+  res.covered = targets.length;
+  if (!targets.length) return res;
+  // A scratch lands on ink: most of its own points lie in the padded box of what it would erase.
+  const xs = targets.flatMap((st) => st.points.map((q) => q[0] ?? 0)), ys = targets.flatMap((st) => st.points.map((q) => q[1] ?? 0));
+  const [x0, x1, y0, y1] = [Math.min(...xs) - SCRATCH_PAD, Math.max(...xs) + SCRATCH_PAD, Math.min(...ys) - SCRATCH_PAD, Math.max(...ys) + SCRATCH_PAD];
+  res.ink = pts.filter((q) => (q[0] ?? 0) >= x0 && (q[0] ?? 0) <= x1 && (q[1] ?? 0) >= y0 && (q[1] ?? 0) <= y1).length / pts.length;
+  const px = pts.map((q) => q[0] ?? 0), py = pts.map((q) => q[1] ?? 0);
+  res.over = [x0 + SCRATCH_PAD - Math.min(...px), Math.max(...px) - (x1 - SCRATCH_PAD), y0 + SCRATCH_PAD - Math.min(...py), Math.max(...py) - (y1 - SCRATCH_PAD)];
+  if (res.ink >= SCRATCH_INK) res.targets = targets;
+  return res;
+}
+
+/** One debug line for a stroke that passed the zigzag rule: its verdict, metrics and points (whole units, thinned to SCRATCH_LOG_POINTS). @param {string} id @param {number[][]} pts @param {ScratchCheck} r */
+function logScratch(id, pts, r) {
+  const step = Math.ceil(pts.length / SCRATCH_LOG_POINTS);
+  const kept = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map((q) => [Math.round(q[0] ?? 0), Math.round(q[1] ?? 0)]);
+  dlog(
+    `scratch-check verdict=${r.targets.length ? "scratch-out" : "ink"} id=${id} legs=${r.legs} meanLeg=${r.meanLeg.toFixed(1)} onAxis=${r.onAxis.toFixed(2)} ink=${r.ink.toFixed(2)} over=${r.over.map(Math.round).join(",")} covered=${r.covered} targets=${r.targets.length} points=${pts.length} pts=${JSON.stringify(kept)}`,
+  );
 }
 
 /** @param {Session} s @param {PageState} p @param {number[]} pt */
@@ -1470,7 +1572,7 @@ function attachDrawing(s, p, el) {
     if (e.pointerType === "touch" && penMode) finger = { id: e.pointerId, x: e.clientX, y: e.clientY };
   });
   el.addEventListener("pointermove", (e) => {
-    if (!finger || e.pointerId !== finger.id || penDown || active) return; // a palm while writing
+    if (!finger || e.pointerId !== finger.id || penHeld() || active) return; // a palm while writing
     window.scrollBy(finger.x - e.clientX, finger.y - e.clientY);
     finger.x = e.clientX;
     finger.y = e.clientY;
@@ -1492,7 +1594,7 @@ function attachDrawing(s, p, el) {
       dlog(`pen down while stroke ${active.stroke?.id ?? "(eraser)"} was still active: ending it first`);
       endStroke();
     }
-    e.preventDefault();
+    prevent(e, "pointerdown (stroke)");
     try {
       el.setPointerCapture(e.pointerId);
     } catch {
@@ -1523,7 +1625,7 @@ function attachDrawing(s, p, el) {
       return;
     }
     moves++;
-    e.preventDefault();
+    prevent(e, "pointermove (stroke)");
     extend(e);
   });
   const endStroke = () => {
@@ -1535,7 +1637,9 @@ function attachDrawing(s, p, el) {
     cancelAnimationFrame(drawFrame); // the add that follows replaces the provisional stroke
     drawFrame = 0;
     if (stroke) {
-      const hit = scratchOut ? scratchTargets(stroke.points, /** @type {Stroke[]} */ (p.strokes.filter((x) => x !== stroke && isStroke(x)))) : [];
+      const check = scratchOut ? scratchCheck(stroke.points, /** @type {Stroke[]} */ (p.strokes.filter((x) => x !== stroke && isStroke(x)))) : null;
+      if (check?.zigzag && debugOn) logScratch(stroke.id, stroke.points, check);
+      const hit = check?.targets ?? [];
       if (hit.length) {
         dlog(`stroke dropped id=${stroke.id} reason=scratch-out targets=${hit.length}`);
         p.strokes.splice(p.strokes.indexOf(stroke), 1); // the scratch itself is never saved
@@ -1586,8 +1690,8 @@ function attachDrawing(s, p, el) {
       last[2] = stylus.force;
       pending = false;
     }
-    if (penDown) e.preventDefault();
-    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") e.preventDefault();
+    if (penHeld()) prevent(e, "pen is down");
+    for (const t of Array.from(e.touches)) if ("touchType" in t && t.touchType === "stylus") prevent(e, "stylus touch");
   };
   el.addEventListener("touchstart", blockStylus, { passive: false });
   el.addEventListener("touchmove", blockStylus, { passive: false });
