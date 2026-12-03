@@ -69,3 +69,25 @@ def test_folder_rename_and_new_sheet_inside(page: Page, app: App) -> None:
 def test_a_deleted_folder_url_goes_back_to_the_list(page: Page, app: App) -> None:
     page.goto("/#/folder/0123456789ab")
     expect(page).to_have_url(re.compile(r"#/$"))
+
+
+def test_back_from_a_sheet_in_a_folder_lands_in_that_folder(page: Page, app: App) -> None:
+    folder = app.client.post("/api/folders", {"name": "Deutsch"}).json
+    inside = app.new_sheet("Alpha")
+    app.new_sheet("Beta")
+    moved = app.client.put(f"/api/sheets/{inside['id']}/folder", {"folder": folder["id"]})
+    assert moved.status == 200
+
+    page.goto("/#/folder/" + folder["id"])
+    page.get_by_role("link", name=re.compile("Alpha")).click()
+    expect(page).to_have_url(re.compile(r"#/sheet/"))
+    page.get_by_role("link", name="Back to Deutsch").click()
+    expect(page).to_have_url(re.compile(r"#/folder/" + folder["id"] + "$"))
+    expect(page.get_by_role("heading", level=1)).to_have_text("Deutsch")
+
+
+def test_back_from_a_sheet_in_no_folder_lands_in_the_main_list(page: Page, app: App) -> None:
+    sheet = app.new_sheet("Beta")
+    page.goto("/#/sheet/" + sheet["id"])
+    page.get_by_role("link", name="Sheets").click()
+    expect(page).to_have_url(re.compile(r"#/$"))
