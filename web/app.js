@@ -19,6 +19,7 @@ const MARK_COLOR = "rgba(255, 23, 68, 0.85)";
 // Scratch-out detection (agent ADR 0013): a zigzag along one axis over existing ink.
 const SCRATCH_MIN_LEGS = 5; // legs between direction reversals (4 reversals)
 const SCRATCH_MIN_LEG = 20; // a reversal needs this much travel back along the axis, in page units
+const SCRATCH_MIN_MEAN_LEG = 55; // legs of small cursive (letters 20 to 40 high) average under 50; a scratch-out over a word is longer
 const SCRATCH_AXIS_DEG = 30; // a leg counts as on-axis within this angle of the main direction
 const SCRATCH_AXIS_SHARE = 0.8; // share of legs that must be on-axis
 const SCRATCH_COVER = 0.5; // share of a stroke's points inside the swept box for it to be a target
@@ -1003,6 +1004,7 @@ function scratchTargets(pts, others) {
   }
   legs.push([(ext[0] ?? 0) - (from[0] ?? 0), (ext[1] ?? 0) - (from[1] ?? 0)]);
   if (legs.length < SCRATCH_MIN_LEGS) return [];
+  if (legs.reduce((s, [x = 0, y = 0]) => s + Math.hypot(x, y), 0) < SCRATCH_MIN_MEAN_LEG * legs.length) return []; // handwriting, not a scratch
   const cos = Math.cos((SCRATCH_AXIS_DEG * Math.PI) / 180);
   const onAxis = legs.filter(([x = 0, y = 0]) => Math.abs(x * ux + y * uy) >= cos * Math.hypot(x, y)).length;
   if (onAxis < SCRATCH_AXIS_SHARE * legs.length) return [];
