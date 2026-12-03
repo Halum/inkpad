@@ -159,7 +159,51 @@ const glowEl = h("div", { id: "glow", "aria-hidden": "true" });
 const noteDismiss = h("button", { type: "button" }, "Dismiss");
 const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, h("span", {}, "The request could not be processed. Try again later."), noteDismiss);
 noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
-document.body.append(glowEl, agentNote);
+/** The agent's last answer, a fixed overlay at the bottom (agent ADR 0025). Text goes in with textContent only. */
+const replyKind = h("span", { class: "kind" });
+const replyText = h("div", { class: "text" });
+const replyClose = h("button", { type: "button" }, "Close");
+const replyEl = h("section", { id: "agent-reply", "aria-label": "Reply from Claude", class: "hidden" }, h("div", { class: "head" }, h("h2", {}, "Claude"), replyKind, replyClose), replyText);
+/** @type {{ sheet: string, finished: string } | null} */
+let replyShown = null;
+replyClose.addEventListener("click", () => {
+  if (replyShown) {
+    try {
+      localStorage.setItem("inkpad:agent-reply-seen:" + replyShown.sheet, replyShown.finished);
+    } catch {
+      /* private mode: it comes back on reload, which is harmless */
+    }
+  }
+  hideReply();
+});
+document.body.append(glowEl, agentNote, replyEl);
+
+function hideReply() {
+  replyShown = null;
+  replyEl.classList.add("hidden");
+  document.body.style.setProperty("--reply-h", "0px");
+}
+
+/** Show the reply of the sheet's last run unless this device has closed it; null hides the panel. @param {string} sheet @param {unknown} reply */
+function showReply(sheet, reply) {
+  const r = /** @type {{ text?: unknown, kind?: unknown, finished?: unknown } | null} */ (reply && typeof reply === "object" ? reply : null);
+  let seen = null;
+  try {
+    seen = r ? localStorage.getItem("inkpad:agent-reply-seen:" + sheet) : null;
+  } catch {
+    /* private mode */
+  }
+  const show = !!r && typeof r.text === "string" && typeof r.finished === "string" && r.finished !== seen;
+  replyShown = show ? { sheet, finished: /** @type {string} */ (r.finished) } : null;
+  if (show) {
+    replyText.textContent = /** @type {string} */ (r.text);
+    const kind = String(r.kind ?? "");
+    replyKind.textContent = kind.charAt(0).toUpperCase() + kind.slice(1);
+  }
+  if (!show) return hideReply();
+  replyEl.classList.remove("hidden");
+  document.body.style.setProperty("--reply-h", replyEl.offsetHeight + "px"); // the failed notice sits above the panel
+}
 
 /** @param {string} state idle, working or failed */
 function setAgent(state) {
@@ -167,6 +211,7 @@ function setAgent(state) {
   document.body.dataset.agent = state;
   for (const b of askButtons) b.disabled = state === "working";
   agentNote.classList.toggle("hidden", state !== "failed");
+  if (state === "working") hideReply();
 }
 
 /** Where the token lives when localStorage is not available (private mode). */
@@ -1769,7 +1814,7 @@ function liveSocket(s) {
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -1814,6 +1859,7 @@ function liveSocket(s) {
       applyPages(s, msg.pages);
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
+      showReply(s.id, msg.reply);
     } else if (msg.type === "draw") {
       onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
@@ -2201,6 +2247,7 @@ async function showFolder(id, token) {
 function navigate() {
   const token = ++route;
   setAgent("idle"); // the next sheet's socket tells its own state
+  hideReply();
   closeText(true); // the answer being typed goes to its own sheet first
   if (current) {
     current.stopLive();
