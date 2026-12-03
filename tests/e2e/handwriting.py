@@ -4,7 +4,9 @@ There is no real Pencil data yet, so these are built from the sizes the writer r
 letters 20 to 40 page units high, 8 to 15 units of sideways travel per leg.
 """
 
+import itertools
 import math
+from collections.abc import Sequence
 
 Point = list[float]
 
@@ -45,9 +47,37 @@ def earlier_ink(x: float, y: float, height: float) -> list[Point]:
     return cursive("n", x - 30, y, height, 11)
 
 
-def word_ink(x: float, y: float, width: float) -> list[Point]:
-    """Ink to scratch out: a wavy line of the given width, about as high as small writing."""
-    return [[x + width * k / 12, y + (12 if k % 2 else -12)] for k in range(13)]
+def word_ink(x: float, y: float, width: float, amp: float = 12) -> list[Point]:
+    """Ink to scratch out: a wavy line of the given width, amp units above and below y."""
+    return [[x + width * k / 12, y + (amp if k % 2 else -amp)] for k in range(13)]
+
+
+def dense(corners: Sequence[Sequence[float]], n: int = 24) -> list[Point]:
+    """A pen path through corners: n samples per leg, slowing at each turn like a real pen."""
+    pts: list[Point] = []
+    for (ax, ay), (bx, by) in itertools.pairwise(corners):
+        for k in range(n):
+            s = (1 - math.cos(math.pi * k / n)) / 2
+            pts.append([round(ax + (bx - ax) * s, 1), round(ay + (by - ay) * s, 1)])
+    pts.append(list(corners[-1]))
+    return pts
+
+
+def run_on(x: float, y: float, *, leg: float, legs: int, tilt: float, drift: float) -> list[Point]:
+    """Writing that runs on into blank paper: tilted legs of the given length, each leg started
+    (leg * cos(tilt) / 2) left of x so the first one clips the letter written just before.
+    Legs are long enough and on one axis, so the zigzag rule alone takes it for a scratch-out."""
+    c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    px, py = x - c * leg / 2, y + s * leg / 2
+    pts: list[Point] = []
+    for i in range(legs):
+        sign = 1 if i % 2 == 0 else -1
+        nx, ny = px + sign * c * leg + drift, py - sign * s * leg
+        for k in range(8):
+            t = k / 7
+            pts.append([round(px + (nx - px) * t, 1), round(py + (ny - py) * t, 1)])
+        px, py = nx, ny
+    return pts
 
 
 def scratch(x: float, y: float, width: float, legs: int, pitch: float) -> list[Point]:
