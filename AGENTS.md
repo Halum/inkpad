@@ -106,3 +106,4 @@ Circles, underlines and strikes are all `stroke` marks. A label anchors at its b
 - Render user and Claude text with `textContent` or `fillText`, never `innerHTML`.
 - Marks are #ff1744, the red pen is #c00000, so they stay distinguishable.
 - Keep the page free of a build step and runtime JS dependencies.
+- Pushing to `main` (a release of a green `develop` commit, or a hotfix) needs no separate yes from Sajjad in this repo (Sajjad, 2026-12-03); the release flow itself stays as it is.
