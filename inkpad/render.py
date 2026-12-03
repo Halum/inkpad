@@ -80,7 +80,7 @@ def fit_background(size: tuple[int, int], background: Path | None) -> Image.Imag
 
 
 def recolor(page: Image.Image, boxes: Sequence[Sequence[float]], src: str, dst: str) -> int:
-    """Repaint src-coloured pixels inside the boxes as dst, keeping edges; returns pixels changed.
+    """Repaint src-coloured pixels inside the boxes as dst, keeping edges; returns pixels matched.
 
     A pixel's blend a is its projection on the line from white to src (0 white, 1 src). It is
     repainted when a is at least RECOLOR_MIN_BLEND and it lies at most RECOLOR_MAX_OFF from that
@@ -111,7 +111,7 @@ def recolor(page: Image.Image, boxes: Sequence[Sequence[float]], src: str, dst: 
         for px in pixels:
             new = convert(px)
             out.append(new if new is not None else px)
-            changed += new is not None and new != px
+            changed += new is not None
         region.putdata(out)
         page.paste(region, box[:2])
     return changed

@@ -193,6 +193,19 @@ def test_recolor_matches_off_black_text_with_from_black(agent_app: App) -> None:
     assert _near(got, tuple(round(255 + a * (c - 255)) for c in (0x1A, 0x4F, 0xD6)), 4)
 
 
+def test_recolor_from_a_colour_to_itself_is_a_match_not_a_failure(agent_app: App) -> None:
+    sheet = agent_app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    _background(agent_app, sheet)
+    _run(
+        agent_app,
+        sheet["id"],
+        "update",
+        [_recolor(page, [[90, 90, 230, 70]], "#e91e8c", "#e91e8c")],
+    )
+    assert _pixels(agent_app, sheet).getpixel((150, 120)) == PINK
+
+
 def test_recolor_with_nothing_to_match_fails_the_file(agent_app: App) -> None:
     sheet = agent_app.new_sheet()
     page = sheet["pages"][0]["id"]

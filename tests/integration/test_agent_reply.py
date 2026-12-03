@@ -174,6 +174,79 @@ def test_deleting_the_sheet_drops_its_reply(
     assert agent_app.agent.status(sheet["id"])[1] is None
 
 
+def test_recolor_area_is_capped_so_a_file_cannot_hold_the_store_lock(agent_app: App) -> None:
+    sheet = agent_app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    full = [0, 0, 1240, 1754]
+    op = {"op": "recolor", "page": page, "boxes": [full] * 3, "from": "#000000", "to": "#1a4fd6"}
+    _refuse_with(agent_app, sheet["id"], [op])
+    assert "recolor area too large" in _result(agent_app, sheet["id"])["reply"]
+    two = {**op, "boxes": [full, full]}  # two page areas are the most a file may repaint
+    split = {**op, "boxes": [full]}
+    _refuse_with(agent_app, sheet["id"], [two, split])
+    assert "recolor area too large" in _result(agent_app, sheet["id"])["reply"]
+
+
+def _refuse_with(app: App, sheet_id: str, ops: list[dict[str, Any]]) -> None:
+    assert (
+        _ask_wait(app, sheet_id, {"kind": "update", "note": _note(app, {"ops": ops})}) == "failed"
+    )
+
+
+def test_an_unexpected_error_never_reaches_the_reply_or_the_next_prompt(
+    agent_app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert agent_app.agent
+    sheet = agent_app.new_sheet()
+
+    def boom(*_: object) -> int:
+        raise OSError("/Users/someone/secret/path: disk on fire")
+
+    monkeypatch.setattr(agent_app.agent.store, "apply_changes", boom)
+    _refuse_with(agent_app, sheet["id"], [{"op": "add_page"}])
+    result = _result(agent_app, sheet["id"])
+    assert result["reply"] == "Changes refused: could not apply the changes"
+    assert "secret" not in json.dumps({k: v for k, v in result.items() if k != "stderr"})
+    monkeypatch.undo()
+    _run(agent_app, sheet["id"], "update", note="again")
+    assert "secret" not in _prompt(agent_app, sheet["id"])
+    assert "could not apply the changes" in _prompt(agent_app, sheet["id"])
+
+
+def test_a_run_that_ends_after_its_sheet_was_deleted_leaves_no_reply(
+    agent_app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = agent_app.data / "gate"
+    monkeypatch.setenv("INKPAD_FAKE_GATE", str(gate))
+    monkeypatch.setenv("INKPAD_FAKE_STDOUT", "too late")
+    sheet = agent_app.new_sheet()
+    assert _ask(agent_app, sheet["id"], _unlock(agent_app)).status == 202
+    ran = agent_app.data / "sheets" / sheet["id"] / "ran.json"
+    for _ in range(200):  # the fake agent has started and read its request
+        if ran.exists():
+            break
+        time.sleep(0.02)
+    assert ran.exists()
+    assert agent_app.client.delete(f"/api/sheets/{sheet['id']}").status == 200
+    gate.write_text("go")
+    _wait_not_working(agent_app, sheet["id"])
+    assert agent_app.agent
+    assert agent_app.agent._replies == {}
+
+
+def test_an_older_refusal_is_not_repeated_after_a_run_that_left_no_result(
+    agent_app: App,
+) -> None:
+    sheet = agent_app.new_sheet()
+    assert _refuse(agent_app, sheet["id"]) == "failed"
+    folder = agent_app.data / "sheets" / sheet["id"] / "requests"
+    cut = folder / "99990101T000000000000Z.json"  # a make cut off by a restart: no result file
+    cut.write_text(json.dumps({"kind": "make", "created": "x"}))
+    cut.rename(folder / "20990101T000000000000Z.json")
+    _run(agent_app, sheet["id"], "update", note="again")
+    assert "page is not a page of this sheet" not in _prompt(agent_app, sheet["id"])
+
+
 def _prompt(app: App, sheet_id: str) -> str:
     ran = json.loads((app.data / "sheets" / sheet_id / "ran.json").read_text())
     return str(ran["prompt"])

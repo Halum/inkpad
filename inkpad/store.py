@@ -894,6 +894,7 @@ def _image_background(src: Path, work: Path) -> Path:
 MAX_OPS = 50
 MAX_LAYOUT_ITEMS = 200
 MAX_BOXES = 50
+MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
 
@@ -1027,6 +1028,7 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
         return isinstance(value, str) and value in ids
 
     checked: list[Json] = []
+    recolored = 0.0
     for op in ops:
         if not isinstance(op, dict):
             raise _fail("an op must be an object")
@@ -1047,6 +1049,9 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
             item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
         elif kind == "recolor":
             item = _recolor_op(op, known)
+            recolored += sum(w * h for _, _, w, h in item["boxes"])
+            if recolored > MAX_RECOLOR_AREA:
+                raise _fail("recolor area too large: at most two page areas per file")
         elif kind == "delete_page":
             if not known(page):
                 raise _fail("page is not a page of this sheet")

@@ -366,13 +366,15 @@ class Agent:
     def _last_refusal(self, sheet_id: str) -> str | None:
         """Why the sheet's last finished make or update had its changes refused, if it had."""
         folder = self.store.sheets / sheet_id / "requests"
-        for path in sorted(folder.glob("*Z.json"), reverse=True):
+        for index, path in enumerate(sorted(folder.glob("*Z.json"), reverse=True)):
             try:
                 if json.loads(path.read_text()).get("kind") == "check":
                     continue
                 result = json.loads(path.with_suffix(".result.json").read_text())
             except (OSError, ValueError, AttributeError):
-                continue  # the running request has no result yet; damaged files are skipped
+                if index == 0:
+                    continue  # the request being started has no result yet
+                return None  # a run cut off before it ended: nothing known about its changes
             refused = result.get("refused")
             return refused if isinstance(refused, str) else None
         return None
@@ -482,7 +484,12 @@ class Agent:
             except Exception as exc:
                 log.exception("could not apply the changes of sheet %s", sheet_id)
                 ok, stderr = False, f"{stderr}\n{exc}"
-                refused = str(exc)[:REFUSAL_KEPT]
+                # Only the store's own validation text goes to devices and the next prompt.
+                refused = (
+                    str(exc)[:REFUSAL_KEPT]
+                    if isinstance(exc, InvalidError)
+                    else "could not apply the changes"
+                )
                 reply = f"{reply}\n\n" if reply else ""
                 reply += f"Changes refused: {refused}"
         result: Json = {
@@ -505,7 +512,7 @@ class Agent:
         kept = {"text": reply, "kind": kind, "finished": result["finished"]} if reply else None
         with self._lock:
             self._states[sheet_id] = state
-            if kept:
+            if kept and (self.store.sheets / sheet_id).is_dir():  # not for a deleted sheet
                 self._replies[sheet_id] = kept
         self._announce(sheet_id, state, kept)
 
