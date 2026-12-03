@@ -4,10 +4,11 @@ Same colours and pressure widths as the page app's canvas; close to the screen, 
 """
 
 import itertools
+import re
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -19,7 +20,19 @@ COLORS = {
 FONT = (
     Path(__file__).parent / "fonts" / "DejaVuSans.ttf"
 )  # has ä ö ü ß; Pillow's own font draws boxes
-LAYOUT_COLORS = {"black": "#111111", "grey": "#808080", "lightgrey": "#d0d0d0"}
+LAYOUT_COLORS = {
+    "black": "#111111",
+    "grey": "#808080",
+    "lightgrey": "#d0d0d0",
+    "white": "#ffffff",
+    "blue": "#1a4fd6",  # the pen colours
+    "red": "#c00000",
+}
+MARKS_RED = (0xFF, 0x17, 0x44)
+MARKS_RED_NEAR = 60  # a layout colour this close (RGB distance) to the marks red is refused
+HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
+RECOLOR_MIN_BLEND = 0.1  # a pixel this faint (0 white, 1 the from colour) is left alone
+RECOLOR_MAX_OFF = 48  # RGB distance a pixel may lie from the white to from line
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 
 
@@ -36,10 +49,25 @@ def _diameter(width: float, pressure: float) -> int:
     return max(1, round(SCALE * width * (0.3 + 1.4 * _pressure(pressure))))
 
 
-def draw_page(
-    size: tuple[int, int], background: Path | None, strokes: Sequence[Any]
-) -> Image.Image:
-    """The page as an RGB image; stored points are clamped to the op ranges, never trusted."""
+def rgb(color: str) -> tuple[int, int, int]:
+    """A #rrggbb string as a tuple."""
+    return (int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16))
+
+
+def layout_color(value: object) -> str | None:
+    """A layout colour (name or #rrggbb) as #rrggbb; None if unknown or near the marks red."""
+    if isinstance(value, str) and value in LAYOUT_COLORS:
+        color = LAYOUT_COLORS[value]
+    elif isinstance(value, str) and HEX_RE.fullmatch(value):
+        color = value.lower()
+    else:
+        return None
+    dist = sum((a - b) ** 2 for a, b in zip(rgb(color), MARKS_RED, strict=True)) ** 0.5
+    return None if dist <= MARKS_RED_NEAR else color
+
+
+def fit_background(size: tuple[int, int], background: Path | None) -> Image.Image:
+    """The page's background contained and centred on white (white when there is none)."""
     w, h = size
     page = Image.new("RGB", size, "white")
     if background is not None:
@@ -48,6 +76,53 @@ def draw_page(
         k = min(w / bg.width, h / bg.height)
         fit = (max(1, round(bg.width * k)), max(1, round(bg.height * k)))
         page.paste(bg.resize(fit, Image.Resampling.LANCZOS), ((w - fit[0]) // 2, (h - fit[1]) // 2))
+    return page
+
+
+def recolor(page: Image.Image, boxes: Sequence[Sequence[float]], src: str, dst: str) -> int:
+    """Repaint src-coloured pixels inside the boxes as dst, keeping edges; returns pixels changed.
+
+    A pixel's blend a is its projection on the line from white to src (0 white, 1 src). It is
+    repainted when a is at least RECOLOR_MIN_BLEND and it lies at most RECOLOR_MAX_OFF from that
+    line; it becomes white blended to dst by the same a (capped at 1).
+    """
+    s, d = rgb(src), rgb(dst)
+    v = [c - 255 for c in s]
+    norm = sum(c * c for c in v)
+    cache: dict[tuple[int, int, int], tuple[int, int, int] | None] = {}
+
+    def convert(px: tuple[int, int, int]) -> tuple[int, int, int] | None:
+        if px not in cache:
+            p = [c - 255 for c in px]
+            a = sum(x * y for x, y in zip(p, v, strict=True)) / norm
+            off = sum((x - a * y) ** 2 for x, y in zip(p, v, strict=True)) ** 0.5
+            ok = a >= RECOLOR_MIN_BLEND and off <= RECOLOR_MAX_OFF
+            cache[px] = (
+                tuple(round(255 + min(a, 1.0) * (c - 255)) for c in d) if ok else None  # type: ignore[assignment]
+            )
+        return cache[px]
+
+    changed = 0
+    for x, y, w, h in boxes:
+        box = (round(x), round(y), round(x + w), round(y + h))
+        region = page.crop(box)
+        pixels = cast("list[tuple[int, int, int]]", list(region.get_flattened_data()))
+        out = []
+        for px in pixels:
+            new = convert(px)
+            out.append(new if new is not None else px)
+            changed += new is not None and new != px
+        region.putdata(out)
+        page.paste(region, box[:2])
+    return changed
+
+
+def draw_page(
+    size: tuple[int, int], background: Path | None, strokes: Sequence[Any]
+) -> Image.Image:
+    """The page as an RGB image; stored points are clamped to the op ranges, never trusted."""
+    w, h = size
+    page = fit_background(size, background)
     ink = Image.new("RGBA", (w * SCALE, h * SCALE), (0, 0, 0, 0))
     pen = ImageDraw.Draw(ink)
 
@@ -84,16 +159,18 @@ def draw_page(
     return page
 
 
-def draw_layout(size: tuple[int, int], items: Sequence[Any]) -> Image.Image:
-    """A page background from a validated layout: text, lines and rectangles on white.
+def draw_layout(
+    size: tuple[int, int], items: Sequence[Any], base: Image.Image | None = None
+) -> Image.Image:
+    """A page background from a validated layout: text, lines and rectangles on white (or base).
 
     Items are checked by the store before they get here (agent ADR 0020); a text anchors at its
     baseline-left, like a mark label.
     """
-    page = Image.new("RGB", size, "white")
+    page = base.copy() if base is not None else Image.new("RGB", size, "white")
     pen = ImageDraw.Draw(page)
     for item in items:
-        color = LAYOUT_COLORS[item.get("color", "black")]
+        color = layout_color(item.get("color", "black")) or "#111111"
         match item["kind"]:
             case "text":
                 font = ImageFont.truetype(str(FONT), item["size"])

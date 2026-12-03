@@ -25,7 +25,14 @@ from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, PngImagePlugin
 
-from inkpad.render import LAYOUT_COLORS, draw_layout, draw_page
+from inkpad.render import (
+    HEX_RE,
+    draw_layout,
+    draw_page,
+    fit_background,
+    layout_color,
+    recolor,
+)
 
 log = logging.getLogger("inkpad")
 
@@ -528,19 +535,59 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
-            # Every background is drawn first: a drawing that fails changes nothing.
-            drawn = [_draw_png(op["layout"]) if "layout" in op else b"" for op in ops]
+            # Every background is drawn first: a drawing that fails changes nothing. A page's
+            # working image carries one op's result into the next op on that page.
+            drawn = self._draw_changes(sheet, ops)
             for op, png in zip(ops, drawn, strict=True):
                 match op["op"]:
                     case "add_page":
                         page = self._insert_page(sheet, op.get("after"))
                         if "layout" in op:
                             self._set_background(sheet, page, png)
-                    case "set_background":
+                    case "set_background" | "draw_on" | "recolor":
                         self._set_background(sheet, self._find_page(sheet, op["page"])[1], png)
                     case _:
                         self._remove_page(sheet, op["page"])
             return len(ops)
+
+    def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[bytes]:
+        """The new background PNG of every op that makes one (empty bytes for the others)."""
+        working: dict[str, Image.Image] = {}  # page id -> its background as the ops so far leave it
+        size = (PAGE_W, PAGE_H)
+
+        def current(page_id: str) -> Image.Image | None:
+            if page_id not in working:
+                name = self._find_page(sheet, page_id)[1]["background"]
+                path = self._sheet_dir(sheet["id"]) / name if name else None
+                if path is None or not path.is_file():
+                    return None
+                working[page_id] = fit_background(size, path)
+            return working[page_id]
+
+        drawn = []
+        for op in ops:
+            kind = op["op"]
+            if kind == "add_page":
+                drawn.append(_png(draw_layout(size, op["layout"])) if "layout" in op else b"")
+            elif kind == "set_background":
+                working[op["page"]] = draw_layout(size, op["layout"])
+                drawn.append(_png(working[op["page"]]))
+            elif kind == "draw_on":
+                base = current(op["page"]) or Image.new("RGB", size, "white")
+                working[op["page"]] = draw_layout(size, op["layout"], base)
+                drawn.append(_png(working[op["page"]]))
+            elif kind == "recolor":
+                image = current(op["page"])
+                if image is None:
+                    raise _fail("nothing to recolor: the page has no background")
+                image = image.copy()
+                if not recolor(image, op["boxes"], op["from"], op["to"]):
+                    raise _fail("nothing to recolor: no pixel in the boxes has that colour")
+                working[op["page"]] = image
+                drawn.append(_png(image))
+            else:
+                drawn.append(b"")
+        return drawn
 
     def _set_background(self, sheet: Sheet, page: Page, png: bytes) -> None:
         """Make the PNG the page's background; the replaced file goes to the trash.
@@ -846,6 +893,7 @@ def _image_background(src: Path, work: Path) -> Path:
 
 MAX_OPS = 50
 MAX_LAYOUT_ITEMS = 200
+MAX_BOXES = 50
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
 
@@ -869,9 +917,9 @@ def _layout_item(item: object) -> Json:
     if not isinstance(item, dict):
         raise _fail("a layout item must be an object")
     kind = item.get("kind")
-    color = item.get("color", "black")
-    if color not in LAYOUT_COLORS:
-        raise _fail("unknown color")
+    color = layout_color(item.get("color", "black"))
+    if color is None:
+        raise _fail("unknown color, or too close to the marks red")
     width = item.get("width", 2)
     if not _is_int(width) or not 1 <= width <= 20:
         raise _fail("width must be a whole number from 1 to 20")
@@ -923,10 +971,40 @@ def _layout(value: object) -> list[Json]:
     return [_layout_item(i) for i in value]
 
 
-def _draw_png(layout: list[Json]) -> bytes:
+def _png(image: Image.Image) -> bytes:
     out = io.BytesIO()
-    draw_layout((PAGE_W, PAGE_H), layout).save(out, "PNG")
+    image.save(out, "PNG")
     return out.getvalue()
+
+
+def _recolor_op(op: Json, known: Callable[[object], bool]) -> Json:
+    """A recolor op from known fields: 1 to 50 boxes inside the page, two #rrggbb colours."""
+    if not known(op.get("page")):
+        raise _fail("page is not a page of this sheet")
+    boxes = op.get("boxes")
+    if not isinstance(boxes, list) or not 1 <= len(boxes) <= MAX_BOXES:
+        raise _fail(f"boxes must be a list of 1 to {MAX_BOXES} boxes")
+    clean = []
+    for box in boxes:
+        if not isinstance(box, list) or len(box) != 4:
+            raise _fail("a box must be [x, y, w, h]")
+        x, y = _coord(box[0], PAGE_W), _coord(box[1], PAGE_H)
+        w, h = _coord(box[2], PAGE_W), _coord(box[3], PAGE_H)
+        if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
+            raise _fail("a box must lie inside the page")
+        clean.append([x, y, w, h])
+    src, dst = op.get("from"), op.get("to")
+    if not isinstance(src, str) or not HEX_RE.fullmatch(src) or src.lower() == "#ffffff":
+        raise _fail("from must be a #rrggbb colour other than white")
+    if layout_color(dst) is None or not HEX_RE.fullmatch(str(dst)):
+        raise _fail("to must be a #rrggbb colour, not too close to the marks red")
+    return {
+        "op": "recolor",
+        "page": op["page"],
+        "boxes": clean,
+        "from": src.lower(),
+        "to": str(dst).lower(),
+    }
 
 
 def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
@@ -934,6 +1012,8 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
 
     Shape: { "ops": [ { "op": "add_page", "after"?: id, "layout"?: [...] },
     { "op": "set_background", "page": id, "layout": [...] },
+    { "op": "draw_on", "page": id, "layout": [...] },
+    { "op": "recolor", "page": id, "boxes": [[x, y, w, h]], "from": "#rrggbb", "to": "#rrggbb" },
     { "op": "delete_page", "page": id } ] }.
     Page ids must be pages of this sheet; the sheet keeps at least one page. Raises InvalidError.
     """
@@ -961,10 +1041,12 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
             if "layout" in op:
                 item["layout"] = _layout(op["layout"])
             ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
-        elif kind == "set_background":
+        elif kind in ("set_background", "draw_on"):
             if not known(page):
                 raise _fail("page is not a page of this sheet")
             item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
+        elif kind == "recolor":
+            item = _recolor_op(op, known)
         elif kind == "delete_page":
             if not known(page):
                 raise _fail("page is not a page of this sheet")
