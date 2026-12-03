@@ -102,6 +102,7 @@ class InkView(TypedDict):
 
 ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
+DEBUG_KEEP = 50  # debug log files kept in data/debug
 PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 COLORS = ("black", "blue", "red")
@@ -368,6 +369,27 @@ class Store:
             _fsync_dir(self.sheets)
             self._write_sheet(sheet)
             return self._full(sheet)
+
+    # -- debug log ----------------------------------------------------------
+
+    def save_debug_log(self, body: object) -> dict[str, str]:
+        """Write the page's input log to data/debug/<UTC stamp>.json; keep the newest 50."""
+        if not isinstance(body, dict):
+            raise InvalidError("body must be a JSON object")
+        if (
+            not isinstance(body.get("log"), list)
+            or not isinstance(body.get("ua"), str)
+            or not isinstance(body.get("viewport"), dict)
+        ):
+            raise InvalidError("log, ua and viewport are required")
+        folder = self.data / "debug"
+        with self._lock:
+            folder.mkdir(exist_ok=True)
+            name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + ".json"
+            _atomic_write(folder / name, _dump(body))
+            for old in sorted(folder.glob("*.json"))[:-DEBUG_KEEP]:
+                old.unlink(missing_ok=True)
+            return {"file": name}
 
     # -- folders ------------------------------------------------------------
 

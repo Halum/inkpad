@@ -29,6 +29,7 @@ Every page is 1240 x 1754 units (A4 at 150 dpi). Ink and marks use these units, 
 - `data/sheets/<sheetId>/instructions.md`: optional, written by whoever set the sheet up (what each page asks, the answer key, how to grade, what to mark); the agent is told to read it when it exists.
 - `data/sheets/<sheetId>/requests/<timestamp>.json` and `<timestamp>.result.json`: one Ask Claude request (`{ kind, page?, note?, created }`) and how its run ended (`{ state: done|failed, exit, stderr, finished, reply?, refused? }`: `reply` is the agent's kept answer, `refused` the reason the server refused or failed to apply its changes file); a record, except that the next make or update prompt repeats a `refused` reason. A make or update run may leave `<timestamp>.changes.json` there too: the changes file the server read (applied or refused).
 - `data/sheets/<sheetId>/agent-session.json`: `{ id }`, the sheet's Claude session id; later runs resume it (agent ADR 0021). Delete it to start the sheet's conversation over.
+- `data/debug/<UTC stamp>.json`: a saved debug log (agent ADR 0026), `{ log: [ { t, msg } ], ua, viewport: { w, h } }`; the server keeps the newest 50 and deletes older ones. Read it to see what the browser did with Pencil input.
 - `data/agent-tokens.json`: SHA-256 of each device token with its expiry; never the tokens themselves.
 - `data/trash/`: deleted sheets and pages, and deleted folder records as `<stamp>-<folderId>.folder.json` (page folders hold `page.json` with the page and its marks). Nothing is destroyed; restore by moving files back. An add or restore that reached the server after its page or sheet was deleted is appended to `late-ops.json` in that trash folder (a list of ops as below).
 
@@ -71,6 +72,14 @@ Agent ADR 0022. Every request below is JSON with the usual `Content-Type` rule; 
 
 Agent ADR 0024. A Text button in the writing-tools row (next to Eraser, aria-pressed, no shortcut) uses the selected pen colour and size (text size 24, 32 or 44 for thin, medium, thick). A tap or click on a page opens a one-line input (aria-label "Typed answer", font size at least 16 CSS px so iOS does not zoom) with its baseline on that spot; Enter (not while composing) or a tap elsewhere commits, Escape cancels, an empty commit cancels, or deletes when editing. Tapping an existing text item edits it: the add of the new item goes first, then the erase of the old one, as one Undo step (Undo restores the old and erases the new; a remote erase of either id drops the step). The canvas draws text with `fillText` in the served DejaVu Sans, only after `document.fonts.load` resolves (then every page redraws). The eraser hits a text item by the box [x, y - ascent, x + width, y + descent] padded by the erase radius, topmost text first; scratch-out ignores text. A client skips item kinds it does not know.
 
+### Debug log (HTTP and page app)
+
+Agent ADR 0026. The writer sees Pencil strokes vanish sometimes, so the page can log its pointer input and save the log to the server.
+
+- `POST /api/debug-log` with `{ log: [...], ua: "<user agent>", viewport: { w, h } }` and the JSON Content-Type: 201 `{ file }` after writing `data/debug/<UTC stamp>.json` through a temp file and rename, and keeping the newest 50 files. A body over 256 KiB answers 413, bad JSON or wrong field types 400, a wrong Content-Type 415. No agent key: the network is the lock.
+- Page app: an icon-only Debug button (aria-label "Debug", aria-pressed, 44 px) in the toolbar's modes group, saved per device in localStorage `inkpad.debug`. While on, a fixed panel in the bottom-left shows the newest 15 lines (monospace 12 px, `pointer-events: none` except its Copy, Save and Clear buttons). The log keeps 1000 entries in memory, each `{ t, msg }` with `t` in ms since page load, 1 decimal.
+- Logged: pointerdown, pointerup, pointercancel and lostpointercapture on a page (pointerType, pointerId, pressure, page x and y, isPrimary, buttons); touchstart and touchend (touch count, touchType); the app's decisions (stroke start, committed, dropped with its reason, input ignored with its reason, text placed, each op sent, acked, errored or retried, socket open and close with its code). Pointermove is not logged one by one: a stroke's end line counts its moves, ignored moves and coalesced points. Text content is never logged, only its length.
+
 ### Writing marks
 
 Marks are Claude's corrections, shown in bright red over the ink. Write `data/sheets/<sheetId>/marks.json` to a temp file in the same folder (name starting with `.tmp-`), then rename it over `marks.json` so the server never reads a half-written file:
@@ -88,7 +97,7 @@ Circles, underlines and strikes are all `stroke` marks. A label anchors at its b
 
 - Page PNGs never contain marks, and eraser and undo never touch marks.
 - Only the Pencil (and the mouse, for tests) draws; fingers scroll. The one exception is the Text tool: in Text mode a finger tap (pointerup within 10 px and 300 ms of its pointerdown, no pointercancel) places or edits typed text, and a drag still scrolls (agent ADR 0005, amended).
-- Deleting goes to the trash folder, never to the void. Do not remove files from `data/` by hand without asking.
+- Deleting goes to the trash folder, never to the void (the one exception: the server prunes `data/debug` to the newest 50 debug logs, agent ADR 0026). Do not remove files from `data/` by hand without asking.
 - Ink is written only over the socket, as add, erase and restore ops. `PUT .../ink` and `PUT .../png` answer 405, never 404 (a v1 tab treats 404 as "page deleted"). Claude never writes ink.json or page PNGs.
 - No auth and no CORS: the network is the lock, except the agent endpoints, which need the agent key or a device token. The WebSocket handshake is refused (403) unless its Host passes the same allow-list as HTTP and its Origin is the page's own origin: `http://<host>:<INKPAD_PORT>` with host a listed name or the same host as the Host header, or `https://<listed name>` on 443; above 32 open sockets it answers 503. Every mutating request must send `Content-Type: application/json` (DELETE included) or gets 415.
 - Render user and Claude text with `textContent` or `fillText`, never `innerHTML`.
