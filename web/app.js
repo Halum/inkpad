@@ -547,14 +547,17 @@ const barFlag = h("button", { type: "button" }, "Flag");
 const barShow = h("button", { type: "button" }, "Show");
 // Palm guard switch (issue 65): an A/B on the iPad without devtools; "off" in localStorage turns the guard off.
 const PALM_KEY = "inkpad.palmGuard";
+// Both switches act only while debug is on (issue 71): *Stored is the A/B choice, the plain name the effective value.
+let palmStored = true;
 let palmGuardOn = true;
 try {
-  palmGuardOn = localStorage.getItem(PALM_KEY) !== "off";
+  palmStored = localStorage.getItem(PALM_KEY) !== "off";
 } catch {
   /* storage blocked: on */
 }
-const palmLabel = () => (palmGuardOn ? "Palm guard on" : "Palm guard off");
-const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmGuardOn) }, palmLabel()));
+palmGuardOn = !debugOn || palmStored;
+const palmLabel = () => (palmStored ? "Palm guard on" : "Palm guard off");
+const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmStored) }, palmLabel()));
 const [panelPalm, barPalm] = palmSwitches;
 const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, /** @type {HTMLElement} */ (barPalm), barNote);
 const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, /** @type {HTMLElement} */ (panelPalm), debugNote));
@@ -588,6 +591,7 @@ function setDebugView(view) {
   debugOn = view !== "off";
   debugPanel.classList.toggle("hidden", view !== "panel");
   debugBar.classList.toggle("hidden", view !== "quiet");
+  applyDebugSwitches();
   debugButton.setAttribute("aria-pressed", String(debugOn));
   try {
     if (view === "off") localStorage.removeItem(DEBUG_KEY);
@@ -603,16 +607,17 @@ function setDebugView(view) {
 }
 for (const b of palmSwitches)
   b.addEventListener("click", () => {
-    palmGuardOn = !palmGuardOn;
+    palmStored = !palmStored;
+    palmGuardOn = !debugOn || palmStored;
     try {
-      if (palmGuardOn) localStorage.removeItem(PALM_KEY);
+      if (palmStored) localStorage.removeItem(PALM_KEY);
       else localStorage.setItem(PALM_KEY, "off");
     } catch {
       /* session only */
     }
     for (const s of palmSwitches) {
       s.textContent = palmLabel();
-      s.setAttribute("aria-pressed", String(palmGuardOn));
+      s.setAttribute("aria-pressed", String(palmStored));
     }
     dlog(palmLabel().toLowerCase());
   });
@@ -620,32 +625,39 @@ dlog(palmLabel().toLowerCase()); // on load
 // Script scroll switch (issue 67): touch-action none on the pages, so WebKit never starts a native pan
 // there while a palm rests; one finger scrolls the window from script instead (attachDrawing).
 const SCROLL_KEY = "inkpad.scriptScroll";
+let scrollStored = false;
 let scriptScroll = false;
 try {
-  scriptScroll = localStorage.getItem(SCROLL_KEY) === "1";
+  scrollStored = localStorage.getItem(SCROLL_KEY) === "1";
 } catch {
   /* storage blocked: off */
 }
-const scrollLabel = () => (scriptScroll ? "Script scroll on" : "Script scroll off");
-const scrollSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(scriptScroll) }, scrollLabel()));
+const scrollLabel = () => (scrollStored ? "Script scroll on" : "Script scroll off");
+const scrollSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(scrollStored) }, scrollLabel()));
 const [panelScroll, barScroll] = scrollSwitches;
 debugPanel.querySelector(".row")?.insertBefore(/** @type {HTMLElement} */ (panelScroll), debugNote);
 debugBar.insertBefore(/** @type {HTMLElement} */ (barScroll), barNote);
-document.body.classList.toggle("script-scroll", scriptScroll);
+/** Apply the stored switches: only while debug is on, the defaults (palm guard on, script scroll off) otherwise. */
+function applyDebugSwitches() {
+  palmGuardOn = !debugOn || palmStored;
+  scriptScroll = scrollStored && debugOn;
+  document.body.classList.toggle("script-scroll", scriptScroll);
+}
+applyDebugSwitches();
 for (const b of scrollSwitches)
   b.addEventListener("click", () => {
-    scriptScroll = !scriptScroll;
+    scrollStored = !scrollStored;
     try {
-      if (scriptScroll) localStorage.setItem(SCROLL_KEY, "1");
+      if (scrollStored) localStorage.setItem(SCROLL_KEY, "1");
       else localStorage.removeItem(SCROLL_KEY);
     } catch {
       /* session only */
     }
     for (const s of scrollSwitches) {
       s.textContent = scrollLabel();
-      s.setAttribute("aria-pressed", String(scriptScroll));
+      s.setAttribute("aria-pressed", String(scrollStored));
     }
-    document.body.classList.toggle("script-scroll", scriptScroll);
+    applyDebugSwitches();
     dlog(scrollLabel().toLowerCase());
   });
 dlog(scrollLabel().toLowerCase()); // on load
