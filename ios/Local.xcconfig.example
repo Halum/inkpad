@@ -1,0 +1,6 @@
+// Copy to ios/Local.xcconfig (git-ignored) and fill in. Never commit the copy.
+// Where the iPad reaches your Ink Pad server (https needed for a real iPad). Write // as /$()/ in a URL.
+INKPAD_URL = https:/$()/your-host.example
+// Your Personal Team id (Xcode, Settings, Accounts) and a bundle id no one else uses.
+DEVELOPMENT_TEAM = XXXXXXXXXX
+PRODUCT_BUNDLE_IDENTIFIER = com.example.inkpad

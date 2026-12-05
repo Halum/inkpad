@@ -1351,6 +1351,75 @@ document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
 document.addEventListener("lostpointercapture", penLifted, true);
 
+// Native iPad shell (issue 69, agent ADR 0030): a WKWebView app with a Pencil recognizer reports through
+// window.webkit.messageHandlers.inkpad and feeds Pencil touches in through window.inkpadNative.pen.
+// Nothing here exists in a normal browser.
+if (/** @type {any} */ (window).webkit?.messageHandlers?.inkpad) {
+  const post = (/** @type {unknown} */ m) => /** @type {any} */ (window).webkit.messageHandlers.inkpad.postMessage(m);
+  const NATIVE_ID = 7001; // a fixed pointer id for every native stroke
+  /** @type {Element | null} the page element the native stroke started on */
+  let nativeEl = null;
+  let nativeXY = [0, 0];
+  const vv = window.visualViewport;
+  // The native side works in the web view's own coordinates: the visual viewport, which a pinch zoom shifts and scales.
+  const toClient = (/** @type {number} */ x, /** @type {number} */ y) => [(x / (vv?.scale || 1)) + (vv?.offsetLeft ?? 0), (y / (vv?.scale || 1)) + (vv?.offsetTop ?? 0)];
+  const fire = (/** @type {string} */ type, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ pressure) => {
+    nativeXY = [x, y];
+    nativeEl?.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: NATIVE_ID, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, pressure, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1 }),
+    );
+  };
+  /** @type {any} */ (window).inkpadNative = {
+    /** @param {"down" | "move" | "up" | "cancel"} phase @param {number[][]} points [clientX, clientY, force 0..1] in the web view's coordinates */
+    pen(phase, points) {
+      stylusSeen = true; // a native Pencil is a stylus: a cancel is a system gesture, never a pan
+      const pts = points.map(([x, y, f]) => [...toClient(x ?? 0, y ?? 0), f ?? 0]);
+      if (phase === "down") {
+        const [x = 0, y = 0] = pts[0] ?? [];
+        nativeEl = document.elementsFromPoint(x, y).find((el) => el.classList.contains("page")) ?? null;
+        if (!nativeEl) return;
+        fire("pointerdown", x, y, pts[0]?.[2] ?? 0);
+        for (const [mx = 0, my = 0, f = 0] of pts.slice(1)) fire("pointermove", mx, my, f);
+      } else if (phase === "move") {
+        for (const [mx = 0, my = 0, f = 0] of pts) fire("pointermove", mx, my, f);
+      } else {
+        for (const [mx = 0, my = 0, f = 0] of pts) fire("pointermove", mx, my, f);
+        fire(phase === "up" ? "pointerup" : "pointercancel", nativeXY[0] ?? 0, nativeXY[1] ?? 0, 0);
+        nativeEl = null;
+      }
+    },
+    /** @param {string} msg a line for the debug log */
+    log(msg) {
+      dlog(msg);
+    },
+  };
+  // Tell the native side where the pages are, in its coordinates, whenever they may have moved.
+  let lastRects = "";
+  let rectFrame = 0;
+  const sendRects = () => {
+    rectFrame = 0;
+    const k = vv?.scale || 1;
+    const rects = Array.from(document.querySelectorAll(".page"), (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: (r.left - (vv?.offsetLeft ?? 0)) * k, y: (r.top - (vv?.offsetTop ?? 0)) * k, w: r.width * k, h: r.height * k };
+    });
+    const json = JSON.stringify(rects);
+    if (json === lastRects) return;
+    lastRects = json;
+    post({ type: "pages", rects });
+  };
+  const askRects = () => {
+    if (!rectFrame) rectFrame = requestAnimationFrame(sendRects);
+  };
+  window.addEventListener("scroll", askRects, { passive: true });
+  window.addEventListener("resize", askRects);
+  vv?.addEventListener("resize", askRects);
+  vv?.addEventListener("scroll", askRects);
+  new ResizeObserver(askRects).observe(document.body);
+  new MutationObserver(askRects).observe(document.body, { childList: true, subtree: true });
+  askRects();
+}
+
 /** Touch pointers down on any page (script scroll counts fingers). */
 const pageTouches = new Set();
 const GLIDE_MIN = 0.3; // px per ms at release that starts a glide
