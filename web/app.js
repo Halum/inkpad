@@ -1371,8 +1371,13 @@ function glide(vx, vy) {
   glideFrame = requestAnimationFrame(step);
 }
 document.addEventListener("touchstart", () => {
+  if (!glideFrame) return;
   cancelAnimationFrame(glideFrame);
   glideFrame = 0;
+}, { capture: true, passive: true });
+// A pointerup lost with its page (removed mid-touch) must not count as a finger for ever.
+document.addEventListener("touchend", (e) => {
+  if (!e.touches.length) pageTouches.clear();
 }, { capture: true, passive: true });
 
 /** @param {Session} s @param {PageState} p */
@@ -1792,7 +1797,7 @@ function attachDrawing(s, p, el) {
   let finger = null;
   el.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
-    pageTouches.add(e.pointerId);
+    if (scriptScroll) pageTouches.add(e.pointerId);
     const start = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, t: e.timeStamp, vx: 0, vy: 0 };
     if (!scriptScroll) {
       if (penMode) finger = start;
@@ -1804,6 +1809,7 @@ function attachDrawing(s, p, el) {
   });
   el.addEventListener("pointermove", (e) => {
     if (!finger || e.pointerId !== finger.id || penHeld() || active) return; // a palm while writing
+    if (scriptScroll && palmGuardOn && penBusy()) return; // a resting palm never nudges the page between words
     const dx = finger.x - e.clientX;
     const dy = finger.y - e.clientY;
     window.scrollBy(dx, dy);

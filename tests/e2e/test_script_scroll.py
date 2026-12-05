@@ -157,3 +157,56 @@ def test_a_palm_just_after_the_pen_and_two_fingers_do_not_scroll(
     drag(cdp, x, y, 200, fingers=2)
     page.wait_for_timeout(300)
     assert page.evaluate("window.scrollY") == 0
+
+
+def test_a_resting_palm_does_not_nudge_the_page_just_after_the_pen_lifts(
+    page: Page, app: App, ink: Ink
+) -> None:
+    if not chromium(page):
+        return
+    ink.open_sheet(tall_sheet(page, app))
+    turn_on(page)
+    cdp = page.context.new_cdp_session(page)
+    x, y = canvas_point(page)
+
+    def touch(kind: str, yy: float) -> None:
+        points = [] if kind == "touchEnd" else [{"x": x, "y": yy, "id": 1}]
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+
+    touch("touchStart", y)  # lands before the pen: it may scroll
+    touch("touchMove", y - 30)
+    page.evaluate(PEN_JS, "pointerdown")
+    page.evaluate(PEN_JS, "pointerup")
+    before = page.evaluate("window.scrollY")
+    touch("touchMove", y - 130)  # drifts within 600 ms of the lift
+    page.wait_for_timeout(100)  # Chromium delivers pointermove on the next frame
+    assert page.evaluate("window.scrollY") == before
+    touch("touchEnd", y - 130)
+
+
+STALE_TOUCH_JS = """
+() => {
+  const el = document.querySelector('.page canvas');
+  el.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 99, pointerType: 'touch',
+    isPrimary: true, bubbles: true }));  // its pointerup never comes (the page went away)
+  const end = new Event('touchend', { bubbles: true });
+  Object.defineProperty(end, 'touches', { value: [] });
+  Object.defineProperty(end, 'changedTouches', { value: [] });
+  document.dispatchEvent(end);
+}
+"""
+
+
+def test_a_lost_pointerup_does_not_block_script_scroll_after_all_fingers_lift(
+    page: Page, app: App, ink: Ink
+) -> None:
+    if not chromium(page):
+        return
+    ink.open_sheet(tall_sheet(page, app))
+    turn_on(page)
+    page.evaluate(STALE_TOUCH_JS)
+    cdp = page.context.new_cdp_session(page)
+    x, y = canvas_point(page)
+    drag(cdp, x, y, 200)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.scrollY") >= 200
