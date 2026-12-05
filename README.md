@@ -9,9 +9,17 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Sheets of A4 pages, blank or made from a PDF or image dropped into `data/inbox/`
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
+- Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink
+- Folders, one level deep: drag a sheet by its handle into a folder or to a new place in the list, or use its Move button
+- Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
-- Ask Claude: a button per page and one per sheet starts a check on the server (behind an agent key you set), and the marks appear on every device while a soft glow shows Claude is working
+- Ask Claude: a button per page and one per sheet starts a check on the server (behind an agent key you set), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page
+- Audio for listening practice: a small player placed anywhere on a page, with play, pause, skip 5 seconds and stop
+- Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
+- Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
+- A debug log for Pencil trouble: it records pen and touch input on the page, and a Flag button saves the last 30 seconds to the server. While debug is on, two switches turn the palm guard off and let one finger scroll from script, for testing
+- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm; still a spike and may change
 - Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
 
 ## How it fits together
@@ -20,7 +28,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 
 The diagram's source is [docs/architecture.excalidraw](docs/architecture.excalidraw); open it on excalidraw.com to edit.
 
-The server is Python (standard library plus `websockets` and `Pillow`); the page app is plain HTML, CSS and JavaScript with no build step. The data layout, the socket protocol and how to write marks are documented in [AGENTS.md](AGENTS.md); words like sheet, page, stroke and marks are defined in [GLOSSARY.md](GLOSSARY.md); design decisions are in [docs/adr/agent/](docs/adr/agent/).
+The server is Python (standard library plus `websockets` and `Pillow`); the page app is plain HTML, CSS and JavaScript with no build step. The data layout, the socket protocol and how to write marks are documented in [docs/data-layout.md](docs/data-layout.md), [docs/socket.md](docs/socket.md) and [docs/marks.md](docs/marks.md); words like sheet, page, stroke and marks are defined in [GLOSSARY.md](GLOSSARY.md); design decisions are in [docs/adr/agent/](docs/adr/agent/).
 
 ## Requirements
 
@@ -92,11 +100,11 @@ There is no login. Anyone who can reach the server can read, write and delete ev
 ] } }
 ```
 
-Coordinates are page units, 1240 x 1754 (A4 at 150 dpi), origin top left. Open devices show the marks within about a second. Full rules in [AGENTS.md](AGENTS.md).
+Coordinates are page units, 1240 x 1754 (A4 at 150 dpi), origin top left. Open devices show the marks within about a second. Full rules in [docs/marks.md](docs/marks.md).
 
 ## For AI agents
 
-[skills/inkpad/SKILL.md](skills/inkpad/SKILL.md) is an agent skill for operating Ink Pad: finding sheets, checking pages, writing marks, importing worksheets and managing pages. Copy it into your agent's skills folder and fill in the two values at its top.
+[skills/inkpad/SKILL.md](skills/inkpad/SKILL.md) is an agent skill for operating Ink Pad: finding sheets, checking pages, writing marks, importing worksheets, adding audio, updating sheets in place and managing pages. Copy it into your agent's skills folder and fill in the two values at its top.
 
 ## Development
 
