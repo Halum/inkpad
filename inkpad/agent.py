@@ -4,6 +4,7 @@ A request is a file under the sheet's requests/ folder; the POST handler starts 
 as a background subprocess in the sheet folder and a watcher thread records how it ended.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -57,6 +58,8 @@ REPLY_KEPT = 2000  # characters of the agent's stdout kept as the reply
 REFUSAL_KEPT = 500  # characters of a refusal reason put in the reply and the next prompt
 KINDS = ("check", "make", "update")
 SESSION_FILE = "agent-session.json"
+MARKS_TMP = ".tmp-marks.json"  # what the agent writes; the server renames it after a good run
+CHANGES_TMP = ".tmp-changes.json"
 
 
 def read_key(environ: Mapping[str, str], env_file: Path) -> str | None:
@@ -84,11 +87,12 @@ def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
 
 
 def default_command(session: str | None = None, resume: bool = False) -> list[str]:
-    """claude -p, allowed to read, to replace this sheet's marks.json and changes.json, no more.
+    """claude -p, allowed to read and to write this sheet's two temp files, no shell.
 
     With a session id the run creates that Claude session, or continues it when resume is set.
     """
     # File writes are matched against Edit(path) rules; Write(path) rules would match nothing.
+    # The server renames the temp files after a run that exited 0 (issue 75), so no Bash rule.
     allowed = ",".join(
         [
             "Read",
@@ -96,8 +100,6 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
             "Grep",
             "Edit(.tmp-marks.json)",
             "Edit(.tmp-changes.json)",
-            "Bash(mv .tmp-marks.json marks.json)",
-            "Bash(mv .tmp-changes.json changes.json)",
         ]
     )
     sessions = ["--resume" if resume else "--session-id", session] if session else []
@@ -116,7 +118,7 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
         "medium",
         "--strict-mcp-config",
         "--tools",
-        "Read,Glob,Grep,Write,Edit,Bash",
+        "Read,Glob,Grep,Write,Edit",
         "--allowedTools",
         allowed,
         *sessions,
@@ -285,11 +287,12 @@ class Agent:
             ANSWER_LINE,
             "When a page background is coloured, the writer's ink colours are exact in"
             " <pageId>.ink.json: the PNG alone cannot tell them from the background.",
-            "Give your feedback only as marks: write marks.json in this folder, in the format",
+            "Give your feedback only as marks: write the marks file in this folder, in the format",
             '{"pages": {"<pageId>": [{"kind": "stroke", "points": [[x, y], [x, y]], "width": 4},'
             ' {"kind": "label", "x": 300, "y": 500, "text": "der Tisch", "size": 32}]}}',
             "(page size 1240 x 1754, origin top left; a label is at most 200 characters).",
-            "Write it to .tmp-marks.json first, then run: mv .tmp-marks.json marks.json",
+            "Write it to .tmp-marks.json in this folder with the Edit tool; the server then"
+            " makes it marks.json. You have no shell: run no command.",
             "marks.json is replaced as a whole: keep the existing marks of pages you do not check.",
             "Write nothing else and never touch ink or page PNGs.",
         ]
@@ -323,7 +326,7 @@ class Agent:
                 f" {refusal}. Correct it this time."
             )
         lines += [
-            "Make your changes only as a changes.json file in this folder, in the format",
+            "Make your changes only as a changes file in this folder (changes.json), in the format",
             '{"ops": [{"op": "add_page", "after": "<pageId>", "layout": [...]},'
             ' {"op": "set_background", "page": "<pageId>", "layout": [...]},'
             ' {"op": "draw_on", "page": "<pageId>", "layout": [...]},'
@@ -355,7 +358,8 @@ class Agent:
             ' the name is the page\'s "background" in sheet.json (bg-<id>.png or .jpg).',
             ANSWER_LINE,
             "If one op is invalid the whole file is refused and nothing changes, so check it.",
-            "Write it to .tmp-changes.json first, then run: mv .tmp-changes.json changes.json",
+            "Write it to .tmp-changes.json in this folder with the Edit tool; the server then"
+            " reads it as changes.json. You have no shell: run no command.",
             "Write nothing else. Never write ink (the writer's pen strokes) or page PNGs, and do"
             " not edit marks.json.",
         ]
@@ -389,6 +393,7 @@ class Agent:
             INKPAD_SESSION=session,
             INKPAD_RESUME="1" if resume else "0",
         )
+        self._set_aside_stale(folder, request_path)
         command = self.command or default_command(session, resume)
         try:
             proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
@@ -411,6 +416,13 @@ class Agent:
             kwargs={"kind": request["kind"], "session": session, "resume": resume},
             daemon=True,
         ).start()
+
+    @staticmethod
+    def _set_aside_stale(folder: Path, request_path: Path) -> None:
+        """Temp files a run left behind (failed, timed out, a check's changes) are never applied."""
+        for name in (MARKS_TMP, CHANGES_TMP):
+            with contextlib.suppress(FileNotFoundError):
+                (folder / name).replace(request_path.with_suffix(f".stale{name}"))
 
     def _session(self, sheet_id: str) -> tuple[str, bool]:
         """The sheet's Claude session id and whether it already exists (then runs resume it)."""
@@ -517,9 +529,12 @@ class Agent:
         self._announce(sheet_id, state, kept)
 
     def _apply_changes(self, sheet_id: str, request_path: Path) -> None:
-        """After a make or update that ended well: apply its changes.json, keep it as a record."""
+        """After a run that ended well: marks.json from its temp marks, then, for a make or update,
+        its changes (kept as a record); a check's changes file is ignored."""
         folder = self.store.sheets / sheet_id
-        changes = folder / "changes.json"
+        with contextlib.suppress(FileNotFoundError):  # marks are checked when read, as always
+            (folder / MARKS_TMP).replace(folder / "marks.json")
+        changes = folder / CHANGES_TMP
         try:
             raw = changes.read_bytes()
         except FileNotFoundError:

@@ -12,4 +12,4 @@ The file is checked as a whole before anything is applied (shape, limits, coordi
 
 The text font is DejaVu Sans, kept in `inkpad/fonts/` with its licence, because Pillow's bundled font draws ä, ö, ü and ß as empty boxes and a Linux server or CI cannot be relied on to have any system font. A test renders an umlaut and a missing character and requires them to differ.
 
-The default allow list gains `Edit(.tmp-changes.json)` and `Bash(mv .tmp-changes.json changes.json)`; everything else of 0019 stands (`--restricted`, `--strict-mcp-config`, the tool list, the sheet folder as the only place it can write).
+The default allow list gains `Edit(.tmp-changes.json)` (the `Bash(mv ...)` rule was removed again by 0019's amendment: the server renames it); everything else of 0019 stands (`--restricted`, `--strict-mcp-config`, the tool list, the sheet folder as the only place it can write).

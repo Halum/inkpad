@@ -27,17 +27,21 @@ if os.environ.get("INKPAD_FAKE_GATE"):  # the page sends no note: the test names
     gate = Path(os.environ["INKPAD_FAKE_GATE"])
 while gate and not gate.exists():  # hold the run until the test creates this file
     time.sleep(0.02)
+if note == "failafter":  # writes the temp marks and then fails: the server must not apply them
+    Path(".tmp-marks.json").write_text(json.dumps({"pages": {}}))
+    sys.stderr.write("died\n")
+    sys.exit(3)
 if note == "fail" or os.environ.get("INKPAD_FAKE_FAIL"):
     sys.stderr.write("plan limit reached\n")
     sys.exit(3)
 if note == "hang":
     time.sleep(60)
+if note == "quiet":  # a run that writes nothing
+    sys.exit(0)
 for prefix, code in (("changes:", 0), ("failchanges:", 3)):  # make and update: ask for changes
     if note.startswith(prefix):
         Path(".tmp-changes.json").write_text(Path(note[len(prefix) :]).read_text())
-        Path(".tmp-changes.json").rename("changes.json")
         sys.exit(code)
 page = request.get("page") or json.loads(Path("sheet.json").read_text())["pages"][0]["id"]
 label = {"kind": "label", "x": 100, "y": 200, "text": "checked", "size": 32}
 Path(".tmp-marks.json").write_text(json.dumps({"pages": {page: [label]}}))
-Path(".tmp-marks.json").rename("marks.json")
