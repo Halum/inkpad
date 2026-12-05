@@ -75,6 +75,15 @@ Each audio is an item placed at a spot of your choice on a page; a page can hold
 
 To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `data/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
 
+## Update a sheet in place (add, replace, delete pages)
+
+To change some pages of a sheet without losing its id, folder, list place or position, drop an update folder into the inbox instead of re-importing. Full rules: the repo's `AGENTS.md` (data layout, inbox) and agent ADR 0031.
+
+1. Make a folder `update-<sheetId>-<tag>` (tag: letters, digits, dashes; drops run in name order) holding `update.json` and the files it names (.pdf, .png, .jpg, .jpeg, plain file names, at most 50 MB each). Build it as a dot-folder in `$INK/data/inbox/`, then rename it into place.
+2. `update.json` is `{ "ops": [ ... ] }`, at most 50 ops, applied in order: `{ "op": "add", "after"?: "<pageId>", "file": "n.png", "pdfPage"?: 2 }` (new page with that picture or PDF page, after that page or at the end), `{ "op": "replace", "page": "<pageId>", "file": "n.png" }` (new background, new page id; the old page's ink, marks and audio go to the trash), `{ "op": "delete", "page": "<pageId>" }` (the last page stays).
+3. Within 2 s plus a few seconds the server applies it by itself (no list load needed) and open devices swap only the touched pages. Done when `curl -s $API/api/sheets/<id>` shows the new page list. A bad drop changes nothing and lands in `data/inbox/failed/` as a folder with `reason.txt`.
+4. After a replace, page ids change: a later drop must use the new ids (read them back first), the replaced page's marks vanish until the next check, and `instructions.md` may name old pages, so update it in the same session.
+
 ## Change sheets and pages
 
 | Action | Request |
