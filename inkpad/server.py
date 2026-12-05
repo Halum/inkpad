@@ -155,7 +155,17 @@ def make_handler(
             lambda m, b: (200, store.set_sheet_folder(m["sheet"], _folder_field(b))),
             wants_body=True,
         ),
-        route("GET", "/api/sheets", lambda m, b: (200, {"sheets": store.list_sheets()})),
+        route(
+            "PUT",
+            "/api/order",
+            lambda m, b: (200, _order_saved(_obj(b))),
+            wants_body=True,
+        ),
+        route(
+            "GET",
+            "/api/sheets",
+            lambda m, b: (200, {"sheets": store.list_sheets(), "order": store.get_order()}),
+        ),
         route(
             "POST",
             "/api/sheets",
@@ -200,6 +210,10 @@ def make_handler(
         if "folder" not in fields:
             raise InvalidError("folder is required (a folder id or null)")
         return fields["folder"]
+
+    def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
+        store.set_order(fields.get("list"), fields.get("ids"))
+        return {"ok": True}
 
     def _folder_deleted(folder_id: str) -> dict[str, bool]:
         store.delete_folder(folder_id)

@@ -36,6 +36,9 @@ One browser on one tablet or phone with a sheet open; its Undo only covers what 
 **Folder**:
 A named group of sheets, one level deep (no folders inside folders); a sheet is in one folder or in none, and deleting a folder sends its sheets back to the main list. _Avoid_: Directory, notebook, collection
 
+**Order**:
+The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder, set by dragging a row's handle and kept in `data/order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
+
 ### Getting work in and out
 
 **Inbox**:

@@ -16,7 +16,7 @@ ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 def test_list_is_empty_at_first(app: App) -> None:
     reply = app.client.get("/api/sheets")
     assert reply.status == 200
-    assert reply.json == {"sheets": []}
+    assert reply.json == {"sheets": [], "order": {"main": [], "folders": {}}}
 
 
 def test_create_blank_sheet(app: App) -> None:
@@ -96,7 +96,7 @@ def test_delete_sheet_moves_it_to_trash(app: App) -> None:
     sheet = app.new_sheet()
     reply = app.client.delete(f"/api/sheets/{sheet['id']}")
     assert reply.status == 200
-    assert app.client.get("/api/sheets").json == {"sheets": []}
+    assert app.client.get("/api/sheets").json["sheets"] == []
     assert app.client.get(f"/api/sheets/{sheet['id']}").status == 404
     assert app.client.delete(f"/api/sheets/{sheet['id']}").status == 404
     (trashed,) = (app.data / "trash").iterdir()

@@ -1,6 +1,6 @@
 # Folders for sheets: one level, a list on disk, the folder id on the sheet
 
-Status: agent decision, awaiting review. Builds on 0010's rule that every file is written as a temp file and renamed.
+Status: agent decision, awaiting review.
 
 A folder is `{ id, name, created }` (id 12 lowercase hex). The list of folders is one file, `data/folders.json` (`{ "folders": [...] }`, creation order), written as a temp file and renamed over it. A sheet is in at most one folder: its `sheet.json` holds `folder` with the folder id, or no key or null for none. Folders do not nest. Keeping the id on the sheet (and not a list of sheet ids in the folder) means a move writes one sheet and cannot leave two files disagreeing.
 
@@ -10,4 +10,4 @@ Deleting a folder moves its record to `data/trash/<stamp>-<folderId>.folder.json
 
 The list is not live: there is no socket message for folders. A device sees a change on its next list load; the page also loads the folders again on every list or folder screen, and a folder screen whose folder is gone returns to the main list.
 
-The page has its own hash route for a folder, `#/folder/<id>`, so reload and Back work. The main list shows folders first (by name), then the sheets in no folder. "Move" on a sheet opens a dialog with one choice per folder and "No folder".
+The page has its own hash route for a folder, `#/folder/<id>`, so reload and Back work. The main list shows the folders and the sheets in no folder together in one order (amended by 0028: it was folders first, by name, then sheets). "Move" on a sheet opens a dialog with one choice per folder and "No folder".
