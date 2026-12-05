@@ -596,6 +596,7 @@ function setDebugView(view) {
   if (debugOn && !wasOn) {
     dlog("debug on");
     dlog(palmLabel().toLowerCase());
+    dlog(scrollLabel().toLowerCase());
   }
 }
 for (const b of palmSwitches)
@@ -614,6 +615,38 @@ for (const b of palmSwitches)
     dlog(palmLabel().toLowerCase());
   });
 dlog(palmLabel().toLowerCase()); // on load
+// Script scroll switch (issue 67): touch-action none on the pages, so WebKit never starts a native pan
+// there while a palm rests; one finger scrolls the window from script instead (attachDrawing).
+const SCROLL_KEY = "inkpad.scriptScroll";
+let scriptScroll = false;
+try {
+  scriptScroll = localStorage.getItem(SCROLL_KEY) === "1";
+} catch {
+  /* storage blocked: off */
+}
+const scrollLabel = () => (scriptScroll ? "Script scroll on" : "Script scroll off");
+const scrollSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(scriptScroll) }, scrollLabel()));
+const [panelScroll, barScroll] = scrollSwitches;
+debugPanel.querySelector(".row")?.insertBefore(/** @type {HTMLElement} */ (panelScroll), debugNote);
+debugBar.insertBefore(/** @type {HTMLElement} */ (barScroll), barNote);
+document.body.classList.toggle("script-scroll", scriptScroll);
+for (const b of scrollSwitches)
+  b.addEventListener("click", () => {
+    scriptScroll = !scriptScroll;
+    try {
+      if (scriptScroll) localStorage.setItem(SCROLL_KEY, "1");
+      else localStorage.removeItem(SCROLL_KEY);
+    } catch {
+      /* session only */
+    }
+    for (const s of scrollSwitches) {
+      s.textContent = scrollLabel();
+      s.setAttribute("aria-pressed", String(scriptScroll));
+    }
+    document.body.classList.toggle("script-scroll", scriptScroll);
+    dlog(scrollLabel().toLowerCase());
+  });
+dlog(scrollLabel().toLowerCase()); // on load
 debugButton.addEventListener("click", () => setDebugView(debugOn ? "off" : "panel"));
 const [debugCopy, debugSave, debugClear, debugFlag, debugHide] = debugButtons;
 debugHide?.addEventListener("click", () => setDebugView("quiet"));
@@ -1318,6 +1351,30 @@ document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
 document.addEventListener("lostpointercapture", penLifted, true);
 
+/** Touch pointers down on any page (script scroll counts fingers). */
+const pageTouches = new Set();
+const GLIDE_MIN = 0.3; // px per ms at release that starts a glide
+const GLIDE_MAX = 4; // px per ms, the fastest glide
+let glideFrame = 0;
+/** The short momentum glide after a script scroll: decays each frame, stops on a new touch. @param {number} vx @param {number} vy */
+function glide(vx, vy) {
+  let last = performance.now();
+  const step = (/** @type {number} */ now) => {
+    const dt = Math.max(0, now - last);
+    last = now;
+    window.scrollBy(vx * dt, vy * dt);
+    const k = Math.pow(0.95, dt / 16);
+    vx *= k;
+    vy *= k;
+    glideFrame = Math.hypot(vx, vy) > 0.02 ? requestAnimationFrame(step) : 0;
+  };
+  glideFrame = requestAnimationFrame(step);
+}
+document.addEventListener("touchstart", () => {
+  cancelAnimationFrame(glideFrame);
+  glideFrame = 0;
+}, { capture: true, passive: true });
+
 /** @param {Session} s @param {PageState} p */
 function makeLive(s, p) {
   if (p.canvas || !p.el) return;
@@ -1730,20 +1787,47 @@ function attachDrawing(s, p, el) {
     scheduleDraw();
   };
 
-  /** Pen mode: the canvases own all touches, so fingers scroll by script. */
-  /** @type {{ id: number, x: number, y: number } | null} */
+  /** Pen mode and script scroll (issue 67): the canvases own all touches, so one finger scrolls by script. */
+  /** @type {{ id: number, x: number, y: number, x0: number, y0: number, t0: number, t: number, vx: number, vy: number } | null} */
   let finger = null;
   el.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch" && penMode) finger = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    if (e.pointerType !== "touch") return;
+    pageTouches.add(e.pointerId);
+    const start = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, t: e.timeStamp, vx: 0, vy: 0 };
+    if (!scriptScroll) {
+      if (penMode) finger = start;
+      return;
+    }
+    // Two fingers: no scroll and no zoom. A palm (the palm guard's rule): no scroll.
+    if (pageTouches.size > 1) finger = null;
+    else if (!(palmGuardOn && penBusy())) finger = start;
   });
   el.addEventListener("pointermove", (e) => {
     if (!finger || e.pointerId !== finger.id || penHeld() || active) return; // a palm while writing
-    window.scrollBy(finger.x - e.clientX, finger.y - e.clientY);
+    const dx = finger.x - e.clientX;
+    const dy = finger.y - e.clientY;
+    window.scrollBy(dx, dy);
+    const dt = e.timeStamp - finger.t;
+    if (dt > 0) {
+      // px per ms in scroll direction, smoothed, capped so one fast sample cannot fling the page away
+      const cap = (/** @type {number} */ v) => Math.max(-GLIDE_MAX, Math.min(GLIDE_MAX, v));
+      finger.vx = cap(0.8 * (dx / dt) + 0.2 * finger.vx);
+      finger.vy = cap(0.8 * (dy / dt) + 0.2 * finger.vy);
+      finger.t = e.timeStamp;
+    }
     finger.x = e.clientX;
     finger.y = e.clientY;
   });
   const fingerUp = (/** @type {PointerEvent} */ e) => {
-    if (finger && e.pointerId === finger.id) finger = null;
+    pageTouches.delete(e.pointerId);
+    const f = finger;
+    if (!f || e.pointerId !== f.id) return;
+    finger = null;
+    if (!scriptScroll) return;
+    const fling = e.type === "pointerup" && e.timeStamp - f.t < 100 && Math.hypot(f.vx, f.vy) > GLIDE_MIN;
+    if (fling) glide(f.vx, f.vy);
+    if (due("script scroll drag"))
+      logEntry(`script scroll drag dist=${Math.round(Math.hypot(e.clientX - f.x0, e.clientY - f.y0))} ms=${Math.round(e.timeStamp - f.t0)} glide=${fling ? "yes" : "no"}`);
   };
   el.addEventListener("pointerup", fingerUp);
   el.addEventListener("pointercancel", fingerUp);
