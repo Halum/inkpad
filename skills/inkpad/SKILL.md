@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad as a new sheet, write red marks (corrections) on a page, rename, add or delete sheets and pages, or restore from the trash.
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad as a new sheet, attach an audio file to a page for listening practice, write red marks (corrections) on a page, rename, add or delete sheets and pages, or restore from the trash.
 ---
 
 # Ink Pad (operating it as an agent)
@@ -62,6 +62,18 @@ Marks are per sheet: one `$INK/data/sheets/<sheetId>/marks.json` for all its pag
 - Blank sheet: `curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"<name>"}' $API/api/sheets`.
 - From a PDF or image (.pdf, .png, .jpg, .jpeg): copy it into `$INK/data/inbox/` under a name starting with a dot, then rename it to `<Sheet name>.pdf`; the file name becomes the sheet name. Import runs on the next sheet list load and skips files younger than 2 s: wait 3 s, then `curl -s $API/api/sheets` and find the new sheet. A failed import moves to `data/inbox/failed/` and the server log says why. A PDF becomes one page per PDF page (at most 200); A4 portrait fits best.
 - Making a worksheet: render it as an A4 portrait PDF with room to write, then import it as above.
+
+## Add audio to a page (listening practice)
+
+Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 px wide, one row of 44 px buttons: play/pause, back and forward 5 s, stop, time; an optional label above it) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
+
+1. Pick an item id: 12 lowercase hex (`openssl rand -hex 6`).
+2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$INK/data/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
+3. Write the whole `$INK/data/sheets/<sheetId>/audio.json` (carry over existing items: the current ones come back from `GET $API/api/sheets/<id>` as `audio`), as a `.tmp-` file renamed over `audio.json`, like marks:
+   `{ "items": [ { "id": "<itemId>", "page": "<pageId>", "x": 80, "y": 300, "label": "Listening 1" } ] }` (label optional, 1 to 60 characters on one line).
+4. Done when `curl -s $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
+
+To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `data/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
 
 ## Change sheets and pages
 
