@@ -541,10 +541,21 @@ const debugLines = h("pre");
 const debugNote = h("span", { "aria-live": "polite" });
 const barNote = h("span", { "aria-live": "polite" });
 const debugButtons = ["Copy", "Save", "Clear", "Flag", "Hide"].map((name) => h("button", { type: "button" }, name));
-const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, debugNote));
 const barFlag = h("button", { type: "button" }, "Flag");
 const barShow = h("button", { type: "button" }, "Show");
-const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, barNote);
+// Palm guard switch (issue 65): an A/B on the iPad without devtools; "off" in localStorage turns the guard off.
+const PALM_KEY = "inkpad.palmGuard";
+let palmGuardOn = true;
+try {
+  palmGuardOn = localStorage.getItem(PALM_KEY) !== "off";
+} catch {
+  /* storage blocked: on */
+}
+const palmLabel = () => (palmGuardOn ? "Palm guard on" : "Palm guard off");
+const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmGuardOn) }, palmLabel()));
+const [panelPalm, barPalm] = palmSwitches;
+const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, /** @type {HTMLElement} */ (barPalm), barNote);
+const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, /** @type {HTMLElement} */ (panelPalm), debugNote));
 document.body.append(debugPanel, debugBar);
 const debugButton = h("button", { type: "button", class: "icon", "aria-label": "Debug", title: "Debug", "aria-pressed": String(debugOn) }, statusIcon("debug"));
 
@@ -582,8 +593,27 @@ function setDebugView(view) {
   } catch {
     /* session only */
   }
-  if (debugOn && !wasOn) dlog("debug on");
+  if (debugOn && !wasOn) {
+    dlog("debug on");
+    dlog(palmLabel().toLowerCase());
+  }
 }
+for (const b of palmSwitches)
+  b.addEventListener("click", () => {
+    palmGuardOn = !palmGuardOn;
+    try {
+      if (palmGuardOn) localStorage.removeItem(PALM_KEY);
+      else localStorage.setItem(PALM_KEY, "off");
+    } catch {
+      /* session only */
+    }
+    for (const s of palmSwitches) {
+      s.textContent = palmLabel();
+      s.setAttribute("aria-pressed", String(palmGuardOn));
+    }
+    dlog(palmLabel().toLowerCase());
+  });
+dlog(palmLabel().toLowerCase()); // on load
 debugButton.addEventListener("click", () => setDebugView(debugOn ? "off" : "panel"));
 const [debugCopy, debugSave, debugClear, debugFlag, debugHide] = debugButtons;
 debugHide?.addEventListener("click", () => setDebugView("quiet"));
@@ -757,6 +787,45 @@ function prevent(e, why) {
 }
 for (const type of ["pointerdown", "pointerup", "pointercancel", "lostpointercapture"]) document.addEventListener(type, (e) => logPointer(/** @type {PointerEvent} */ (e)), true);
 for (const type of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
+// Issue 65: what else the browser does around a lost stroke. Each kind is logged at most once per 100 ms.
+/** @type {Record<string, number>} */
+const loggedAt = {};
+/** Is a line of this kind due (Debug on, none in the last 100 ms)? @param {string} key */
+function due(key) {
+  if (!debugOn) return false;
+  const now = performance.now();
+  if (now - (loggedAt[key] ?? -Infinity) < 100) return false;
+  loggedAt[key] = now;
+  return true;
+}
+/** @param {string} key @param {() => string} line */
+const dlogThrottled = (key, line) => {
+  if (due(key)) dlog(line());
+};
+// per touch, so a palm's moves cannot hide the Pencil's in the same 100 ms
+document.addEventListener("touchmove", (e) => {
+  if (!debugOn) return;
+  if (Array.from(e.changedTouches ?? []).filter((t) => due("touchmove " + t.identifier)).length) logTouch(e);
+}, { capture: true, passive: true });
+for (const type of ["touchend", "touchcancel"])
+  document.addEventListener(type, (e) => {
+    for (const t of Array.from(/** @type {TouchEvent} */ (e).changedTouches ?? [])) delete loggedAt["touchmove " + t.identifier];
+  }, { capture: true, passive: true });
+// a pen move with a button pressed but the pen not down: a stroke whose pointerdown never came (hover has no buttons and is not logged)
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "pen" && !penDown && e.buttons) dlogThrottled("stray", () => `stray pointermove pen id=${e.pointerId} pressure=${e.pressure.toFixed(2)} buttons=${e.buttons} cx=${Math.round(e.clientX)} cy=${Math.round(e.clientY)}`);
+}, true);
+for (const type of ["gesturestart", "gesturechange", "gestureend"])
+  document.addEventListener(type, (e) => {
+    const g = /** @type {Event & { scale?: number, rotation?: number }} */ (e);
+    dlogThrottled(type, () => `${type} scale=${g.scale?.toFixed(2) ?? "?"} rotation=${g.rotation?.toFixed(1) ?? "?"}`);
+  }, true);
+for (const type of ["resize", "scroll"])
+  window.visualViewport?.addEventListener(type, () => {
+    const v = window.visualViewport;
+    if (v) dlogThrottled("viewport " + type, () => `viewport ${type} scale=${v.scale.toFixed(2)} x=${Math.round(v.offsetLeft)} y=${Math.round(v.offsetTop)} w=${Math.round(v.width)} h=${Math.round(v.height)}`);
+  });
+document.addEventListener("selectionchange", () => dlogThrottled("selectionchange", () => `selectionchange type=${document.getSelection()?.type ?? "?"}`));
 /** @param {string} state */
 function statusIcon(state) {
   return icon(state === "saved" || state === "saving" || state === "offline" || state === "debug" ? state : "warn");
@@ -1236,7 +1305,7 @@ const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog,
 document.addEventListener(
   "touchstart",
   (e) => {
-    if (!e.cancelable || !penBusy()) return;
+    if (!palmGuardOn || !e.cancelable || !penBusy()) return;
     if (e.target instanceof Element && e.target.closest(TAP_TARGETS)) return;
     const fingers = Array.from(e.changedTouches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus");
     if (!fingers.length) return;
