@@ -137,3 +137,84 @@ def test_debug_log_shows_the_palm_guard_touch_details_scroll_and_outside_events(
         "preventDefault pointerdown",
     ):
         assert word in shown, shown
+
+
+def test_the_palm_guard_switch_turns_the_guard_off_and_is_kept(
+    page: Page, app: App, ink: Ink
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    page.get_by_role("button", name="Debug", exact=True).click()
+    panel = page.locator("#debug")
+    switch = panel.get_by_role("button", name="Palm guard on")
+    assert switch.get_attribute("aria-pressed") == "true"
+    box = switch.bounding_box()
+    assert box is not None
+    assert box["height"] >= 44
+    switch.click()
+    off = panel.get_by_role("button", name="Palm guard off")
+    assert off.get_attribute("aria-pressed") == "false"
+    assert page.evaluate("localStorage.getItem('inkpad.palmGuard')") == "off"
+    assert "palm guard off" in log_text(page)
+    pen(page, "pointerdown")
+    # no guard: a finger in a margin is left to the browser (the canvas's own
+    # "pen is down" block predates the guard and stays)
+    assert finger(page, "main, .pages") is False
+    pen(page, "pointerup")
+    assert finger(page) is False
+    assert "palm guard:" not in log_text(page)
+
+    page.reload()
+    page.wait_for_selector(".page canvas")
+    assert "palm guard off" in log_text(page)  # logged on load
+    pen(page, "pointerdown")
+    pen(page, "pointerup")
+    assert finger(page) is False
+
+    page.get_by_role("button", name="Hide").click()
+    bar = page.locator("#debug-bar")
+    bar.get_by_role("button", name="Palm guard off").click()  # the quiet bar has it too
+    assert bar.get_by_role("button", name="Palm guard on").get_attribute("aria-pressed") == "true"
+    assert page.evaluate("localStorage.getItem('inkpad.palmGuard')") is None
+    pen(page, "pointerdown")
+    assert finger(page) is True
+    pen(page, "pointerup")
+
+
+MORE_JS = """
+() => {
+  const el = document.querySelector('.page canvas');
+  const r = el.getBoundingClientRect();
+  const move = new Event('touchmove', { bubbles: true, cancelable: true });
+  const t = { touchType: 'direct', radiusX: 30, radiusY: 28, force: 0.25,
+    clientX: r.left + 20, clientY: r.top + 20, target: el };
+  Object.defineProperty(move, 'changedTouches', { value: [t] });
+  Object.defineProperty(move, 'touches', { value: [t] });
+  el.dispatchEvent(move);
+  el.dispatchEvent(new PointerEvent('pointermove', { pointerId: 9, pointerType: 'pen',
+    pressure: 0, buttons: 0, clientX: r.left + 50, clientY: r.top + 50, bubbles: true }));
+  document.dispatchEvent(new Event('gesturestart'));
+  document.dispatchEvent(new Event('gesturechange'));
+  document.dispatchEvent(new Event('gestureend'));
+  window.visualViewport.dispatchEvent(new Event('resize'));
+  document.dispatchEvent(new Event('selectionchange'));
+}
+"""
+
+
+def test_debug_log_shows_touchmove_stray_pen_moves_gestures_viewport_and_selection(
+    page: Page, app: App, ink: Ink
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    page.get_by_role("button", name="Debug", exact=True).click()
+    page.evaluate(MORE_JS)
+    shown = log_text(page)
+    for word in (
+        "touchmove touches=1 types=direct",
+        "stray pointermove pen",
+        "gesturestart",
+        "gesturechange",
+        "gestureend",
+        "viewport resize scale=",
+        "selectionchange",
+    ):
+        assert word in shown, shown
