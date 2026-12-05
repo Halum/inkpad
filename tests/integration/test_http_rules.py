@@ -1,5 +1,9 @@
 """Seam 1: request rules, headers, static files."""
 
+import hashlib
+import re
+from pathlib import Path
+
 from tests.conftest import App
 
 SHEET = "0123456789ab"
@@ -77,3 +81,14 @@ def test_static_path_traversal_is_404(app: App) -> None:
         "/../web/index.html/../../pyproject.toml",
     ):
         assert app.client.get(path).status == 404, path
+
+
+def test_index_links_scripts_and_styles_by_content_hash(app: App) -> None:
+    """A proxy may keep app.js for hours; a new hash in the uncached index fetches the new one."""
+    web = Path(__file__).resolve().parents[2] / "web"
+    body = app.client.get("/").body
+    for name in ("app.js", "app.css"):
+        stamp = hashlib.sha256((web / name).read_bytes()).hexdigest()[:12]
+        assert f'"{name}?v={stamp}"'.encode() in body
+        assert not re.search(rf'"{re.escape(name)}"'.encode(), body)
+        assert app.client.get(f"/{name}?v={stamp}").body == (web / name).read_bytes()
