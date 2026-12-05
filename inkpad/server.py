@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import re
 import socket
 import threading
@@ -39,7 +40,14 @@ EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-ico
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
-FILE_RE = re.compile(rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg))")
+FILE_RE = re.compile(
+    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a))"
+)
+RANGE_RE = re.compile(
+    r"bytes=(\d{0,15})-(\d{0,15})"
+)  # one range; anything else gets the whole file
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
+CHUNK = 64 * 1024
 
 Handler = Callable[[re.Match[str], object], tuple[int, object]]
 Route = tuple[str, re.Pattern[str], Handler, bool]
@@ -238,14 +246,22 @@ def make_handler(
 
         # -- plumbing -------------------------------------------------------
 
-        def _send(self, status: int, ctype: str, data: bytes) -> None:
+        def _head(
+            self, status: int, ctype: str, length: int, extra: dict[str, str] | None = None
+        ) -> None:
+            """The headers every answer shares, so none can miss the agent marker."""
             self.send_response(status)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(length))
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
             self.send_header("Cache-Control", "no-cache")
             if keyed:  # the page lays out its Ask Claude controls from its first reply
                 self.send_header("X-Inkpad-Agent", "on")
             self.end_headers()
+
+        def _send(self, status: int, ctype: str, data: bytes) -> None:
+            self._head(status, ctype, len(data))
             self.wfile.write(data)
 
         def _json(self, status: int, payload: object) -> None:
@@ -334,6 +350,9 @@ def make_handler(
             try:
                 if match is None:
                     raise NotFoundError("not found")
+                if match["name"].startswith("audio-"):
+                    self._audio(store.audio_path(match["sheet"], match["name"]))
+                    return
                 target = store.background_path(match["sheet"], match["name"])
                 self._send(
                     200,
@@ -342,6 +361,37 @@ def make_handler(
                 )
             except (NotFoundError, FileNotFoundError):
                 self._json(404, {"error": "not found"})
+
+        def _head_audio(
+            self, status: int, target: Path, length: int, extra: dict[str, str]
+        ) -> None:
+            self._head(
+                status, AUDIO_TYPES[target.suffix], length, {"Accept-Ranges": "bytes", **extra}
+            )
+
+        def _audio(self, target: Path) -> None:
+            """Stream a page's audio from disk; iPad Safari needs real 206 answers (ADR 0027)."""
+            with target.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                first, last, status = 0, size - 1, 200
+                spec = RANGE_RE.fullmatch(self.headers.get("Range", "").strip())
+                if spec and (spec[1] or spec[2]):
+                    if spec[1]:
+                        first = int(spec[1])
+                        last = min(int(spec[2]), size - 1) if spec[2] else size - 1
+                    else:  # the last n bytes
+                        first = max(size - int(spec[2]), 0)
+                    if first > last or first >= size or (not spec[1] and int(spec[2]) == 0):
+                        self._head_audio(416, target, 0, {"Content-Range": f"bytes */{size}"})
+                        return
+                    status = 206
+                extra = {"Content-Range": f"bytes {first}-{last}/{size}"} if status == 206 else {}
+                self._head_audio(status, target, last - first + 1, extra)
+                handle.seek(first)
+                left = last - first + 1
+                while left > 0 and (chunk := handle.read(min(CHUNK, left))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
 
         def _static(self, path: str) -> None:
             rel = unquote(path).lstrip("/") or "index.html"

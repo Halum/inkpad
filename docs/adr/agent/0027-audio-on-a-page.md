@@ -1,0 +1,13 @@
+# Audio on a page: a file on disk, not in sheet.json, served with ranges
+
+Status: agent decision, awaiting review. Spec: GitHub issue 59.
+
+Sajjad practises listening on Ink Pad, so a page can carry one audio file. The file is `data/sheets/<sheetId>/audio-<pageId>.mp3` or `.m4a` (lowercase extension), at most one per page, `.mp3` winning when both exist. Whoever sets the sheet up drops it in (a dotfile first, then a rename into place); there is no upload UI and no new write endpoint.
+
+**Not in sheet.json.** The page's `audio` (the file name or null) is read from disk each time a sheet reply is built, so putting a file in place or removing it needs no sheet.json edit, no lock handshake with the setup script, and cannot leave two files disagreeing. The socket `pages` message and sheet.json are unchanged: a device sees new audio the next time it opens the sheet, not live, like folders (0022).
+
+**Range serving is required.** `GET /files/<sheetId>/audio-<pageId>.(mp3|m4a)` answers `Content-Type` audio/mpeg or audio/mp4 and `Accept-Ranges: bytes`. iPad Safari will not play or seek media unless the server really answers a byte range with 206, so a single `Range: bytes=a-b`, `a-` or `-n` gets 206 with `Content-Range`; a range that selects nothing (start at or past the end, `-0`, start after end) gets 416 with `Content-Range: bytes */<size>`; no Range, a malformed Range or several ranges get the whole file with 200. The body is streamed from disk in 64 KiB chunks, so a long recording never sits in memory. Path rules are the backgrounds' (ids validated by the route pattern, exact file name, no traversal).
+
+**Delete.** Deleting a page moves its audio file into the page's trash folder with its ink, PNG and background; deleting a sheet already moves the folder.
+
+**Player.** A page whose `audio` is set gets a row at the end of its footer: Play or Pause (one button, its aria-label switching between "Play audio" and "Pause audio"), "Back 5 seconds", "Forward 5 seconds", "Stop" (pause and go to 0:00), and the time as `m:ss / m:ss` in tabular figures. They are 44 px icon buttons, quiet chrome as in 0012. The row is its own full-width line with a fixed-width time, so it never changes size when the file loads or plays, and the toolbar is untouched. One `<audio preload="metadata">` per page sits in that row; a play pauses any other page's audio; back clamps at 0 and forward at the end; the end of the track shows Play again. No position is remembered. Deleting the page, or leaving the sheet, pauses the audio and drops its source. The buttons are controls, so the palm guard and the Pencil handlers ignore them (0005).
