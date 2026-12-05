@@ -42,7 +42,6 @@ Json = dict[str, Any]
 class Page(TypedDict):
     id: str
     background: str | None  # sheet.json from before the server PNG may also hold pngStale
-    audio: NotRequired[str | None]  # only in replies, read from disk (agent ADR 0027)
 
 
 class Sheet(TypedDict):
@@ -60,8 +59,21 @@ class Folder(TypedDict):
     created: str
 
 
+class AudioSpot(TypedDict):
+    id: str
+    page: str
+    x: float
+    y: float
+    label: str | None
+
+
+class AudioItem(AudioSpot):
+    file: str  # audio-<id>.mp3 or .m4a in the sheet folder
+
+
 class SheetView(Sheet):
     marks: dict[str, list[Json]]
+    audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
 
 
 class Stroke(TypedDict):
@@ -108,7 +120,9 @@ DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
 PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
-AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when a page has both
+AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
+AUDIO_MAX_PER_PAGE = 20
+AUDIO_LABEL_MAX = 60
 AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
@@ -296,20 +310,56 @@ class Store:
 
     def _full(self, sheet: Sheet) -> SheetView:
         folder = self._folder_of(sheet, self._known_folders())
-        folder_dir = self.sheets / sheet["id"]
-        pages: list[Page] = [
-            {**p, "audio": self._audio_name(folder_dir, p["id"])} for p in sheet["pages"]
-        ]
-        return {**sheet, "pages": pages, "folder": folder, "marks": self._load_marks(sheet)}
+        return {
+            **sheet,
+            "folder": folder,
+            "marks": self._load_marks(sheet),
+            "audio": self._load_audio(sheet),
+        }
 
     @staticmethod
-    def _audio_name(folder: Path, page_id: str) -> str | None:
-        """The page's audio file name (audio-<pageId>.mp3 or .m4a) if it is on disk."""
+    def _audio_name(folder: Path, item_id: str) -> str | None:
+        """The item's audio file name (audio-<itemId>.mp3 or .m4a) if it is on disk."""
         for ext in AUDIO_EXTS:
-            name = f"audio-{page_id}.{ext}"
+            name = f"audio-{item_id}.{ext}"
             if (folder / name).is_file():
                 return name
         return None
+
+    def _load_audio(self, sheet: Sheet) -> list[AudioItem]:
+        """The sheet's audio.json, validated item by item; any damage means fewer or no items."""
+        folder = self.sheets / sheet["id"]
+        path = folder / "audio.json"
+        try:
+            data = parse_json(path.read_bytes())
+        except FileNotFoundError:
+            return []
+        except (OSError, InvalidError) as exc:
+            self._warn_malformed(path, str(exc))
+            return []
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            self._warn_malformed(path, "no items list")
+            return []
+        known = {page["id"] for page in sheet["pages"]}
+        kept: list[AudioItem] = []
+        seen: set[str] = set()
+        per_page: dict[str, int] = {}
+        for raw in items:
+            raw_id = raw.get("id") if isinstance(raw, dict) else None
+            if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
+                if raw_id in seen:
+                    continue
+                seen.add(raw_id)  # the first item with an id wins, valid or not
+            item = _valid_audio_item(raw, known)
+            if item is None or per_page.get(item["page"], 0) >= AUDIO_MAX_PER_PAGE:
+                continue
+            name = self._audio_name(folder, item["id"])
+            if name is None:
+                continue
+            per_page[item["page"]] = per_page.get(item["page"], 0) + 1
+            kept.append({**item, "file": name})
+        return kept
 
     def _known_folders(self) -> set[str]:
         """Folder ids that exist. A damaged folders.json (logged) must not fail a sheet request."""
@@ -360,11 +410,11 @@ class Store:
         except FileNotFoundError:
             return {}
         except (OSError, InvalidError) as exc:
-            self._warn_marks(path, str(exc))
+            self._warn_malformed(path, str(exc))
             return {}
         pages = data.get("pages") if isinstance(data, dict) else None
         if not isinstance(pages, dict):
-            self._warn_marks(path, "no pages object")
+            self._warn_malformed(path, "no pages object")
             return {}
         known = {page["id"] for page in sheet["pages"]}
         marks: dict[str, list[Json]] = {}
@@ -375,8 +425,8 @@ class Store:
                     marks[page_id] = kept
         return marks
 
-    def _warn_marks(self, path: Path, why: str) -> None:
-        """Log a malformed marks file once per version; the live push rereads it on each change."""
+    def _warn_malformed(self, path: Path, why: str) -> None:
+        """Log a malformed marks or audio file once per version; the live push rereads it."""
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
@@ -577,9 +627,7 @@ class Store:
         names = [f"{page_id}.ink.json", f"{page_id}.png"]
         if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
             names.append(page["background"])
-        audio = self._audio_name(folder, page_id)
-        if audio:
-            names.append(audio)
+        names.extend(i["file"] for i in self._load_audio(sheet) if i["page"] == page_id)
         for name in names:
             if (folder / name).exists():
                 (folder / name).replace(dest / name)
@@ -1195,6 +1243,37 @@ def _valid_points(points: object, width: int) -> TypeGuard[list[list[float]]]:
     )
 
 
+def _has_control(text: str) -> bool:
+    """A control, format, surrogate or line or paragraph separator character: not plain text."""
+    return any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
+
+
+def _in_page(v: object, top: int) -> TypeGuard[float]:
+    return isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= top
+
+
+def _valid_audio_item(item: object, pages: set[str]) -> AudioSpot | None:
+    """One audio.json item without its file, or None when any field is wrong (agent ADR 0027)."""
+    if not isinstance(item, dict):
+        return None
+    item_id, page, x, y, label = (item.get(k) for k in ("id", "page", "x", "y", "label"))
+    if not (
+        isinstance(item_id, str)
+        and ID_RE.fullmatch(item_id)
+        and isinstance(page, str)
+        and page in pages
+    ):
+        return None
+    if not (_in_page(x, PAGE_W) and _in_page(y, PAGE_H)):
+        return None
+    if label is not None and not (
+        isinstance(label, str) and 1 <= len(label) <= AUDIO_LABEL_MAX and not _has_control(label)
+    ):
+        return None
+    spot: AudioSpot = {"id": item_id, "page": page, "x": x, "y": y, "label": label}
+    return spot
+
+
 def _valid_mark(item: object) -> Json | None:
     """Return a cleaned mark, or None when the item is invalid."""
     if not isinstance(item, dict):
@@ -1235,7 +1314,7 @@ def _validate_text(item: object) -> TextItem:
         raise InvalidError("text x and y must be numbers")
     if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT:
         raise InvalidError(f"text must be 1..{MAX_TEXT} characters")
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") and c != ZWJ for c in text):
+    if _has_control(text.replace(ZWJ, "")):
         raise InvalidError("text must be one line without control, format or separator characters")
     return {
         "id": item.get("id", ""),
