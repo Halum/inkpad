@@ -157,6 +157,12 @@ def make_handler(
         ),
         route(
             "PUT",
+            f"/api/sheets/(?P<sheet>{ID})/position",
+            lambda m, b: (200, _position_saved(m["sheet"], _obj(b))),
+            wants_body=True,
+        ),
+        route(
+            "PUT",
             "/api/order",
             lambda m, b: (200, _order_saved(_obj(b))),
             wants_body=True,
@@ -213,6 +219,10 @@ def make_handler(
 
     def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
         store.set_order(fields.get("list"), fields.get("ids"))
+        return {"ok": True}
+
+    def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
+        store.set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
 
     def _folder_deleted(folder_id: str) -> dict[str, bool]:
