@@ -1192,6 +1192,8 @@ function readStylus(e) {
 let stylusSeen = false;
 /** The pen is touching the screen anywhere; cleared wherever it lifts. */
 let penDown = false;
+/** A press on an audio bar is for the bar (agent ADR 0027): the Pencil tapping Play is not writing. @param {Event} e */
+const onAudioBar = (e) => e.target instanceof Element && e.target.closest(".audio-bar") !== null;
 document.addEventListener(
   "touchstart",
   (e) => {
@@ -1204,13 +1206,13 @@ document.addEventListener(
 let penSeenAt = -Infinity;
 const STUCK_PEN_MS = 5000;
 document.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "pen") {
+  if (e.pointerType === "pen" && !onAudioBar(e)) {
     penDown = true;
     penSeenAt = performance.now();
   }
 }, true);
 document.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "pen" && penDown) penSeenAt = performance.now();
+  if (e.pointerType === "pen" && penDown && !onAudioBar(e)) penSeenAt = performance.now();
 }, true);
 /** performance.now() of the last Pencil lift. */
 let penUpAt = -Infinity;
@@ -1520,7 +1522,7 @@ function openText(s, p, x, y, old) {
 /** @type {{ id: number, x: number, y: number, t: number } | null} */
 let touchTap = null;
 document.addEventListener("pointerdown", (e) => {
-  if (!typing || e.target === typing.input) return;
+  if (!typing || e.target === typing.input || onAudioBar(e)) return;
   // A finger may start a scroll: it commits only if it turns out to be a tap. Pen and mouse commit at once.
   if (e.pointerType === "touch") touchTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
   else closeText(true);
@@ -1772,6 +1774,7 @@ function attachDrawing(s, p, el) {
   // (touchType); Android Chrome does not, but fires pointerdown (pointerType "pen") before touchstart.
   /** @param {TouchEvent} e */
   const blockStylus = (e) => {
+    if (onAudioBar(e)) return; // a Pencil tap on a bar button must still click
     readStylus(e);
     // The pointer event may come before its touch: give the point recorded at this spot (or with no
     // stylus reading yet) the touch's force. The live segment keeps its provisional width until the

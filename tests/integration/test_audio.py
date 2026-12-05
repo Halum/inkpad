@@ -96,6 +96,8 @@ def test_items_keep_file_order_and_a_page_can_hold_several(app: App) -> None:
         {"id": "abc", "page": "P", "x": 1, "y": 1},
         {"id": 7, "page": "P", "x": 1, "y": 1},
         {"id": ITEM2, "page": "ffffffffffff", "x": 1, "y": 1},
+        {"id": ITEM2, "page": [], "x": 1, "y": 1},
+        {"id": ITEM2, "page": {}, "x": 1, "y": 1},
         {"id": ITEM2, "page": "P", "x": -1, "y": 1},
         {"id": ITEM2, "page": "P", "x": 1241, "y": 1},
         {"id": ITEM2, "page": "P", "x": 1, "y": -0.1},
@@ -120,6 +122,17 @@ def test_an_invalid_item_is_dropped_and_the_good_one_stays(app: App, bad: object
         bad = {**bad, "page": page}
     write_items(app, sid, [{"id": ITEM, "page": page, "x": 10, "y": 20}, bad])
     assert [(i["id"], i["x"]) for i in reply_audio(app, sid)] == [(ITEM, 10)]
+
+
+def test_the_first_item_with_an_id_wins_even_when_it_is_invalid(app: App) -> None:
+    sid, _ = sheet_with_audio(app)
+    page = app.client.get(f"/api/sheets/{sid}").json["pages"][0]["id"]
+    write_items(
+        app,
+        sid,
+        [{"id": ITEM, "page": page, "x": 5000, "y": 1}, {"id": ITEM, "page": page, "x": 9, "y": 9}],
+    )
+    assert reply_audio(app, sid) == []
 
 
 def test_an_item_without_a_file_is_dropped(app: App) -> None:

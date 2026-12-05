@@ -250,3 +250,72 @@ def test_the_eraser_started_on_the_bar_hits_no_ink_under_it(page: Page, app: App
     page.wait_for_timeout(500)
     path = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
     assert json.loads(path.read_text())["erased"] == []
+
+
+# A synthetic Pencil press and finger touchstart: Playwright cannot make iPad's touchType "stylus".
+PEN_DOWN = """
+([sel, nth]) => {
+  const el = document.querySelectorAll(sel)[nth];
+  const r = el.getBoundingClientRect();
+  el.dispatchEvent(new PointerEvent('pointerdown', {
+    pointerId: 9, pointerType: 'pen', isPrimary: true, pressure: 0.5, buttons: 1, button: 0,
+    clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true,
+  }));
+}
+"""
+PEN_UP = """
+([sel, nth]) => {
+  const el = document.querySelectorAll(sel)[nth];
+  el.dispatchEvent(new PointerEvent('pointerup', {
+    pointerId: 9, pointerType: 'pen', isPrimary: true, buttons: 0, button: 0,
+    bubbles: true, cancelable: true,
+  }));
+}
+"""
+FINGER_TOUCH = """
+([sel, nth]) => {
+  const ev = new Event('touchstart', { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, 'changedTouches', { value: [{}] });
+  Object.defineProperty(ev, 'touches', { value: [{}] });
+  document.querySelectorAll(sel)[nth].dispatchEvent(ev);
+  return ev.defaultPrevented;
+}
+"""
+
+
+def test_a_pencil_press_on_the_bar_is_not_writing(page: Page, app: App, ink: Ink) -> None:
+    _open(page, app, ink, [(A, 0, 100, 200, None)])
+    button = ".audio-bar button"
+    # Control: a Pencil down on the page makes a finger touch elsewhere a palm (palm guard).
+    page.evaluate(PEN_DOWN, [".page canvas", 0])
+    assert page.evaluate(FINGER_TOUCH, [".page canvas", 0]) is True
+    page.evaluate(PEN_UP, [".page canvas", 0])
+    page.wait_for_timeout(700)  # let the palm window pass
+    # A Pencil down on a bar button does not start it.
+    page.evaluate(PEN_DOWN, [button, 0])
+    assert page.evaluate(FINGER_TOUCH, [".page canvas", 0]) is False
+    page.evaluate(PEN_UP, [button, 0])
+
+
+def test_the_palm_guard_leaves_the_bar_buttons_alone(page: Page, app: App, ink: Ink) -> None:
+    _open(page, app, ink, [(A, 0, 100, 200, None)])
+    page.evaluate(PEN_DOWN, [".page canvas", 0])
+    assert page.evaluate(FINGER_TOUCH, [".page canvas", 0]) is True
+    assert page.evaluate(FINGER_TOUCH, [".audio-bar button", 0]) is False
+    assert page.evaluate(FINGER_TOUCH, [".audio-bar .time", 0]) is False
+    page.evaluate(PEN_UP, [".page canvas", 0])
+
+
+def test_a_pencil_press_on_the_bar_keeps_the_typed_answer_open(
+    page: Page, app: App, ink: Ink
+) -> None:
+    _open(page, app, ink, [(A, 0, 100, 200, None)])
+    page.get_by_role("button", name="Text").click()
+    pbox = page.locator(".page").first.bounding_box()
+    assert pbox is not None
+    page.mouse.click(pbox["x"] + pbox["width"] * 0.6, pbox["y"] + pbox["height"] * 0.5)
+    typed = page.get_by_label("Typed answer")
+    typed.fill("Haus")
+    page.evaluate(PEN_DOWN, [".audio-bar button", 0])
+    page.evaluate(PEN_UP, [".audio-bar button", 0])
+    expect(typed).to_be_visible()
