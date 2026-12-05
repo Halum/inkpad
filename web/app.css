@@ -117,11 +117,21 @@ button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; s
 .sheet .meta { color: var(--muted); font-size: var(--fs-meta); }
 .sheet .actions { display: flex; gap: var(--s2); flex-shrink: 0; }
 .sheet.folder { border-left: var(--s1) solid var(--accent); }
+/* The drag handle (agent ADR 0028): quiet, a grip of dots; touch-action none so only a drag that starts here is ours. */
+.sheet .grip { flex-shrink: 0; width: var(--touch); height: var(--touch); padding: 0; margin: 0 calc(-1 * var(--s2)) 0 calc(-1 * var(--s2)); border: 0; background: transparent; cursor: grab; touch-action: none; display: grid; place-items: center; }
+.sheet .grip::before { content: ""; width: 14px; height: 22px; background: radial-gradient(circle, var(--muted) 1.6px, transparent 2px) 0 0 / 7px 7.3px; }
+.sheet .grip:hover { background: var(--step); }
+.sheet.dragging { opacity: .4; }
+.sheet.drop-before { box-shadow: 0 -5px 0 -1px var(--accent); }
+.sheet.drop-after { box-shadow: 0 5px 0 -1px var(--accent); }
+.sheet.drop-into { outline: 3px solid var(--accent); outline-offset: -3px; }
+.drag-ghost { position: fixed; z-index: 30; pointer-events: none; box-shadow: 0 8px 24px rgba(20, 30, 45, .25); opacity: .95; }
+body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cursor: grabbing; }
 /* On a phone the actions drop under the name, so the name keeps the full row. */
 @media (max-width: 560px) {
   .sheet { flex-wrap: wrap; padding: var(--s3) var(--s4) var(--s4); }
-  .sheet .open { flex: 1 1 100%; min-height: 0; }
-  .sheet .actions { width: 100%; }
+  .sheet .open { flex: 1 1 100%; min-height: 0; order: -1; }
+  .sheet .actions { flex: 1 1 0; }
   .sheet .actions button { flex: 1 1 0; }
 }
 .empty { max-width: 720px; margin: var(--s6) auto; padding: 0 var(--s2); color: var(--muted); }
