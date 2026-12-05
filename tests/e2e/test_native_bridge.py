@@ -66,11 +66,11 @@ def test_a_native_down_moves_and_up_commit_one_stroke_with_those_points(
     ink.wait_for(lambda: ink.status() == "saved")
 
 
-def test_a_pointer_stroke_still_works_with_the_handler_present(
+def test_a_mouse_stroke_still_works_with_the_handler_present(
     page: Page, ink: Ink, sheet: dict[str, Any]
 ) -> None:
     native_sheet(page, ink, sheet)
-    ink.draw([[100, 300], [300, 320], [500, 300]], "pen")
+    ink.draw([[100, 300], [300, 320], [500, 300]], "mouse")
     ink.wait_strokes(sheet, 1)
 
 
@@ -196,3 +196,116 @@ def test_while_a_dialog_is_open_no_page_is_claimed(
     page.evaluate(f"({PEN})('up', [])")
     page.wait_for_timeout(300)
     assert ink.strokes(sheet) == []
+
+
+WEBKIT_PEN_JS = """
+([type, x, y]) => {
+  const el = document.querySelector('.page canvas');
+  el.dispatchEvent(new PointerEvent(type, {
+    pointerId: 99, pointerType: 'pen', isPrimary: true, pressure: 0.5,
+    buttons: type === 'pointerup' ? 0 : 1, button: 0, clientX: x, clientY: y,
+    bubbles: true, cancelable: true,
+  }));
+}
+"""
+FINGER_JS = """
+() => {
+  const el = document.querySelector('.page canvas');
+  const r = el.getBoundingClientRect();
+  const e = new Event('touchstart', { bubbles: true, cancelable: true });
+  const t = { touchType: 'direct', radiusX: 30, radiusY: 28, force: 0.25,
+              clientX: r.left + 20, clientY: r.top + 20, target: el };
+  Object.defineProperty(e, 'changedTouches', { value: [t] });
+  Object.defineProperty(e, 'touches', { value: [t] });
+  el.dispatchEvent(e);
+  return e.defaultPrevented;
+}
+"""
+
+
+def webkit_pen(page: Page, kind: str, x: float, y: float) -> None:
+    page.evaluate(WEBKIT_PEN_JS, [kind, x, y])
+
+
+def test_webkits_own_pen_events_on_a_page_draw_nothing_while_the_bridge_is_on(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    native_sheet(page, ink, sheet)
+    ink.draw([[100, 300], [300, 320], [500, 300]], "pen")
+    page.wait_for_timeout(300)
+    assert ink.strokes(sheet) == []
+
+
+def test_a_native_stroke_and_webkits_pen_events_on_the_same_spot_make_one_stroke(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    x, y = left + 100, top + 200
+    page.evaluate(f"({PEN})('down', {[[x, y, 0.5]]})")
+    webkit_pen(page, "pointerdown", x, y)  # WebKit delivers the same Pencil touch too
+    page.evaluate(f"({PEN})('move', {[[x + 50, y + 5, 0.5], [x + 100, y + 10, 0.5]]})")
+    webkit_pen(page, "pointermove", x + 100, y + 10)
+    page.evaluate(f"({PEN})('up', [])")
+    webkit_pen(page, "pointerup", x + 100, y + 10)
+    ink.wait_strokes(sheet, 1)
+    page.wait_for_timeout(300)
+    assert len(ink.strokes(sheet)) == 1
+    assert len(ink.strokes(sheet)[0]["points"]) == 3
+
+
+def test_a_native_down_cancelled_with_no_move_leaves_no_dot(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    page.evaluate(f"({PEN})('down', {[[left + 100, top + 200, 0.5]]})")
+    page.evaluate(f"({PEN})('cancel', [])")
+    page.wait_for_timeout(300)
+    assert ink.strokes(sheet) == []
+
+
+def test_a_native_stroke_cancelled_after_moves_is_kept(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    x, y = left + 100, top + 200
+    page.evaluate(f"({PEN})('down', {[[x, y, 0.5]]})")
+    page.evaluate(f"({PEN})('move', {[[x + 50, y, 0.5], [x + 90, y + 5, 0.5]]})")
+    page.evaluate(f"({PEN})('cancel', [])")
+    ink.wait_strokes(sheet, 1)
+
+
+def test_a_native_down_with_no_end_does_not_block_a_finger_after_a_second(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    page.evaluate(f"({PEN})('down', {[[left + 100, top + 200, 0.5]]})")
+    assert page.evaluate(FINGER_JS) is True  # while the Pencil is down the palm guard holds
+    page.wait_for_timeout(1500)  # no event for 1 s: the page treats the stroke as cancelled
+    page.wait_for_timeout(700)  # and the palm window after a lift is over
+    assert page.evaluate(FINGER_JS) is False
+
+
+def test_a_still_pencil_that_keeps_sending_heartbeats_keeps_its_stroke(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    x, y = left + 100, top + 200
+    page.evaluate(f"({PEN})('down', {[[x, y, 0.5]]})")
+    for _ in range(4):
+        page.wait_for_timeout(400)
+        page.evaluate(f"({PEN})('move', [])")  # the native side's heartbeat while the Pencil rests
+    page.evaluate(f"({PEN})('move', {[[x + 60, y + 5, 0.5]]})")
+    page.evaluate(f"({PEN})('up', [])")
+    ink.wait_strokes(sheet, 1)
+    assert len(ink.strokes(sheet)[0]["points"]) == 2
+
+
+def test_the_page_hiding_ends_a_native_stroke(page: Page, ink: Ink, sheet: dict[str, Any]) -> None:
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    x, y = left + 100, top + 200
+    page.evaluate(f"({PEN})('down', {[[x, y, 0.5]]})")
+    page.evaluate(f"({PEN})('move', {[[x + 50, y, 0.5]]})")
+    page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+    ink.wait_strokes(sheet, 1)
+    page.wait_for_timeout(700)
+    assert page.evaluate(FINGER_JS) is False

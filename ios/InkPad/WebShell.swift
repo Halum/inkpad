@@ -7,7 +7,7 @@ struct WebShell: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: WebViewController, context: Context) {}
 }
 
-final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
+final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private var webView: WKWebView!
     /// The only origin this web view may show and listen to (scheme, host, port of InkPadURL).
     private var origin: String?
@@ -22,6 +22,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     override func viewDidLoad() {
         super.viewDidLoad()
         let config = WKWebViewConfiguration()
+        #if DEBUG
+        // UI tests start with empty storage so no setting leaks between tests (-InkPadFreshStorage YES).
+        if UserDefaults.standard.bool(forKey: "InkPadFreshStorage") { config.websiteDataStore = .nonPersistent() }
+        #endif
         // The page turns its native path on when this handler exists (web/app.js).
         config.userContentController.add(self, name: "inkpad")
         webView = WKWebView(frame: view.bounds, configuration: config)
@@ -32,6 +36,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView.isInspectable = true
         #endif
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         view.addSubview(webView)
 
         pencil.webView = webView
@@ -39,7 +44,11 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView.addGestureRecognizer(pencil)
         webView.addGestureRecognizer(fingers)
 
-        let text = Bundle.main.object(forInfoDictionaryKey: "InkPadURL") as? String ?? ""
+        var text = Bundle.main.object(forInfoDictionaryKey: "InkPadURL") as? String ?? ""
+        #if DEBUG
+        // The UI tests start the app on a scratch server: -InkPadURL <url> beats the built-in address (debug builds only).
+        if let override = UserDefaults.standard.string(forKey: "InkPadURL") { text = override }
+        #endif
         if let url = URL(string: text), url.host != nil {
             origin = Self.origin(of: url)
             webView.load(URLRequest(url: url))
@@ -63,6 +72,35 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         }
         pencil.pageRects = rects(list)
         pencil.holes = rects(body["holes"] as? [[String: Double]] ?? [])
+    }
+
+    // The page asks with alert(), confirm() and prompt() (delete a page or sheet, rename, new folder). WKWebView shows
+    // nothing and answers no unless the app does, so those features would silently fail in the shell.
+    private func present(_ alert: UIAlertController) {
+        var top: UIViewController = self
+        while let next = top.presentedViewController { top = next }
+        top.present(alert, animated: true)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        present(alert)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        present(alert)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+        present(alert)
     }
 
     /// Only the configured origin may load: a link or redirect elsewhere is refused, not followed.
