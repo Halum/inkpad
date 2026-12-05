@@ -98,7 +98,7 @@ def test_other_host_names_get_421(app: App, host: str) -> None:
         assert reply.status == 421, (method, path)
         assert "error" in reply.json
         assert reply.headers["cache-control"] == "no-cache"
-    assert app.client.get("/api/sheets").json == {"sheets": []}
+    assert app.client.get("/api/sheets").json["sheets"] == []
 
 
 def test_request_without_host_header_is_allowed(app: App) -> None:
@@ -241,7 +241,7 @@ def test_one_damaged_sheet_json_does_not_break_the_list(app: App, key: str, valu
 def test_a_sheet_with_unreadable_sheet_json_can_still_be_deleted(app: App, raw: bytes) -> None:
     sheet = app.new_sheet()
     sheet_json(app, sheet["id"]).write_bytes(raw)
-    assert app.client.get("/api/sheets").json == {"sheets": []}
+    assert app.client.get("/api/sheets").json["sheets"] == []
     assert app.client.delete(f"/api/sheets/{sheet['id']}").status == 200
     (trashed,) = (app.data / "trash").iterdir()
     assert trashed.name.endswith(sheet["id"])

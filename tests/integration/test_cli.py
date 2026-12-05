@@ -34,7 +34,7 @@ def test_module_starts_with_env_settings(tmp_path: Path) -> None:
         for _ in range(100):
             try:
                 with urllib.request.urlopen(url, timeout=2) as reply:
-                    assert json.load(reply) == {"sheets": []}
+                    assert json.load(reply)["sheets"] == []
                     assert reply.headers["Cache-Control"] == "no-cache"
                 break
             except OSError:

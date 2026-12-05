@@ -115,6 +115,7 @@ class InkView(TypedDict):
 
 ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
+ORDER_MAX = 2000  # ids in one saved list order
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
@@ -535,9 +536,94 @@ class Store:
             sheet = self._read_sheet(sheet_id)
             if folder is not None:
                 self._find_folder(self._read_folders(), folder)
+            moved = self._folder_of(sheet, self._known_folders()) != folder
             sheet["folder"] = folder
             self._write_sheet(sheet)
+            if moved:
+                self._forget_place(sheet_id)
             return self._full(sheet)
+
+    # -- order.json (agent ADR 0028) ----------------------------------------
+
+    def _read_order(self) -> tuple[list[str], dict[str, list[str]]]:
+        """The saved order as (main, per folder); a missing or malformed file means none."""
+        path = self.data / "order.json"
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except FileNotFoundError:
+            return [], {}
+        except (OSError, ValueError) as exc:
+            log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
+            return [], {}
+        main = data.get("main", []) if isinstance(data, dict) else None
+        folders = data.get("folders", {}) if isinstance(data, dict) else None
+        if (
+            not _is_ids(main)
+            or not isinstance(folders, dict)
+            or not all(_hex_id(k) and _is_ids(v) for k, v in folders.items())
+        ):
+            log.error("damaged %s: no custom order", path)
+            return [], {}
+        return list(main), {k: list(v) for k, v in folders.items()}
+
+    def _members(self) -> dict[str, set[str]]:
+        """The ids each list holds now: "main" (folders, unfiled sheets), then one per folder."""
+        known = self._known_folders()
+        members: dict[str, set[str]] = {"main": set(known)}
+        members.update({folder: set() for folder in known})
+        for entry in self.sheets.iterdir():
+            if not ID_RE.fullmatch(entry.name):
+                continue
+            try:
+                sheet = self._read_sheet(entry.name)
+            except StoreError:
+                continue
+            members[self._folder_of(sheet, known) or "main"].add(sheet["id"])
+        return members
+
+    def _clean_order(self) -> tuple[list[str], dict[str, list[str]]]:
+        members = self._members()
+        main, folders = self._read_order()
+        kept = {k: [i for i in ids if i in members.get(k, ())] for k, ids in folders.items()}
+        return [i for i in main if i in members["main"]], {k: v for k, v in kept.items() if v}
+
+    def get_order(self) -> Json:
+        """The saved order cleaned of ids that no longer belong to their list."""
+        with self._lock:
+            main, folders = self._clean_order()
+            return {"main": main, "folders": folders}
+
+    def set_order(self, list_id: object, ids: object) -> None:
+        """Save the full order of one list ("main" or a folder id), keeping the other lists."""
+        if not (list_id == "main" or _hex_id(list_id)):
+            raise InvalidError('list must be "main" or a folder id')
+        if not _is_ids(ids) or len(ids) > ORDER_MAX or len(set(ids)) != len(ids):
+            raise InvalidError(f"ids must be a list of at most {ORDER_MAX} different ids")
+        with self._lock:
+            if list_id != "main":
+                self._find_folder(self._read_folders(), list_id)
+            main, folders = self._clean_order()
+            belongs = self._members()[list_id]
+            mine = [i for i in ids if i in belongs]
+            if list_id == "main":
+                main = mine
+            else:
+                folders[list_id] = mine
+            self._write_order(main, folders)
+
+    def _write_order(self, main: list[str], folders: dict[str, list[str]]) -> None:
+        _atomic_write(self.data / "order.json", _dump({"main": main, "folders": folders}))
+
+    def _forget_place(self, sheet_id: str) -> None:
+        """A moved sheet has no saved place in any list: the page shows it on top."""
+        if not (self.data / "order.json").exists():
+            return
+        main, folders = self._read_order()
+        if sheet_id in main or any(sheet_id in ids for ids in folders.values()):
+            self._write_order(
+                [i for i in main if i != sheet_id],
+                {k: [i for i in v if i != sheet_id] for k, v in folders.items()},
+            )
 
     def list_sheets(self) -> list[Json]:
         with self._lock:
@@ -1399,6 +1485,10 @@ def _apply(ink: Ink, op: Json) -> bool:
 
 def _hex_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(ID_RE.fullmatch(value))
+
+
+def _is_ids(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(_hex_id(i) for i in value)
 
 
 def _parse_op(msg: object) -> tuple[str, Json]:

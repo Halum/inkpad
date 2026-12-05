@@ -91,6 +91,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string }} FolderRow */
+/** @typedef {{ main: string[], folders: Record<string, string[]> }} OrderReply */
+/** @typedef {{ id: string, stamp: string, folder?: FolderRow, sheet?: SheetSummary }} ListItem */
 /** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
 
 class ApiError extends Error {
@@ -2535,7 +2537,7 @@ function sheetRow(sheet, folders, token) {
     await api("DELETE", "/api/sheets/" + sheet.id);
     reload();
   }));
-  return h("li", { class: "sheet" }, open, h("div", { class: "actions" }, rename, move, del));
+  return h("li", { class: "sheet", "data-id": sheet.id }, gripButton(sheet.name), open, h("div", { class: "actions" }, rename, move, del));
 }
 
 /**
@@ -2560,7 +2562,185 @@ function folderRow(folder, sheetCount, token) {
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
-  return h("li", { class: "sheet folder" }, open, h("div", { class: "actions" }, rename, del));
+  return h("li", { class: "sheet folder", "data-id": folder.id }, gripButton(folder.name), open, h("div", { class: "actions" }, rename, del));
+}
+
+/**
+ * The drag handle of a row (agent ADR 0028). A drag starts only here, so a finger drag anywhere else still scrolls.
+ * @param {string} name
+ */
+// tabindex -1: a keyboard moves a sheet with the Move button, the handle only takes a drag
+const gripButton = (name) => h("button", { type: "button", class: "grip", tabindex: "-1", "aria-label": "Move " + name });
+
+/**
+ * Rows with no saved place come first, newest first; then the rows in their saved order (agent ADR 0028).
+ * @template {{ id: string }} T
+ * @param {T[]} items
+ * @param {string[]} saved
+ * @param {(item: T) => string} stamp created for a folder, updated for a sheet
+ * @returns {T[]}
+ */
+function arrange(items, saved, stamp) {
+  const place = new Map(saved.map((id, i) => [id, i]));
+  const fresh = items.filter((i) => !place.has(i.id)).sort((a, b) => (stamp(a) < stamp(b) ? 1 : stamp(a) > stamp(b) ? -1 : a.id < b.id ? -1 : 1));
+  const kept = items.filter((i) => place.has(i.id)).sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0));
+  return [...fresh, ...kept];
+}
+
+/** @typedef {{ li: HTMLElement, zone: "before" | "after" | "into" }} DropTarget */
+
+/**
+ * Let the handles in a list move its rows (agent ADR 0028): a row follows the pointer, the spot under it picks
+ * a drop target (a folder's middle half files a sheet, any other spot is an insertion line), the order is saved.
+ * @param {HTMLElement} ul
+ * @param {string} listId "main" or the folder id the list shows
+ * @param {number} token
+ * @param {(folderId: string) => string[]} folderIds the sheet ids a folder shows, in order
+ */
+function makeSortable(ul, listId, token, folderIds) {
+  ul.addEventListener("pointerdown", (e) => {
+    const handle = e.target instanceof Element ? e.target.closest(".grip") : null;
+    const source = handle?.closest("li");
+    if (!handle || !source || !(e.isPrimary || e.pointerType === "mouse") || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault(); // no text selection, no native drag
+    beginDrag(ul, source, handle, e, listId, token, folderIds);
+  });
+}
+
+/**
+ * @param {HTMLElement} ul
+ * @param {HTMLElement} source the row being moved
+ * @param {Element} handle
+ * @param {PointerEvent} down
+ * @param {string} listId
+ * @param {number} token
+ * @param {(folderId: string) => string[]} folderIds
+ */
+function beginDrag(ul, source, handle, down, listId, token, folderIds) {
+  const sourceId = source.dataset.id ?? "";
+  const sourceIsFolder = source.classList.contains("folder");
+  const box = source.getBoundingClientRect();
+  const grabX = down.clientX - box.left;
+  const grabY = down.clientY - box.top;
+  const ghost = h("div", { class: "sheet drag-ghost", "aria-hidden": "true" });
+  ghost.append(...Array.from(source.cloneNode(true).childNodes));
+  ghost.inert = true;
+  ghost.style.width = box.width + "px";
+  document.body.append(ghost);
+  source.classList.add("dragging");
+  document.body.classList.add("sorting");
+  try {
+    handle.setPointerCapture(down.pointerId);
+  } catch {
+    // the pointer is already gone: the pointerup that follows ends the drag anyway
+  }
+  let x = down.clientX;
+  let y = down.clientY;
+  /** @type {DropTarget | null} */
+  let target = null;
+  let done = false;
+  let frame = 0;
+
+  /** @returns {DropTarget | null} */
+  const locate = () => {
+    const list = ul.getBoundingClientRect();
+    if (x < list.left || x > list.right || y < list.top - 40 || y > list.bottom + 40) return null; // anywhere else changes nothing
+    /** @type {HTMLElement | null} */
+    let best = null;
+    let bestGap = Infinity;
+    for (const li of /** @type {HTMLElement[]} */ (Array.from(ul.children))) {
+      const r = li.getBoundingClientRect();
+      const gap = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      if (gap < bestGap) {
+        best = li;
+        bestGap = gap;
+      }
+    }
+    if (!best || best === source) return null;
+    const r = best.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (y - r.top) / r.height));
+    const into = best.classList.contains("folder") && !sourceIsFolder && f >= 0.25 && f <= 0.75; // a folder never goes into a folder
+    return { li: best, zone: into ? "into" : f < 0.5 ? "before" : "after" };
+  };
+  const mark = () => {
+    for (const el of ul.querySelectorAll(".drop-before, .drop-after, .drop-into")) el.classList.remove("drop-before", "drop-after", "drop-into");
+    ghost.style.left = x - grabX + "px";
+    ghost.style.top = y - grabY + "px";
+    target = locate();
+    target?.li.classList.add("drop-" + target.zone);
+  };
+  const tick = () => {
+    const edge = 70;
+    if (y < edge) window.scrollBy(0, -Math.ceil((edge - y) / 4));
+    else if (y > window.innerHeight - edge) window.scrollBy(0, Math.ceil((y - (window.innerHeight - edge)) / 4));
+    mark();
+    frame = requestAnimationFrame(tick);
+  };
+  /** @param {PointerEvent} e */
+  const move = (e) => {
+    if (e.pointerId !== down.pointerId) return;
+    x = e.clientX;
+    y = e.clientY;
+    mark();
+  };
+  /** @param {PointerEvent} e */
+  const up = (e) => {
+    if (e.pointerId === down.pointerId) finish(true);
+  };
+  /** @param {PointerEvent} e */
+  const lost = (e) => {
+    if (e.pointerId === down.pointerId) finish(false);
+  };
+  /** @param {KeyboardEvent} e */
+  const key = (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    finish(false);
+  };
+  /** @param {boolean} drop */
+  const finish = (drop) => {
+    if (done) return;
+    done = true;
+    const hit = drop ? target : null;
+    cancelAnimationFrame(frame);
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", lost);
+    document.removeEventListener("lostpointercapture", lost);
+    document.removeEventListener("keydown", key);
+    try {
+      handle.releasePointerCapture(down.pointerId);
+    } catch {
+      // not captured any more
+    }
+    for (const el of ul.querySelectorAll(".drop-before, .drop-after, .drop-into")) el.classList.remove("drop-before", "drop-after", "drop-into");
+    source.classList.remove("dragging");
+    document.body.classList.remove("sorting");
+    ghost.remove();
+    if (hit) void guarded(() => drop_(hit))();
+  };
+  /** @param {DropTarget} hit */
+  const drop_ = async (hit) => {
+    const targetId = hit.li.dataset.id ?? "";
+    if (hit.zone === "into") {
+      await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
+      await api("PUT", "/api/order", { list: targetId, ids: [sourceId, ...folderIds(targetId)] }); // lands at the top
+    } else {
+      const shown = Array.from(ul.children).map((li) => /** @type {HTMLElement} */ (li).dataset.id ?? "");
+      const ids = shown.filter((id) => id !== sourceId);
+      ids.splice(ids.indexOf(targetId) + (hit.zone === "after" ? 1 : 0), 0, sourceId);
+      if (ids.join() === shown.join()) return;
+      await api("PUT", "/api/order", { list: listId, ids });
+    }
+    void refreshList(token);
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", lost);
+  document.addEventListener("lostpointercapture", lost);
+  document.addEventListener("keydown", key);
+  frame = requestAnimationFrame(tick);
+  mark();
 }
 
 /** The folder id the list screen is showing, or "" for the main list. */
@@ -2570,16 +2750,17 @@ let inFolder = "";
 /** @param {number} token */
 const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showList(token));
 
-/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[] }>} */
+/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply }>} */
 async function loadLists() {
   const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
-  return { sheets: /** @type {{ sheets: SheetSummary[] }} */ (s).sheets, folders: /** @type {{ folders: FolderRow[] }} */ (f).folders };
+  const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply }} */ (s);
+  return { sheets: list.sheets, folders: /** @type {{ folders: FolderRow[] }} */ (f).folders, order: list.order ?? { main: [], folders: {} } };
 }
 
 /** @param {number} token */
 async function showList(token) {
   inFolder = "";
-  const { sheets, folders } = await loadLists();
+  const { sheets, folders, order } = await loadLists();
   if (token !== route) return;
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
@@ -2601,9 +2782,13 @@ async function showList(token) {
     return;
   }
   const ul = h("ul", { class: "sheets" });
-  const byName = [...folders].sort((a, b) => a.name.localeCompare(b.name));
-  for (const folder of byName) ul.append(folderRow(folder, sheets.filter((s) => s.folder === folder.id).length, token));
-  for (const sheet of sheets.filter((s) => !s.folder)) ul.append(sheetRow(sheet, folders, token));
+  /** @type {ListItem[]} */
+  const items = [...folders.map((f) => ({ id: f.id, stamp: f.created, folder: f })), ...sheets.filter((s) => !s.folder).map((s) => ({ id: s.id, stamp: s.updated, sheet: s }))];
+  for (const item of arrange(items, order.main, (i) => i.stamp)) {
+    if (item.folder) ul.append(folderRow(item.folder, sheets.filter((s) => s.folder === item.id).length, token));
+    else if (item.sheet) ul.append(sheetRow(item.sheet, folders, token));
+  }
+  makeSortable(ul, "main", token, (folderId) => arrange(sheets.filter((s) => s.folder === folderId), order.folders[folderId] ?? [], (s) => s.updated).map((s) => s.id));
   view.replaceChildren(ul);
 }
 
@@ -2613,7 +2798,7 @@ async function showList(token) {
  */
 async function showFolder(id, token) {
   inFolder = id;
-  const { sheets, folders } = await loadLists();
+  const { sheets, folders, order } = await loadLists();
   if (token !== route) return;
   const folder = folders.find((f) => f.id === id);
   if (!folder) {
@@ -2635,7 +2820,8 @@ async function showFolder(id, token) {
     return;
   }
   const ul = h("ul", { class: "sheets" });
-  for (const sheet of inside) ul.append(sheetRow(sheet, folders, token));
+  for (const sheet of arrange(inside, order.folders[id] ?? [], (s) => s.updated)) ul.append(sheetRow(sheet, folders, token));
+  makeSortable(ul, id, token, () => []);
   view.replaceChildren(ul);
 }
 
