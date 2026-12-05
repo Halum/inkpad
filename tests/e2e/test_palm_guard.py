@@ -190,8 +190,10 @@ MORE_JS = """
   Object.defineProperty(move, 'changedTouches', { value: [t] });
   Object.defineProperty(move, 'touches', { value: [t] });
   el.dispatchEvent(move);
+  el.dispatchEvent(new PointerEvent('pointermove', { pointerId: 8, pointerType: 'pen',
+    pressure: 0, buttons: 0, clientX: r.left + 50, clientY: r.top + 50, bubbles: true }));  // hover
   el.dispatchEvent(new PointerEvent('pointermove', { pointerId: 9, pointerType: 'pen',
-    pressure: 0, buttons: 0, clientX: r.left + 50, clientY: r.top + 50, bubbles: true }));
+    pressure: 0.3, buttons: 1, clientX: r.left + 50, clientY: r.top + 50, bubbles: true }));
   document.dispatchEvent(new Event('gesturestart'));
   document.dispatchEvent(new Event('gesturechange'));
   document.dispatchEvent(new Event('gestureend'));
@@ -218,3 +220,31 @@ def test_debug_log_shows_touchmove_stray_pen_moves_gestures_viewport_and_selecti
         "selectionchange",
     ):
         assert word in shown, shown
+    assert "id=8" not in shown  # pen hover (no buttons) is not logged
+
+
+TWO_MOVES_JS = """
+() => {
+  const el = document.querySelector('.page canvas');
+  const r = el.getBoundingClientRect();
+  for (const [id, type] of [[1, 'direct'], [2, 'stylus']]) {
+    const move = new Event('touchmove', { bubbles: true, cancelable: true });
+    const t = { identifier: id, touchType: type, radiusX: 0, radiusY: 0, force: 0.5,
+      clientX: r.left + 20, clientY: r.top + 20, target: el };
+    Object.defineProperty(move, 'changedTouches', { value: [t] });
+    Object.defineProperty(move, 'touches', { value: [t] });
+    el.dispatchEvent(move);
+  }
+}
+"""
+
+
+def test_touchmove_is_throttled_per_touch_so_a_palm_does_not_hide_the_pencil(
+    page: Page, app: App, ink: Ink
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    page.get_by_role("button", name="Debug", exact=True).click()
+    page.evaluate(TWO_MOVES_JS)
+    shown = log_text(page)
+    assert "touchmove touches=1 types=direct" in shown, shown
+    assert "touchmove touches=1 types=stylus" in shown, shown

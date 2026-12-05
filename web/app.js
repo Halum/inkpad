@@ -800,12 +800,17 @@ function due(key) {
 const dlogThrottled = (key, line) => {
   if (due(key)) dlog(line());
 };
+// per touch, so a palm's moves cannot hide the Pencil's in the same 100 ms
 document.addEventListener("touchmove", (e) => {
-  if (due("touchmove")) logTouch(e);
+  if (Array.from(e.changedTouches ?? []).filter((t) => due("touchmove " + t.identifier)).length) logTouch(e);
 }, { capture: true, passive: true });
-// a pen move with the pen not down: hover, or a stroke whose pointerdown never came
+for (const type of ["touchend", "touchcancel"])
+  document.addEventListener(type, (e) => {
+    for (const t of Array.from(/** @type {TouchEvent} */ (e).changedTouches ?? [])) delete loggedAt["touchmove " + t.identifier];
+  }, { capture: true, passive: true });
+// a pen move with a button pressed but the pen not down: a stroke whose pointerdown never came (hover has no buttons and is not logged)
 document.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "pen" && !penDown) dlogThrottled("stray", () => `stray pointermove pen id=${e.pointerId} pressure=${e.pressure.toFixed(2)} buttons=${e.buttons} cx=${Math.round(e.clientX)} cy=${Math.round(e.clientY)}`);
+  if (e.pointerType === "pen" && !penDown && e.buttons) dlogThrottled("stray", () => `stray pointermove pen id=${e.pointerId} pressure=${e.pressure.toFixed(2)} buttons=${e.buttons} cx=${Math.round(e.clientX)} cy=${Math.round(e.clientY)}`);
 }, true);
 for (const type of ["gesturestart", "gesturechange", "gestureend"])
   document.addEventListener(type, (e) => {
