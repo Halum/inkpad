@@ -108,6 +108,20 @@ final class InkPadUITests: XCTestCase {
         XCTAssertLessThan(caption.frame.minY, again - 100, "the sheet did not scroll after Debug went off")
     }
 
+    /// A finger tap on a control must not stop later swipes from scrolling (a passive recognizer that never ended after a tap did).
+    func testFingerSwipeScrollsAfterATap() {
+        let s = newSheet("ScrollAfterTap", pages: 3)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30))
+        tap(web, "Text")
+        tap(web, "Text")
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a tap on a control")
+    }
+
     func testPinchZoomsAPage() {
         let s = newSheet("Zoom", pages: 1)
         let (_, web) = launch("#/sheet/\(s.id)")

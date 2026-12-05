@@ -17,7 +17,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
     }
     private let pencil = PencilRecognizer()
-    private let fingers = FingerLogger()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,9 +39,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         view.addSubview(webView)
 
         pencil.webView = webView
-        fingers.webView = webView
         webView.addGestureRecognizer(pencil)
-        webView.addGestureRecognizer(fingers)
 
         var text = Bundle.main.object(forInfoDictionaryKey: "InkPadURL") as? String ?? ""
         #if DEBUG
