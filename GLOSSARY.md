@@ -44,6 +44,9 @@ The folder where a source waits before it becomes a sheet. _Avoid_: Upload folde
 **Source**:
 The PDF or image file a sheet's backgrounds were made from. _Avoid_: Worksheet, original, upload
 
+**Audio**:
+A page's one listening file, `audio-<pageId>.mp3` or `.m4a` in the sheet folder, played by a small player in the page's footer. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: Recording, sound
+
 **Trash**:
 Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 

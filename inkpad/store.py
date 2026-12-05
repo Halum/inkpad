@@ -42,6 +42,7 @@ Json = dict[str, Any]
 class Page(TypedDict):
     id: str
     background: str | None  # sheet.json from before the server PNG may also hold pngStale
+    audio: NotRequired[str | None]  # only in replies, read from disk (agent ADR 0027)
 
 
 class Sheet(TypedDict):
@@ -107,6 +108,8 @@ DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
 PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
+AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when a page has both
+AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
 MAX_POINTS_PER_STROKE = 5000
@@ -293,7 +296,20 @@ class Store:
 
     def _full(self, sheet: Sheet) -> SheetView:
         folder = self._folder_of(sheet, self._known_folders())
-        return {**sheet, "folder": folder, "marks": self._load_marks(sheet)}
+        folder_dir = self.sheets / sheet["id"]
+        pages: list[Page] = [
+            {**p, "audio": self._audio_name(folder_dir, p["id"])} for p in sheet["pages"]
+        ]
+        return {**sheet, "pages": pages, "folder": folder, "marks": self._load_marks(sheet)}
+
+    @staticmethod
+    def _audio_name(folder: Path, page_id: str) -> str | None:
+        """The page's audio file name (audio-<pageId>.mp3 or .m4a) if it is on disk."""
+        for ext in AUDIO_EXTS:
+            name = f"audio-{page_id}.{ext}"
+            if (folder / name).is_file():
+                return name
+        return None
 
     def _known_folders(self) -> set[str]:
         """Folder ids that exist. A damaged folders.json (logged) must not fail a sheet request."""
@@ -561,6 +577,9 @@ class Store:
         names = [f"{page_id}.ink.json", f"{page_id}.png"]
         if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
             names.append(page["background"])
+        audio = self._audio_name(folder, page_id)
+        if audio:
+            names.append(audio)
         for name in names:
             if (folder / name).exists():
                 (folder / name).replace(dest / name)
@@ -795,6 +814,13 @@ class Store:
         _check_id(sheet_id)
         path = self.sheets / sheet_id / filename
         if not BG_RE.fullmatch(filename) or not path.is_file():
+            raise NotFoundError("not found")
+        return path
+
+    def audio_path(self, sheet_id: str, filename: str) -> Path:
+        _check_id(sheet_id)
+        path = self.sheets / sheet_id / filename
+        if not AUDIO_RE.fullmatch(filename) or not path.is_file():
             raise NotFoundError("not found")
         return path
 
