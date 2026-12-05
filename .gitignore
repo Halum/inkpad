@@ -11,3 +11,9 @@ __pycache__/
 .ruff_cache/
 .worktrees/
 .DS_Store
+
+# iOS shell: personal build settings and build output
+ios/Local.xcconfig
+ios/build/
+*.xcuserstate
+xcuserdata/
