@@ -181,7 +181,11 @@ def test_a_resting_palm_does_not_nudge_the_page_just_after_the_pen_lifts(
     touch("touchMove", y - 130)  # drifts within 600 ms of the lift
     page.wait_for_timeout(100)  # Chromium delivers pointermove on the next frame
     assert page.evaluate("window.scrollY") == before
-    touch("touchEnd", y - 130)
+    page.wait_for_timeout(700)  # the palm window is over
+    touch("touchMove", y - 132)  # 2 px more: scrolls 2 px, not the whole drift
+    page.wait_for_timeout(100)
+    assert page.evaluate("window.scrollY") - before <= 10
+    touch("touchEnd", y - 132)
 
 
 STALE_TOUCH_JS = """
