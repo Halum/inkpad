@@ -16,6 +16,8 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     weak var webView: WKWebView?
     /// The page elements on screen, in the web view's coordinates (reported by the page).
     var pageRects: [CGRect] = []
+    /// Controls that sit over pages (toolbar, audio bar, panels). A Pencil touch on one is left to WebKit so it clicks.
+    var holes: [CGRect] = []
 
     private var touch: UITouch?
     private var pending: [[CGFloat]] = []
@@ -70,8 +72,9 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
             return
         }
         let first = sample(t)
-        guard webView != nil, pageRects.contains(where: { $0.contains(CGPoint(x: first[0], y: first[1])) }) else {
-            callPage(webView, "log(\(jsString("native pencil began outside a page, left to WebKit")))")
+        let at = CGPoint(x: first[0], y: first[1])
+        guard webView != nil, pageRects.contains(where: { $0.contains(at) }), !holes.contains(where: { $0.contains(at) }) else {
+            callPage(webView, "log(\(jsString("native pencil began outside a page or on a control, left to WebKit")))")
             state = .failed
             return
         }
@@ -107,6 +110,7 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     override func reset() {
+        super.reset()
         link?.invalidate()
         link = nil
         pending.removeAll()
@@ -139,8 +143,17 @@ final class FingerLogger: UIGestureRecognizer, UIGestureRecognizerDelegate {
         }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { log("began", touches) }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { log("ended", touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { log("cancelled", touches) }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        log("began", touches)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        log("ended", touches)
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        log("cancelled", touches)
+    }
     // Stays possible for the whole touch (never sets state), so it keeps receiving the touch's end or cancel.
 }

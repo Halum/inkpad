@@ -1354,8 +1354,14 @@ document.addEventListener("lostpointercapture", penLifted, true);
 // Native iPad shell (issue 69, agent ADR 0030): a WKWebView app with a Pencil recognizer reports through
 // window.webkit.messageHandlers.inkpad and feeds Pencil touches in through window.inkpadNative.pen.
 // Nothing here exists in a normal browser.
-if (/** @type {any} */ (window).webkit?.messageHandlers?.inkpad) {
-  const post = (/** @type {unknown} */ m) => /** @type {any} */ (window).webkit.messageHandlers.inkpad.postMessage(m);
+/** @typedef {{ pen(phase: string, points: number[][]): void, log(msg: string): void }} InkpadNative */
+/** @typedef {{ postMessage(message: unknown): void }} NativeHandler */
+const nativeWindow = /** @type {Window & { webkit?: { messageHandlers?: { inkpad?: NativeHandler } }, inkpadNative?: InkpadNative }} */ (window);
+const nativeHandler = nativeWindow.webkit?.messageHandlers?.inkpad;
+if (nativeHandler) {
+  const post = (/** @type {unknown} */ m) => nativeHandler.postMessage(m);
+  /** Controls that sit over a page: a Pencil touch on one is left to WebKit so it clicks (the page reports their rects). */
+  const CONTROLS = "#bar, .audio-bar, #debug, #debug-bar, #agent-reply, #agent-note, .page input";
   const NATIVE_ID = 7001; // a fixed pointer id for every native stroke
   /** @type {Element | null} the page element the native stroke started on */
   let nativeEl = null;
@@ -1369,15 +1375,26 @@ if (/** @type {any} */ (window).webkit?.messageHandlers?.inkpad) {
       new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: NATIVE_ID, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, pressure, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1 }),
     );
   };
-  /** @type {any} */ (window).inkpadNative = {
+  nativeWindow.inkpadNative = {
     /** @param {"down" | "move" | "up" | "cancel"} phase @param {number[][]} points [clientX, clientY, force 0..1] in the web view's coordinates */
     pen(phase, points) {
       stylusSeen = true; // a native Pencil is a stylus: a cancel is a system gesture, never a pan
       const pts = points.map(([x, y, f]) => [...toClient(x ?? 0, y ?? 0), f ?? 0]);
       if (phase === "down") {
         const [x = 0, y = 0] = pts[0] ?? [];
-        nativeEl = document.elementsFromPoint(x, y).find((el) => el.classList.contains("page")) ?? null;
-        if (!nativeEl) return;
+        // Backstop: the native side already skips controls and open dialogs; a touch that still lands on one draws nothing.
+        // (Some panels have pointer-events none, so test the rectangles, not the element at the point.)
+        const top = document.elementFromPoint(x, y);
+        nativeEl = top?.closest(".page") ?? null;
+        const onControl = Array.from(document.querySelectorAll(CONTROLS)).some((el) => {
+          const r = el.getBoundingClientRect();
+          return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        });
+        if (!nativeEl || onControl || top?.closest(TAP_TARGETS) || document.querySelector("dialog[open]")) {
+          nativeEl = null;
+          dlog("native pencil down on a control or outside a page: ignored");
+          return;
+        }
         fire("pointerdown", x, y, pts[0]?.[2] ?? 0);
         for (const [mx = 0, my = 0, f = 0] of pts.slice(1)) fire("pointermove", mx, my, f);
       } else if (phase === "move") {
@@ -1403,10 +1420,16 @@ if (/** @type {any} */ (window).webkit?.messageHandlers?.inkpad) {
       const r = el.getBoundingClientRect();
       return { x: (r.left - (vv?.offsetLeft ?? 0)) * k, y: (r.top - (vv?.offsetTop ?? 0)) * k, w: r.width * k, h: r.height * k };
     });
-    const json = JSON.stringify(rects);
+    // While a dialog is open nothing under it may be claimed. Hidden controls have no size and are skipped.
+    const open = document.querySelector("dialog[open]") !== null;
+    const holes = Array.from(document.querySelectorAll(CONTROLS), (el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => ({ x: (r.left - (vv?.offsetLeft ?? 0)) * k, y: (r.top - (vv?.offsetTop ?? 0)) * k, w: r.width * k, h: r.height * k }));
+    const msg = { type: "pages", rects: open ? [] : rects, holes };
+    const json = JSON.stringify(msg);
     if (json === lastRects) return;
     lastRects = json;
-    post({ type: "pages", rects });
+    post(msg);
   };
   const askRects = () => {
     if (!rectFrame) rectFrame = requestAnimationFrame(sendRects);
@@ -1416,7 +1439,7 @@ if (/** @type {any} */ (window).webkit?.messageHandlers?.inkpad) {
   vv?.addEventListener("resize", askRects);
   vv?.addEventListener("scroll", askRects);
   new ResizeObserver(askRects).observe(document.body);
-  new MutationObserver(askRects).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(askRects).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "class", "hidden"] });
   askRects();
 }
 
