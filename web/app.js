@@ -84,11 +84,13 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {(msg: OpMsg | DrawMsg) => void} send
  * @property {() => void} refreshTools
  * @property {() => void} stopLive
+ * @property {() => void} leave saves the position at once and stops watching the scroll (agent ADR 0029)
  */
 
 /** @typedef {{ id: string, background: string | null }} PageReply */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, file: string }} AudioItem */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null }} SheetReply */
+/** @typedef {{ page: string, y: number }} Position */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null, position?: Position | null }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string }} FolderRow */
 /** @typedef {{ main: string[], folders: Record<string, string[]> }} OrderReply */
@@ -545,14 +547,17 @@ const barFlag = h("button", { type: "button" }, "Flag");
 const barShow = h("button", { type: "button" }, "Show");
 // Palm guard switch (issue 65): an A/B on the iPad without devtools; "off" in localStorage turns the guard off.
 const PALM_KEY = "inkpad.palmGuard";
+// Both switches act only while debug is on (issue 71): *Stored is the A/B choice, the plain name the effective value.
+let palmStored = true;
 let palmGuardOn = true;
 try {
-  palmGuardOn = localStorage.getItem(PALM_KEY) !== "off";
+  palmStored = localStorage.getItem(PALM_KEY) !== "off";
 } catch {
   /* storage blocked: on */
 }
-const palmLabel = () => (palmGuardOn ? "Palm guard on" : "Palm guard off");
-const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmGuardOn) }, palmLabel()));
+palmGuardOn = !debugOn || palmStored;
+const palmLabel = () => (palmStored ? "Palm guard on" : "Palm guard off");
+const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmStored) }, palmLabel()));
 const [panelPalm, barPalm] = palmSwitches;
 const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, /** @type {HTMLElement} */ (barPalm), barNote);
 const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, /** @type {HTMLElement} */ (panelPalm), debugNote));
@@ -586,6 +591,7 @@ function setDebugView(view) {
   debugOn = view !== "off";
   debugPanel.classList.toggle("hidden", view !== "panel");
   debugBar.classList.toggle("hidden", view !== "quiet");
+  applyDebugSwitches();
   debugButton.setAttribute("aria-pressed", String(debugOn));
   try {
     if (view === "off") localStorage.removeItem(DEBUG_KEY);
@@ -601,16 +607,17 @@ function setDebugView(view) {
 }
 for (const b of palmSwitches)
   b.addEventListener("click", () => {
-    palmGuardOn = !palmGuardOn;
+    palmStored = !palmStored;
+    palmGuardOn = !debugOn || palmStored;
     try {
-      if (palmGuardOn) localStorage.removeItem(PALM_KEY);
+      if (palmStored) localStorage.removeItem(PALM_KEY);
       else localStorage.setItem(PALM_KEY, "off");
     } catch {
       /* session only */
     }
     for (const s of palmSwitches) {
       s.textContent = palmLabel();
-      s.setAttribute("aria-pressed", String(palmGuardOn));
+      s.setAttribute("aria-pressed", String(palmStored));
     }
     dlog(palmLabel().toLowerCase());
   });
@@ -618,32 +625,39 @@ dlog(palmLabel().toLowerCase()); // on load
 // Script scroll switch (issue 67): touch-action none on the pages, so WebKit never starts a native pan
 // there while a palm rests; one finger scrolls the window from script instead (attachDrawing).
 const SCROLL_KEY = "inkpad.scriptScroll";
+let scrollStored = false;
 let scriptScroll = false;
 try {
-  scriptScroll = localStorage.getItem(SCROLL_KEY) === "1";
+  scrollStored = localStorage.getItem(SCROLL_KEY) === "1";
 } catch {
   /* storage blocked: off */
 }
-const scrollLabel = () => (scriptScroll ? "Script scroll on" : "Script scroll off");
-const scrollSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(scriptScroll) }, scrollLabel()));
+const scrollLabel = () => (scrollStored ? "Script scroll on" : "Script scroll off");
+const scrollSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(scrollStored) }, scrollLabel()));
 const [panelScroll, barScroll] = scrollSwitches;
 debugPanel.querySelector(".row")?.insertBefore(/** @type {HTMLElement} */ (panelScroll), debugNote);
 debugBar.insertBefore(/** @type {HTMLElement} */ (barScroll), barNote);
-document.body.classList.toggle("script-scroll", scriptScroll);
+/** Apply the stored switches: only while debug is on, the defaults (palm guard on, script scroll off) otherwise. */
+function applyDebugSwitches() {
+  palmGuardOn = !debugOn || palmStored;
+  scriptScroll = scrollStored && debugOn;
+  document.body.classList.toggle("script-scroll", scriptScroll);
+}
+applyDebugSwitches();
 for (const b of scrollSwitches)
   b.addEventListener("click", () => {
-    scriptScroll = !scriptScroll;
+    scrollStored = !scrollStored;
     try {
-      if (scriptScroll) localStorage.setItem(SCROLL_KEY, "1");
+      if (scrollStored) localStorage.setItem(SCROLL_KEY, "1");
       else localStorage.removeItem(SCROLL_KEY);
     } catch {
       /* session only */
     }
     for (const s of scrollSwitches) {
       s.textContent = scrollLabel();
-      s.setAttribute("aria-pressed", String(scriptScroll));
+      s.setAttribute("aria-pressed", String(scrollStored));
     }
-    document.body.classList.toggle("script-scroll", scriptScroll);
+    applyDebugSwitches();
     dlog(scrollLabel().toLowerCase());
   });
 dlog(scrollLabel().toLowerCase()); // on load
@@ -2575,7 +2589,7 @@ async function showSheet(id, token) {
   /** @type {Session} */
   const s = {
     id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], tool: "black", color: "black", marksOn: true,
-    undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
+    undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
   };
   current = s;
   askButtons.clear();
@@ -2681,6 +2695,72 @@ async function showSheet(id, token) {
   );
   for (const p of s.pages) addPageEl(s, p, list);
   renumber(s);
+  restorePosition(s, data.position);
+  s.leave = trackPosition(s);
+}
+
+/**
+ * Where the viewport top is in the sheet: the page whose box crosses it (the first page below it in a gap)
+ * and the fraction of that page's height above it, so any width lands on the same spot (agent ADR 0029).
+ * @param {Session} s @returns {Position | null}
+ */
+function readPosition(s) {
+  for (const p of s.pages) {
+    const r = p.el?.getBoundingClientRect();
+    if (r && r.bottom > 0) return { page: p.id, y: Math.round(Math.min(1, Math.max(0, -r.top / r.height)) * 1e4) / 1e4 };
+  }
+  const last = s.pages[s.pages.length - 1];
+  return last ? { page: last.id, y: 1 } : null;
+}
+
+/** Plain scroll, nothing to do with drawing, the palm guard or Script scroll. @param {Session} s @param {Position | null | undefined} pos */
+function restorePosition(s, pos) {
+  const r = pos && s.pages.find((p) => p.id === pos.page)?.el?.getBoundingClientRect();
+  if (!pos || !r) return;
+  window.scrollTo({ top: window.scrollY + r.top + pos.y * r.height, behavior: "instant" });
+  dlog(`position restored page=${pos.page} y=${pos.y}`);
+}
+
+/**
+ * Save the position 1 s after scrolling stops, and at once when the sheet is left or hidden.
+ * Starts from the position the sheet opened at, so nothing is sent before the restore or without a change.
+ * @param {Session} s @returns {() => void} leave
+ */
+function trackPosition(s) {
+  let last = JSON.stringify(readPosition(s));
+  let timer = 0;
+  /** @param {boolean} keepalive */
+  const send = (keepalive) => {
+    clearTimeout(timer);
+    const body = JSON.stringify(readPosition(s));
+    if (body === "null" || body === last) return;
+    last = body;
+    fetch("/api/sheets/" + s.id + "/position", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive })
+      .then((reply) => {
+        if (!reply.ok) throw new Error(String(reply.status));
+      })
+      .catch((err) => {
+        last = ""; // the next change sends again
+        dlog("position not saved: " + String(err instanceof Error ? err.message : err));
+      });
+  };
+  const onScroll = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => send(false), 1000);
+  };
+  const onHide = () => {
+    if (document.visibilityState === "hidden") send(true);
+  };
+  const onPageHide = () => send(true);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("visibilitychange", onHide);
+  window.addEventListener("pagehide", onPageHide);
+  return () => {
+    send(true);
+    window.removeEventListener("scroll", onScroll);
+    document.removeEventListener("visibilitychange", onHide);
+    window.removeEventListener("pagehide", onPageHide);
+  };
 }
 
 /**
@@ -3082,6 +3162,7 @@ function navigate() {
   hideReply();
   closeText(true); // the answer being typed goes to its own sheet first
   if (current) {
+    current.leave(); // before the pages go, so the position is still readable
     current.stopLive();
     current.observer?.disconnect();
     for (const p of current.pages) {

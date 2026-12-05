@@ -74,6 +74,7 @@ class AudioItem(AudioSpot):
 class SheetView(Sheet):
     marks: dict[str, list[Json]]
     audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
+    position: Json | None  # only in replies: { page, y } from position.json (agent ADR 0029)
 
 
 class Stroke(TypedDict):
@@ -316,7 +317,37 @@ class Store:
             "folder": folder,
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
+            "position": self._load_position(sheet),
         }
+
+    def _load_position(self, sheet: Sheet) -> Json | None:
+        """position.json as { page, y }; none when missing, malformed or its page is gone."""
+        path = self.sheets / sheet["id"] / "position.json"
+        try:
+            data = parse_json(path.read_bytes())
+        except FileNotFoundError:
+            return None
+        except (OSError, InvalidError) as exc:
+            self._warn_malformed(path, str(exc))
+            return None
+        page = data.get("page") if isinstance(data, dict) else None
+        y = data.get("y") if isinstance(data, dict) else None
+        if not _hex_id(page) or not _fraction(y):
+            self._warn_malformed(path, "bad page or y")
+            return None
+        if all(p["id"] != page for p in sheet["pages"]):
+            return None
+        return {"page": page, "y": y}
+
+    def set_position(self, sheet_id: str, page: object, y: object) -> None:
+        """Save where the writer is in a sheet; leaves the sheet's `updated` alone."""
+        if not _hex_id(page) or not _fraction(y):
+            raise InvalidError("page must be a page id and y a number from 0 to 1")
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            self._find_page(sheet, page)
+            body = {"page": page, "y": y, "updated": _now()}
+            _atomic_write(self.sheets / sheet_id / "position.json", _dump(body))
 
     @staticmethod
     def _audio_name(folder: Path, item_id: str) -> str | None:
@@ -1485,6 +1516,11 @@ def _apply(ink: Ink, op: Json) -> bool:
 
 def _hex_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(ID_RE.fullmatch(value))
+
+
+def _fraction(value: object) -> bool:
+    """A real number from 0 to 1 (a bool is not one)."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 1
 
 
 def _is_ids(value: object) -> TypeGuard[list[str]]:
