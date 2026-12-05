@@ -2500,7 +2500,8 @@ function folderRow(folder, sheetCount, token) {
  * The drag handle of a row (agent ADR 0028). A drag starts only here, so a finger drag anywhere else still scrolls.
  * @param {string} name
  */
-const gripButton = (name) => h("button", { type: "button", class: "grip", "aria-label": "Move " + name });
+// tabindex -1: a keyboard moves a sheet with the Move button, the handle only takes a drag
+const gripButton = (name) => h("button", { type: "button", class: "grip", tabindex: "-1", "aria-label": "Move " + name });
 
 /**
  * Rows with no saved place come first, newest first; then the rows in their saved order (agent ADR 0028).
@@ -2623,7 +2624,9 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
   };
   /** @param {KeyboardEvent} e */
   const key = (e) => {
-    if (e.key === "Escape") finish(false);
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    finish(false);
   };
   /** @param {boolean} drop */
   const finish = (drop) => {

@@ -239,7 +239,7 @@ def test_auto_scroll_reaches_a_row_above_the_fold(page: Page, app: App) -> None:
     expect(names(page).last).to_have_text("Sheet 11")
 
 
-def test_a_touch_drag_on_the_handle_reorders_and_elsewhere_scrolls(page: Page, app: App) -> None:
+def test_a_touch_drag_on_the_handle_reorders(page: Page, app: App) -> None:
     if page.context.browser.browser_type.name != "chromium":  # type: ignore[union-attr]
         return  # WebKit cannot synthesise touch input
     make(app, "Alpha")

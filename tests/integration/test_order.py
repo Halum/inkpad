@@ -123,6 +123,13 @@ def test_deleted_folder_keeps_the_file_and_reads_clean(app: App) -> None:
     assert order(app)["main"] == []  # the sheet is back in main, with no saved place
 
 
+def test_moving_to_the_folder_it_is_already_in_keeps_its_place(app: App) -> None:
+    a, b = app.new_sheet("A"), app.new_sheet("B")
+    put_order(app, "main", [a["id"], b["id"]])
+    app.client.put(f"/api/sheets/{a['id']}/folder", {"folder": None})
+    assert order(app)["main"] == [a["id"], b["id"]]
+
+
 def test_moving_a_sheet_drops_its_saved_place(app: App) -> None:
     folder = new_folder(app)
     a, b = app.new_sheet("A"), app.new_sheet("B")

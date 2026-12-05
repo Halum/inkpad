@@ -536,9 +536,11 @@ class Store:
             sheet = self._read_sheet(sheet_id)
             if folder is not None:
                 self._find_folder(self._read_folders(), folder)
+            moved = self._folder_of(sheet, self._known_folders()) != folder
             sheet["folder"] = folder
             self._write_sheet(sheet)
-            self._forget_place(sheet_id)
+            if moved:
+                self._forget_place(sheet_id)
             return self._full(sheet)
 
     # -- order.json (agent ADR 0028) ----------------------------------------
