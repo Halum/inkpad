@@ -140,6 +140,11 @@ FRESH_SECONDS = 2
 MAX_PDF_PAGES = 200
 MAX_PIXELS = 25_000_000
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+UPDATE_DIR = re.compile(r"update-([0-9a-f]{12})-([A-Za-z0-9-]{1,40})")  # inbox update folder
+UPDATE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # a file an update names
+UPDATE_JSON_MAX = 256 * 1024
+UPDATE_FILE_MAX = 50 * 1024 * 1024
+UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
 PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
 MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
 OP_TYPES = ("add", "erase", "restore")
@@ -249,7 +254,12 @@ def _check_id(ident: str) -> None:
 
 class Store:
     def __init__(
-        self, data: Path, *, pdftoppm: str | None = None, pdf_timeout: float = 120.0
+        self,
+        data: Path,
+        *,
+        pdftoppm: str | None = None,
+        pdf_timeout: float = 120.0,
+        update_scan: float = UPDATE_SCAN_SECONDS,
     ) -> None:
         self.data = data.resolve()
         self.sheets = self.data / "sheets"
@@ -268,17 +278,26 @@ class Store:
                 shutil.rmtree(tmp, ignore_errors=True)
             else:
                 tmp.unlink(missing_ok=True)
-        for stuck in self.processing.iterdir():  # a crash mid-import: try again
-            stuck.rename(_unique(self.inbox, stuck.name))
+        for stuck in self.processing.iterdir():
+            if stuck.is_dir():  # an update cut off by a crash may be half applied: never rerun it
+                self._fail_update(stuck, "interrupted by a restart")
+            else:  # a crash mid-import: try again
+                stuck.rename(_unique(self.inbox, stuck.name))
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
         self._closed = False
         self._mark_stale_pages()
         self._renderer = threading.Thread(target=self._render_loop, daemon=True)
         self._renderer.start()
+        self._stop = threading.Event()
+        self._scan_every = update_scan
+        self._scanner = threading.Thread(target=self._scan_loop, daemon=True)
+        self._scanner.start()
 
     def close(self) -> None:
-        """Stop the render worker after the render in progress."""
+        """Stop the render worker after the render in progress, and the update scan."""
+        self._stop.set()
+        self._scanner.join(timeout=130)
         with self._lock:
             self._closed = True
             self._wake.notify()
@@ -703,8 +722,8 @@ class Store:
             self._insert_page(sheet, after)
             return self._full(sheet)
 
-    def _insert_page(self, sheet: Sheet, after: object) -> Page:
-        """Add a blank page to the sheet and write sheet.json; the lock is held."""
+    def _insert_page(self, sheet: Sheet, after: object, image: Path | None = None) -> Page:
+        """Add a page (blank, or with the image as background) and write sheet.json; lock held."""
         if after is None:
             at = len(sheet["pages"])
         elif isinstance(after, str):
@@ -712,9 +731,16 @@ class Store:
         else:
             raise NotFoundError("not found")
         page: Page = {"id": _new_id(), "background": None}
+        if image is not None:  # the file is in place before any device can list the page
+            filename = f"bg-{page['id']}{image.suffix}"
+            shutil.move(image, self._sheet_dir(sheet["id"]) / filename)
+            page["background"] = filename
         sheet["pages"].insert(at, page)
         sheet["updated"] = _now()
         self._write_sheet(sheet)
+        if image is not None:
+            self._dirty[(sheet["id"], page["id"])] = None
+            self._wake.notify()
         return page
 
     def page_list(self, sheet_id: str) -> list[Json]:
@@ -1023,7 +1049,9 @@ class Store:
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def _rasterise(self, pdf: Path, work: Path) -> list[Path]:
+    def _rasterise(
+        self, pdf: Path, work: Path, first: int = 1, last: int = MAX_PDF_PAGES + 1
+    ) -> list[Path]:
         exe = self.pdftoppm or shutil.which("pdftoppm")
         if exe is None:
             raise StoreError("pdftoppm not found")
@@ -1033,8 +1061,10 @@ class Store:
             "-png",
             "-scale-to",
             str(PAGE_H),
+            "-f",
+            str(first),
             "-l",
-            str(MAX_PDF_PAGES + 1),
+            str(last),
             str(pdf),
             str(work / "p"),
         ]
@@ -1076,11 +1106,181 @@ class Store:
             shutil.rmtree(building, ignore_errors=True)
             raise
 
+    # -- update a sheet in place from the inbox (agent ADR 0031) --------------
+
+    def _scan_loop(self) -> None:
+        while not self._stop.wait(self._scan_every):
+            self.scan_updates()
+
+    def scan_updates(self) -> None:
+        """Apply every settled update folder in the inbox, in name order; never raises."""
+        try:
+            entries = sorted(self.inbox.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not UPDATE_DIR.fullmatch(entry.name):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                if time.time() - entry.stat().st_mtime < FRESH_SECONDS:
+                    continue
+                claimed = _unique(self.processing, entry.name)
+                entry.rename(claimed)  # claimed first, so nothing applies twice
+            except OSError as exc:
+                log.warning("skipping inbox update %s: %s", entry, exc)
+                continue
+            self._update_one(claimed)
+
+    def _update_one(self, claimed: Path) -> None:
+        match = UPDATE_DIR.fullmatch(claimed.name)
+        assert match is not None  # noqa: S101
+        sheet_id, tag = match[1], match[2]
+        work = Path(tempfile.mkdtemp(prefix=".tmp-", dir=self.data))
+        try:
+            ops = _read_update(claimed)
+            with self._lock:
+                _plan_update(self._read_sheet(sheet_id), ops)
+            images = self._prepare_update(claimed, ops, work)  # slow work, no lock
+            with self._lock:
+                new_ids = self._apply_update(sheet_id, ops, images)
+            done = self.trash / f"{_trash_stamp()}-{sheet_id}-update-{tag}"
+            shutil.move(claimed, _unique(self.trash, done.name))
+            log.info("inbox update %s: %d ops applied, new pages %s", sheet_id, len(ops), new_ids)
+        except (StoreError, OSError) as exc:
+            log.warning("inbox update %s failed: %s", claimed.name, exc)
+            self._fail_update(claimed, str(exc))
+        except Exception:
+            log.exception("inbox update %s failed", claimed.name)
+            self._fail_update(claimed, "internal error")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _fail_update(self, folder: Path, reason: str) -> None:
+        """Move an update folder to inbox/failed/ with the reason inside it as reason.txt."""
+        try:
+            dest = _unique(self.failed, folder.name.removeprefix("."))
+            shutil.move(folder, dest)
+            (dest / "reason.txt").write_text(reason + "\n", "utf-8")
+        except OSError:
+            log.exception("could not move %s to failed", folder)
+
+    def _prepare_update(self, folder: Path, ops: list[Json], work: Path) -> dict[int, Path]:
+        """Rasterise or decode the picture of every add and replace op, outside the lock."""
+        images: dict[int, Path] = {}
+        for i, op in enumerate(ops):
+            if "file" not in op:
+                continue
+            src, out = folder / op["file"], work / str(i)
+            out.mkdir()
+            if src.suffix.lower() == ".pdf":
+                page = op.get("pdfPage", 1)
+                images[i] = self._rasterise(src, out, page, page)[0]
+            else:
+                images[i] = _image_background(src, out)
+        return images
+
+    def _apply_update(self, sheet_id: str, ops: list[Json], images: dict[int, Path]) -> list[str]:
+        """Apply the ops in order; the lock is held. Returns the new page ids."""
+        sheet = self._read_sheet(sheet_id)
+        _plan_update(sheet, ops)  # a page may have gone since the first check
+        new_ids: list[str] = []
+        for i, op in enumerate(ops):
+            match op["op"]:
+                case "add":
+                    new_ids.append(self._insert_page(sheet, op.get("after"), images[i])["id"])
+                case "replace":
+                    new = self._insert_page(sheet, op["page"], images[i])
+                    self._remove_page(sheet, op["page"])
+                    self._move_position(sheet_id, op["page"], new["id"])
+                    new_ids.append(new["id"])
+                case _:
+                    self._remove_page(sheet, op["page"])
+        return new_ids
+
+    def _move_position(self, sheet_id: str, old: str, new: str) -> None:
+        """A saved position on a replaced page follows to the new page, same y."""
+        path = self.sheets / sheet_id / "position.json"
+        try:
+            data = parse_json(path.read_bytes())
+        except (OSError, InvalidError):
+            return
+        if isinstance(data, dict) and data.get("page") == old:
+            _atomic_write(path, _dump({**data, "page": new}))
+
     def delete_sheet(self, sheet_id: str) -> None:
         with self._lock:
             if not self._sheet_dir(sheet_id).is_dir():  # even a damaged sheet can be deleted
                 raise NotFoundError("not found")
             self._sheet_dir(sheet_id).rename(self.trash / f"{_trash_stamp()}-{sheet_id}")
+
+
+def _read_update(folder: Path) -> list[Json]:
+    """Read and check the shape of an update folder's update.json; returns its ops."""
+    path = folder / "update.json"
+    if path.is_symlink() or not path.is_file():
+        raise InvalidError("update.json is missing")
+    if path.stat().st_size > UPDATE_JSON_MAX:
+        raise InvalidError("update.json is over 256 KiB")
+    body = parse_json(path.read_bytes())
+    raw = body.get("ops") if isinstance(body, dict) else None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_OPS:
+        raise InvalidError(f"ops must be a list of 1 to {MAX_OPS}")
+    return [_update_op(folder, op) for op in raw]
+
+
+def _update_op(folder: Path, op: object) -> Json:
+    if not isinstance(op, dict):
+        raise InvalidError("an op must be an object")
+    kind = op.get("op")
+    out: Json = {"op": kind}
+    if kind not in ("add", "replace", "delete"):
+        raise InvalidError("op must be add, replace or delete")
+    if kind != "add":
+        if not _hex_id(op.get("page")):
+            raise InvalidError("page must be a page id")
+        out["page"] = op["page"]
+    elif op.get("after") is not None:
+        if not _hex_id(op["after"]):
+            raise InvalidError("after must be a page id")
+        out["after"] = op["after"]
+    if kind == "delete":
+        return out
+    name = op.get("file")
+    if not isinstance(name, str) or not UPDATE_FILE.fullmatch(name):
+        raise InvalidError("file must be a plain file name")
+    src = folder / name
+    if src.suffix.lower() not in IMPORT_EXTS or src.is_symlink() or not src.is_file():
+        raise InvalidError(f"{name} is not a .pdf, .png or .jpg file in the folder")
+    if src.stat().st_size > UPDATE_FILE_MAX:
+        raise InvalidError(f"{name} is over 50 MB")
+    out["file"] = name
+    if "pdfPage" in op:
+        number = op["pdfPage"]
+        if src.suffix.lower() != ".pdf" or not _is_int(number) or not 1 <= number <= MAX_PDF_PAGES:
+            raise InvalidError("pdfPage must be a page number of a PDF file")
+        out["pdfPage"] = number
+    return out
+
+
+def _plan_update(sheet: Sheet, ops: list[Json]) -> None:
+    """Run the ops on the list of page ids alone: unknown pages and an empty sheet raise."""
+    ids = [p["id"] for p in sheet["pages"]]
+    for n, op in enumerate(ops):
+        target = op.get("page", op.get("after"))
+        if target is not None and target not in ids:
+            raise InvalidError("page not in this sheet")
+        at = ids.index(target) if target is not None else len(ids) - 1
+        match op["op"]:
+            case "add":
+                ids.insert(at + 1, f"new{n}")
+            case "replace":
+                ids[at] = f"new{n}"
+            case _:
+                if len(ids) == 1:
+                    raise InvalidError("a sheet needs at least one page")
+                del ids[at]
 
 
 def _unique(folder: Path, name: str) -> Path:
