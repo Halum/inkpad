@@ -48,10 +48,20 @@ final class InkPadUITests: XCTestCase {
         app.launch()
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 30), "the web view did not appear")
+        // wait until the page is built and its handlers are attached before a test taps anything
+        let ready = hash.hasPrefix("#/sheet") ? "Black pen" : "New sheet"
+        XCTAssertTrue(el(web, ready).waitForExistence(timeout: 30), "the page did not load")
+        sleep(1)
         return (app, web)
     }
 
     /// A control by its accessible name, whatever its role (a button with aria-pressed is exposed as a toggle).
+    /// A swipe up on the right edge of the page, clear of the debug panel at the bottom left.
+    func swipeRight(_ web: XCUIElement) {
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.2)))
+    }
+
     func el(_ web: XCUIElement, _ name: String) -> XCUIElement {
         web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
@@ -79,6 +89,23 @@ final class InkPadUITests: XCTestCase {
         web.swipeUp()
         sleep(1)
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll")
+    }
+
+    func testFingerSwipeScrollsWithDebugOn() {
+        let s = newSheet("ScrollDebug", pages: 3)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        tap(web, "Debug")
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30))
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll with Debug on")
+        tap(web, "Debug") // and off again
+        let again = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, again - 100, "the sheet did not scroll after Debug went off")
     }
 
     func testPinchZoomsAPage() {
@@ -176,15 +203,16 @@ final class InkPadUITests: XCTestCase {
         tap(web, "Debug")
         // a server with an agent key shows Ask Claude
         tap(web, "Ask Claude about this sheet")
-        XCTAssertTrue(web.dialogs.firstMatch.waitForExistence(timeout: 10), "Ask Claude did not open its dialog")
+        XCTAssertTrue(el(web, "Send").waitForExistence(timeout: 10), "Ask Claude did not open its dialog")
     }
 
     // MARK: 6 and 12: text and taps
 
     func testTextToolTypedAnswerIsSaved() {
-        let s = newSheet("Text")
+        let s = newSheet("Typed Sheet")
         let (_, web) = launch("#/sheet/\(s.id)")
         tap(web, "Text")
+        sleep(1)
         web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
         let field = el(web, "Typed answer")
         XCTAssertTrue(field.waitForExistence(timeout: 10), "a tap in Text mode did not open the typed answer")
@@ -256,27 +284,28 @@ final class InkPadUITests: XCTestCase {
     func testSheetPositionSurvivesARelaunch() {
         let s = newSheet("Position", pages: 3)
         var (app, web) = launch("#/sheet/\(s.id)")
-        XCTAssertTrue(pageCaption(web, 3, of: 3).waitForExistence(timeout: 30))
+        let start = pageCaption(web, 2, of: 3).frame.minY
         for _ in 0..<4 { web.swipeUp() }
         sleep(3) // scrolling stops for 1 s, then the position is saved
+        let scrolled = pageCaption(web, 2, of: 3).frame.minY
+        XCTAssertLessThan(scrolled, start - 500, "the sheet did not scroll")
         XCTAssertNotNil(api("GET", "/api/sheets/\(s.id)")["position"] as? [String: Any], "the position was not saved")
         app.terminate()
         (app, web) = launch("#/sheet/\(s.id)")
-        let caption = pageCaption(web, 3, of: 3)
-        XCTAssertTrue(caption.waitForExistence(timeout: 30))
         sleep(2)
-        XCTAssertLessThan(caption.frame.minY, web.frame.height, "the sheet did not reopen near page 3")
+        let again = pageCaption(web, 2, of: 3).frame.minY
+        XCTAssertEqual(again, scrolled, accuracy: 60, "the sheet did not reopen where it was left")
     }
 
     // MARK: 11: debug panel
 
     func testDebugPanelButtons() {
-        let s = newSheet("Debug")
+        let s = newSheet("Panel Sheet")
         let (_, web) = launch("#/sheet/\(s.id)")
         tap(web, "Debug")
         XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10))
         tap(web, "Flag")
-        XCTAssertTrue(web.staticTexts["Flag 1 set"].waitForExistence(timeout: 10), "Flag did nothing")
+        XCTAssertTrue(el(web, "Flag 1 set").waitForExistence(timeout: 10), "Flag did nothing")
         for name in ["Palm guard on", "Script scroll off"] {
             XCTAssertTrue(el(web, name).waitForExistence(timeout: 10), "no switch \(name)")
         }
@@ -288,6 +317,10 @@ final class InkPadUITests: XCTestCase {
         tap(web, "Show")
         XCTAssertTrue(el(web, "Hide").waitForExistence(timeout: 10), "Show did not bring the panel back")
     }
+
+
+
+
 
 
 }
