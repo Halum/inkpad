@@ -25,3 +25,11 @@ A body carries at most the newest 50 flags of its window (the server refuses mor
 ## Amendment: tracing palm scrolls (issue 54)
 
 The log could not show whether a vanished stroke began during a native scroll. While Debug is on it now also records: pointer events anywhere in the document (outside a page the line says `outside-page` with client coordinates and the target tag); touchstart, touchend and touchcancel anywhere, with, for each changed touch, touchType, radiusX x radiusY, force and client position; the page list's scroll as `scroll top=<scrollY>`, at most one line per 100 ms, with the last position always logged; every preventDefault the app calls on an input event as `preventDefault <type> <why>`, at most one line per event type per 100 ms (pointermove and touchmove would otherwise flood the log); and `palm guard` lines (agent ADR 0005, amended; the guard's own cancel also logs `preventDefault touchstart palm guard`).
+
+## Amendment: strokes that never reach the page (issue 65)
+
+The flags of 2026-12-05 showed two lost letters with no pointer or touch event at all: the browser never delivered them. Both came right after a palm touch that the palm guard prevented and that WebKit cancelled late (70 and 97 ms), while palms cancelled within about 30 ms were followed by a drawn stroke a few ms later. The cause is below the page, so the log grows to show more of what the browser does there, and the guard gets a switch for an A/B test on the iPad.
+
+While Debug is on, the log also records, each kind at most one line per 100 ms (touchmove per touch, so a palm cannot hide the Pencil): touchmove (the touch line format), `stray pointermove pen` for a pen move with a button pressed while the pen is not down (hover is not logged), the WebKit gesture events (`gesturestart`, `gesturechange`, `gestureend` with scale and rotation), visualViewport `resize` and `scroll`, and `selectionchange`.
+
+The panel and the quiet bar each get a "Palm guard on" / "Palm guard off" button (aria-pressed), stored per device in localStorage `inkpad.palmGuard` (`"off"` turns the guard off; on is the default and removes the key), logged on load, when debug turns on and on every change. Off turns off only the issue 54 document guard; the canvas's own preventDefault of touches while the Pencil is down predates the guard and stays.
