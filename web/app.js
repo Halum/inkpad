@@ -63,14 +63,14 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLCanvasElement | null} canvas
  * @property {HTMLImageElement | null} img
  * @property {HTMLElement | null} caption
- * @property {string | null} audioName the page's audio file name from the sheet reply (agent ADR 0027)
- * @property {HTMLAudioElement | null} audio its player's element while the page is shown
+ * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
  */
 /**
  * @typedef {object} Session
  * @property {string} id
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
+ * @property {AudioItem[]} audio the sheet's placed audio items from the sheet reply (agent ADR 0027)
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -86,8 +86,9 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {() => void} stopLive
  */
 
-/** @typedef {{ id: string, background: string | null, audio?: string | null }} PageReply */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, folder?: string | null }} SheetReply */
+/** @typedef {{ id: string, background: string | null }} PageReply */
+/** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, file: string }} AudioItem */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string }} FolderRow */
 /** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
@@ -784,23 +785,28 @@ function clock(seconds) {
   return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
 }
 
-/** The footer player of a page that has audio: one audio element, five small controls and the time. @param {PageState} p @param {string} name */
-function buildPlayer(p, name) {
+/**
+ * One audio item's bar, placed over its page at (x, y) in page units (agent ADR 0027): an optional label, five small
+ * controls and the time. The bar is a control: the page's pointer handlers never see a press that starts on it.
+ * @param {PageState} p @param {AudioItem} item
+ */
+function buildPlayer(p, item) {
   const audio = new Audio();
   audio.preload = "metadata";
-  audio.src = "/files/" + p.sheetId + "/" + name;
-  p.audio = audio;
+  audio.src = "/files/" + p.sheetId + "/" + item.file;
+  p.audio.push(audio);
+  const what = item.label ?? "audio";
   const ctl = (/** @type {string} */ label, /** @type {string} */ iconName) => {
     return h("button", { type: "button", class: "icon", "aria-label": label, title: label }, icon(iconName));
   };
-  const toggle = ctl("Play audio", "play");
+  const toggle = ctl("Play " + what, "play");
   const back = ctl("Back 5 seconds", "back");
   const forward = ctl("Forward 5 seconds", "forward");
   const stop = ctl("Stop", "stop");
   const time = h("span", { class: "time" }, "0:00 / 0:00");
   const refresh = () => {
     const playing = !audio.paused && !audio.ended;
-    toggle.setAttribute("aria-label", playing ? "Pause audio" : "Play audio");
+    toggle.setAttribute("aria-label", (playing ? "Pause " : "Play ") + what);
     toggle.title = toggle.getAttribute("aria-label") ?? "";
     toggle.replaceChildren(icon(playing ? "pause" : "play"));
     time.textContent = clock(audio.currentTime) + " / " + clock(audio.duration);
@@ -827,18 +833,23 @@ function buildPlayer(p, name) {
     audio.currentTime = 0;
     refresh();
   });
-  return h("div", { class: "player", role: "group", "aria-label": "Audio" }, toggle, back, forward, stop, time, audio);
+  const bar = h("div", { class: "audio-bar" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Audio", style: "--x:" + item.x + ";--y:" + item.y });
+  if (item.label) bar.append(h("span", { class: "label" }, item.label)); // textContent, never markup
+  bar.append(h("div", { class: "row" }, toggle, back, forward, stop, time), audio);
+  // A press on the bar is for the bar: no stroke, no eraser hit, no text tap, no finger scroll by script.
+  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) bar.addEventListener(type, (e) => e.stopPropagation());
+  return bar;
 }
 
-/** Pause a page's audio and let go of the file (the page is removed, or the sheet is left). @param {PageState} p */
+/** Pause a page's audio and let go of the files (the page is removed, or the sheet is left). @param {PageState} p */
 function dropAudio(p) {
-  const audio = p.audio;
-  if (!audio) return;
-  audio.pause();
-  audio.removeAttribute("src");
-  audio.load();
-  if (playingAudio === audio) playingAudio = null;
-  p.audio = null;
+  for (const audio of p.audio) {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    if (playingAudio === audio) playingAudio = null;
+  }
+  p.audio = [];
 }
 
 // ------------------------------------------------------------------ rendering
@@ -1181,6 +1192,8 @@ function readStylus(e) {
 let stylusSeen = false;
 /** The pen is touching the screen anywhere; cleared wherever it lifts. */
 let penDown = false;
+/** A press on an audio bar is for the bar (agent ADR 0027): the Pencil tapping Play is not writing. @param {Event} e */
+const onAudioBar = (e) => e.target instanceof Element && e.target.closest(".audio-bar") !== null;
 document.addEventListener(
   "touchstart",
   (e) => {
@@ -1193,13 +1206,13 @@ document.addEventListener(
 let penSeenAt = -Infinity;
 const STUCK_PEN_MS = 5000;
 document.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "pen") {
+  if (e.pointerType === "pen" && !onAudioBar(e)) {
     penDown = true;
     penSeenAt = performance.now();
   }
 }, true);
 document.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "pen" && penDown) penSeenAt = performance.now();
+  if (e.pointerType === "pen" && penDown && !onAudioBar(e)) penSeenAt = performance.now();
 }, true);
 /** performance.now() of the last Pencil lift. */
 let penUpAt = -Infinity;
@@ -1215,7 +1228,7 @@ const PALM_MS = 600;
 const penHeld = () => penDown && performance.now() - penSeenAt < STUCK_PEN_MS;
 const penBusy = () => penHeld() || performance.now() - penUpAt < PALM_MS;
 /** Controls where a finger tap must always work: the toolbar, dialogs, panels, buttons and fields. */
-const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog, #bar, #debug, #agent-reply";
+const TAP_TARGETS = "button, a, input, textarea, select, label, summary, dialog, .audio-bar, #bar, #debug, #agent-reply";
 // On the whole document apart from controls, and not passive: a palm in a margin between pages must not
 // start a native scroll that swallows the next stroke, but a tap on Undo right after writing must work.
 document.addEventListener(
@@ -1509,7 +1522,7 @@ function openText(s, p, x, y, old) {
 /** @type {{ id: number, x: number, y: number, t: number } | null} */
 let touchTap = null;
 document.addEventListener("pointerdown", (e) => {
-  if (!typing || e.target === typing.input) return;
+  if (!typing || e.target === typing.input || onAudioBar(e)) return;
   // A finger may start a scroll: it commits only if it turns out to be a tap. Pen and mouse commit at once.
   if (e.pointerType === "touch") touchTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
   else closeText(true);
@@ -1761,6 +1774,7 @@ function attachDrawing(s, p, el) {
   // (touchType); Android Chrome does not, but fires pointerdown (pointerType "pen") before touchstart.
   /** @param {TouchEvent} e */
   const blockStylus = (e) => {
+    if (onAudioBar(e)) return; // a Pencil tap on a bar button must still click
     readStylus(e);
     // The pointer event may come before its touch: give the point recorded at this spot (or with no
     // stylus reading yet) the touch's force. The live segment keeps its provisional width until the
@@ -1816,8 +1830,8 @@ function addPageEl(s, p, list, prev) {
     actions.append(ask);
   }
   const caption = h("div", { class: "caption" }, h("span"), actions);
-  if (p.audioName) caption.append(buildPlayer(p, p.audioName));
   p.el = el;
+  for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
   if (prev) prev.after(slot);
@@ -1924,7 +1938,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audioName: raw.audio ?? null, audio: null,
+    audio: [],
   };
 }
 
@@ -2240,7 +2254,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {},
   };
   current = s;

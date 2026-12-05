@@ -147,9 +147,20 @@ body.text-mode .page canvas { cursor: text; }
 /* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */
 .pen-mode .page, .pen-mode .page canvas { touch-action: none; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
-/* Audio player (agent ADR 0027): its own footer row at the end, so nothing moves when the file loads. */
-.caption .player { flex: 1 0 100%; display: flex; align-items: center; gap: var(--s2); }
-.caption .player .time { min-width: 13ch; text-align: center; font-variant-numeric: tabular-nums; }
+/* Audio bar (agent ADR 0027): over the page at (--x, --y) in page units, about 300 px wide, kept inside the page; it never takes room from the footer or toolbar. */
+.audio-bar {
+  --bar-w: 300px; --bar-h: 60px;
+  position: absolute; z-index: 2; box-sizing: border-box; width: min(var(--bar-w), 100%); height: var(--bar-h); padding: var(--s1);
+  left: max(0px, min(calc(var(--x) / 1240 * 100%), calc(100% - var(--bar-w))));
+  top: max(0px, min(calc(var(--y) / 1754 * 100%), calc(100% - var(--bar-h))));
+  display: flex; flex-direction: column; justify-content: center; gap: 0;
+  background: rgba(255, 255, 255, .94); border: 1px solid var(--hair); border-radius: var(--radius); box-shadow: 0 1px 3px rgba(20, 30, 45, .18);
+  touch-action: manipulation; -webkit-user-select: none; user-select: none;
+}
+.audio-bar.labelled { --bar-h: 82px; }
+.audio-bar .label { height: 22px; line-height: 22px; padding: 0 var(--s1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--muted); }
+.audio-bar .row { display: flex; align-items: center; gap: var(--s1); }
+.audio-bar .time { flex: 1; min-width: 0; text-align: center; font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--muted); font-size: var(--fs-meta); padding: var(--s2) var(--s3); border-top: 1px solid #e3e6ec; background: #f6f7f9; }
 
 /* Ask Claude: the key dialog, the note after a failed run, and the glow while Claude works. */
