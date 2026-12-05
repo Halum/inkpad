@@ -756,15 +756,7 @@ for (const type of ["pointerdown", "pointerup", "pointercancel", "lostpointercap
 for (const type of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(type, (e) => logTouch(/** @type {TouchEvent} */ (e)), { capture: true, passive: true });
 /** @param {string} state */
 function statusIcon(state) {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of ICONS[state === "saved" || state === "saving" || state === "offline" || state === "debug" ? state : "warn"] ?? []) {
-    const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
-  return svg;
+  return icon(state === "saved" || state === "saving" || state === "offline" || state === "debug" ? state : "warn");
 }
 
 /** @param {string} name a key of ICONS */
@@ -799,8 +791,7 @@ function buildPlayer(p, name) {
   audio.src = "/files/" + p.sheetId + "/" + name;
   p.audio = audio;
   const ctl = (/** @type {string} */ label, /** @type {string} */ iconName) => {
-    const b = h("button", { type: "button", class: "icon", "aria-label": label, title: label }, icon(iconName));
-    return b;
+    return h("button", { type: "button", class: "icon", "aria-label": label, title: label }, icon(iconName));
   };
   const toggle = ctl("Play audio", "play");
   const back = ctl("Back 5 seconds", "back");

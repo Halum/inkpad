@@ -149,7 +149,7 @@ body.text-mode .page canvas { cursor: text; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 /* Audio player (agent ADR 0027): its own footer row at the end, so nothing moves when the file loads. */
 .caption .player { flex: 1 0 100%; display: flex; align-items: center; gap: var(--s2); }
-.caption .player .time { min-width: 9ch; text-align: center; font-variant-numeric: tabular-nums; }
+.caption .player .time { min-width: 13ch; text-align: center; font-variant-numeric: tabular-nums; }
 .caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--muted); font-size: var(--fs-meta); padding: var(--s2) var(--s3); border-top: 1px solid #e3e6ec; background: #f6f7f9; }
 
 /* Ask Claude: the key dialog, the note after a failed run, and the glow while Claude works. */

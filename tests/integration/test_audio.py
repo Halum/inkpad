@@ -1,6 +1,7 @@
 """Seam 1: a page's audio file (agent ADR 0027): sheet reply, range serving, page trash."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -154,3 +155,16 @@ def test_deleting_a_page_moves_its_audio_to_the_trash(app: App) -> None:
     assert re.search(first, trashed.name)
     assert (trashed / path.name).read_bytes() == BODY
     assert app.client.get(f"/files/{sid}/{path.name}").status == 404
+
+
+def test_every_audio_answer_carries_the_agent_marker_on_a_keyed_server(
+    start: Callable[..., App],
+) -> None:
+    app = start(agent_key="k" * 20)
+    sid, pid = sheet_with_audio(app)
+    path = f"/files/{sid}/audio-{pid}.mp3"
+    for header, status in [(None, 200), ("bytes=0-9", 206), ("bytes=5000-", 416)]:
+        reply = app.client.request("GET", path, headers={"Range": header})
+        assert reply.status == status
+        assert reply.headers["x-inkpad-agent"] == "on", status
+        assert reply.headers["cache-control"] == "no-cache", status

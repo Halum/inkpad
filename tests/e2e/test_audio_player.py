@@ -146,3 +146,14 @@ def test_playing_one_page_pauses_the_other(page: Page, app: App, ink: Ink) -> No
     expect(first.get_by_role("button", name="Play audio")).to_be_visible()
     assert _paused(page, 0)
     assert not _paused(page, 1)
+
+
+def test_the_end_of_the_track_shows_play_again(page: Page, app: App, ink: Ink) -> None:
+    footer = _open(page, app, ink)
+    page.evaluate(
+        "() => { const a = document.querySelectorAll('.slot audio')[0];"
+        " a.currentTime = a.duration - 0.4; }"
+    )
+    footer.get_by_role("button", name="Play audio").click()
+    page.wait_for_function("() => document.querySelectorAll('.slot audio')[0].ended")
+    expect(footer.get_by_role("button", name="Play audio")).to_be_visible()
