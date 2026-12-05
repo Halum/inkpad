@@ -63,6 +63,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLCanvasElement | null} canvas
  * @property {HTMLImageElement | null} img
  * @property {HTMLElement | null} caption
+ * @property {string | null} audioName the page's audio file name from the sheet reply (agent ADR 0027)
+ * @property {HTMLAudioElement | null} audio its player's element while the page is shown
  */
 /**
  * @typedef {object} Session
@@ -84,7 +86,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {() => void} stopLive
  */
 
-/** @typedef {{ id: string, background: string | null }} PageReply */
+/** @typedef {{ id: string, background: string | null, audio?: string | null }} PageReply */
 /** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, folder?: string | null }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string }} FolderRow */
@@ -497,6 +499,11 @@ const ICONS = {
   saving: ["M6 12h.01M12 12h.01M18 12h.01"],
   offline: ["M7 18h9.5a3.5 3.5 0 0 0 .9-6.9A5.5 5.5 0 0 0 7.2 9.6 4.2 4.2 0 0 0 7 18z", "M4 4l16 16"],
   warn: ["M12 4l9 16H3z", "M12 10v4M12 17.5h.01"],
+  play: ["M8 5v14l11-7z"],
+  pause: ["M8 5v14M16 5v14"],
+  stop: ["M7 7h10v10H7z"],
+  back: ["M11 7l-5 5 5 5M18 7l-5 5 5 5"],
+  forward: ["M13 7l5 5-5 5M6 7l5 5-5 5"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -758,6 +765,89 @@ function statusIcon(state) {
     svg.append(path);
   }
   return svg;
+}
+
+/** @param {string} name a key of ICONS */
+function icon(name) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ICONS[name] ?? []) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+// ------------------------------------------------------------------ audio player (agent ADR 0027)
+
+const SKIP_SECONDS = 5;
+/** @type {HTMLAudioElement | null} the audio element that is playing, so another page's play can pause it */
+let playingAudio = null;
+
+/** @param {number} seconds @returns {string} m:ss */
+function clock(seconds) {
+  const whole = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+/** The footer player of a page that has audio: one audio element, five small controls and the time. @param {PageState} p @param {string} name */
+function buildPlayer(p, name) {
+  const audio = new Audio();
+  audio.preload = "metadata";
+  audio.src = "/files/" + p.sheetId + "/" + name;
+  p.audio = audio;
+  const ctl = (/** @type {string} */ label, /** @type {string} */ iconName) => {
+    const b = h("button", { type: "button", class: "icon", "aria-label": label, title: label }, icon(iconName));
+    return b;
+  };
+  const toggle = ctl("Play audio", "play");
+  const back = ctl("Back 5 seconds", "back");
+  const forward = ctl("Forward 5 seconds", "forward");
+  const stop = ctl("Stop", "stop");
+  const time = h("span", { class: "time" }, "0:00 / 0:00");
+  const refresh = () => {
+    const playing = !audio.paused && !audio.ended;
+    toggle.setAttribute("aria-label", playing ? "Pause audio" : "Play audio");
+    toggle.title = toggle.getAttribute("aria-label") ?? "";
+    toggle.replaceChildren(icon(playing ? "pause" : "play"));
+    time.textContent = clock(audio.currentTime) + " / " + clock(audio.duration);
+  };
+  for (const type of ["timeupdate", "loadedmetadata", "durationchange", "pause", "ended", "emptied"]) audio.addEventListener(type, refresh);
+  audio.addEventListener("play", () => {
+    if (playingAudio && playingAudio !== audio) playingAudio.pause();
+    playingAudio = audio;
+    refresh();
+  });
+  toggle.addEventListener("click", () => {
+    if (audio.paused || audio.ended) audio.play().catch((err) => dlog("audio play refused: " + String(err instanceof Error ? err.name : err)));
+    else audio.pause();
+  });
+  back.addEventListener("click", () => {
+    audio.currentTime = Math.max(0, audio.currentTime - SKIP_SECONDS);
+  });
+  forward.addEventListener("click", () => {
+    const end = Number.isFinite(audio.duration) ? audio.duration : audio.currentTime;
+    audio.currentTime = Math.min(end, audio.currentTime + SKIP_SECONDS);
+  });
+  stop.addEventListener("click", () => {
+    audio.pause();
+    audio.currentTime = 0;
+    refresh();
+  });
+  return h("div", { class: "player", role: "group", "aria-label": "Audio" }, toggle, back, forward, stop, time, audio);
+}
+
+/** Pause a page's audio and let go of the file (the page is removed, or the sheet is left). @param {PageState} p */
+function dropAudio(p) {
+  const audio = p.audio;
+  if (!audio) return;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  if (playingAudio === audio) playingAudio = null;
+  p.audio = null;
 }
 
 // ------------------------------------------------------------------ rendering
@@ -1735,6 +1825,7 @@ function addPageEl(s, p, list, prev) {
     actions.append(ask);
   }
   const caption = h("div", { class: "caption" }, h("span"), actions);
+  if (p.audioName) caption.append(buildPlayer(p, p.audioName));
   p.el = el;
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
@@ -1785,6 +1876,7 @@ function removePage(s, p) {
   for (const pr of p.prov.values()) clearTimeout(pr.timer);
   p.prov.clear();
   freeCanvas(p);
+  dropAudio(p);
   if (p.el) s.observer?.unobserve(p.el);
   s.visible.delete(p);
   const i = s.pages.indexOf(p);
@@ -1841,6 +1933,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
+    audioName: raw.audio ?? null, audio: null,
   };
 }
 
@@ -2482,7 +2575,10 @@ function navigate() {
   if (current) {
     current.stopLive();
     current.observer?.disconnect();
-    for (const p of current.pages) freeCanvas(p);
+    for (const p of current.pages) {
+      freeCanvas(p);
+      dropAudio(p);
+    }
     current = null;
   }
   const match = /^#\/sheet\/([0-9a-f]{12})$/.exec(location.hash);

@@ -175,6 +175,7 @@ def test_old_sheet_json_with_png_stale_is_still_read(app: App) -> None:
     assert app.client.post(f"/api/sheets/{sheet['id']}/pages").json["pages"][1].keys() == {
         "id",
         "background",
+        "audio",  # read from disk, never from sheet.json (agent ADR 0027)
     }
 
 

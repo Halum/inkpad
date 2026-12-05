@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import re
 import socket
 import threading
@@ -39,7 +40,14 @@ EXTRA_TYPES = {".webmanifest": "application/manifest+json", ".ico": "image/x-ico
 CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
-FILE_RE = re.compile(rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg))")
+FILE_RE = re.compile(
+    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a))"
+)
+RANGE_RE = re.compile(
+    r"bytes=(\d{0,15})-(\d{0,15})"
+)  # one range; anything else gets the whole file
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
+CHUNK = 64 * 1024
 
 Handler = Callable[[re.Match[str], object], tuple[int, object]]
 Route = tuple[str, re.Pattern[str], Handler, bool]
@@ -334,6 +342,9 @@ def make_handler(
             try:
                 if match is None:
                     raise NotFoundError("not found")
+                if match["name"].startswith("audio-"):
+                    self._audio(store.audio_path(match["sheet"], match["name"]))
+                    return
                 target = store.background_path(match["sheet"], match["name"])
                 self._send(
                     200,
@@ -342,6 +353,41 @@ def make_handler(
                 )
             except (NotFoundError, FileNotFoundError):
                 self._json(404, {"error": "not found"})
+
+        def _audio(self, target: Path) -> None:
+            """Stream a page's audio from disk; iPad Safari needs real 206 answers (ADR 0027)."""
+            with target.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                first, last, status = 0, size - 1, 200
+                spec = RANGE_RE.fullmatch(self.headers.get("Range", "").strip())
+                if spec and (spec[1] or spec[2]):
+                    if spec[1]:
+                        first = int(spec[1])
+                        last = min(int(spec[2]), size - 1) if spec[2] else size - 1
+                    else:  # the last n bytes
+                        first = max(size - int(spec[2]), 0)
+                    if first > last or first >= size or (not spec[1] and int(spec[2]) == 0):
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    status = 206
+                self.send_response(status)
+                self.send_header("Content-Type", AUDIO_TYPES[target.suffix])
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(last - first + 1))
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+                self.send_header("Cache-Control", "no-cache")
+                if keyed:
+                    self.send_header("X-Inkpad-Agent", "on")
+                self.end_headers()
+                handle.seek(first)
+                left = last - first + 1
+                while left > 0 and (chunk := handle.read(min(CHUNK, left))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
 
         def _static(self, path: str) -> None:
             rel = unquote(path).lstrip("/") or "index.html"
