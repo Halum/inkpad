@@ -156,6 +156,8 @@ body.text-mode .page canvas { cursor: text; }
 }
 /* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */
 .pen-mode .page, .pen-mode .page canvas { touch-action: none; }
+/* Script scroll (issue 67, debug switch): no native pan or pinch on the pages; one finger scrolls by script. */
+.script-scroll .page, .script-scroll .page canvas { touch-action: none; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 /* Audio bar (agent ADR 0027): over the page at (--x, --y) in page units, about 300 px wide, kept inside the page; it never takes room from the footer or toolbar. */
 .audio-bar {
