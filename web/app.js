@@ -802,6 +802,7 @@ const dlogThrottled = (key, line) => {
 };
 // per touch, so a palm's moves cannot hide the Pencil's in the same 100 ms
 document.addEventListener("touchmove", (e) => {
+  if (!debugOn) return;
   if (Array.from(e.changedTouches ?? []).filter((t) => due("touchmove " + t.identifier)).length) logTouch(e);
 }, { capture: true, passive: true });
 for (const type of ["touchend", "touchcancel"])
