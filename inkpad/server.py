@@ -1,5 +1,6 @@
 """Thin HTTP adapter over the store, plus static files for the page app."""
 
+import hashlib
 import ipaddress
 import json
 import logging
@@ -410,9 +411,28 @@ def make_handler(
             )
             if ctype.startswith("text/"):
                 ctype += "; charset=utf-8"
-            self._send(200, ctype, target.read_bytes())
+            body = target.read_bytes()
+            if target == root / "index.html":
+                body = _stamp_assets(body, root)
+            self._send(200, ctype, body)
 
     return RequestHandler
+
+
+def _stamp_assets(html: bytes, root: Path) -> bytes:
+    """Link app.js and app.css with a hash of their content.
+
+    The proxy in front may tell browsers to keep scripts and styles for hours whatever
+    Cache-Control says; index.html is not kept, so a new hash makes a device fetch the new code.
+    """
+    for name in ("app.js", "app.css"):
+        path = root / name
+        if path.is_file():
+            stamp = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+            for attr in ('src="', 'href="'):
+                old = f'{attr}{name}"'.encode()
+                html = html.replace(old, f'{attr}{name}?v={stamp}"'.encode())
+    return html
 
 
 def make_server(
