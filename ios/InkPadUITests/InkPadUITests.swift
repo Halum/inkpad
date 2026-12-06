@@ -62,6 +62,13 @@ final class InkPadUITests: XCTestCase {
         tap(web, "Log in")
     }
 
+    /// Log in once in the persistent store and quit, so a launch with -InkPadBridgeFollowsFingers needs no tap on the login
+    /// page: the bridge follows only the first finger touch, and a login tap would use it up.
+    func loggedInBeforeLaunch() {
+        let (app, _) = launch("#/", fresh: false)
+        app.terminate()
+    }
+
     func launch(_ hash: String, fresh: Bool = true) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         // fresh storage: no setting (debug, script scroll, pen colour) and no cookie leaks from one test or launch into the next
@@ -153,11 +160,11 @@ final class InkPadUITests: XCTestCase {
     /// frames into every stroke, so each one was a 5-point stub). The simulator has no Pencil, so a finger stands in for it.
     func testAFollowedDragDrawsAWholeStroke() {
         let s = newSheet("FollowedDrag", pages: 3)
+        loggedInBeforeLaunch()
         let app = XCUIApplication()
-        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadBridgeFollowsFingers", "YES"]
         app.launch()
         let web = app.webViews.firstMatch
-        logInIfAsked(web)
         XCTAssertTrue(pageCaption(web, 2, of: 3).waitForExistence(timeout: 30), "the page did not load")
         sleep(1)
         let from = web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
@@ -173,11 +180,11 @@ final class InkPadUITests: XCTestCase {
     /// died after the first Pencil stroke). The simulator has no Pencil, so a finger stands in for it here.
     func testFingerSwipeScrollsAfterAFollowedTouch() {
         let s = newSheet("ScrollAfterPencil", pages: 3)
+        loggedInBeforeLaunch()
         let app = XCUIApplication()
-        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadBridgeFollowsFingers", "YES"]
         app.launch()
         let web = app.webViews.firstMatch
-        logInIfAsked(web)
         let caption = pageCaption(web, 2, of: 3)
         XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
         sleep(1)
