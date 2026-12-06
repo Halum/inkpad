@@ -308,6 +308,27 @@ def test_the_canvas_text_is_as_wide_as_the_servers_png(
     assert abs(lo_c - lo_p) <= 4
 
 
+def test_bengali_on_the_canvas_uses_the_served_font_and_is_as_wide_as_the_png(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    """Issue 83: a mixed line draws Bengali in the served Noto Sans Bengali, like the PNG."""
+    page.get_by_role("button", name="Thick").click()
+    type_at(page, ink, [120, 500], "Gut, danke = ভালো, ধন্যবাদ")
+    ink.wait_for(lambda: len(items(ink, sheet)) == 1)
+    png = base64.b64encode(ink.fresh_png(sheet)).decode()
+    probe = page.context.new_page()
+    try:
+        lo_p, hi_p = probe.evaluate(PNG_SPAN_JS, png)
+    finally:
+        probe.close()
+    lo_c, hi_c = page.evaluate(CANVAS_SPAN_JS)
+    assert abs((hi_c - lo_c) - (hi_p - lo_p)) <= 8, ((lo_c, hi_c), (lo_p, hi_p))
+    assert page.evaluate(
+        "() => [...document.fonts].some((f) => f.family.replaceAll('\"', '') === 'Ink Pad Bengali'"
+        " && f.status === 'loaded')"
+    )
+
+
 def test_the_toolbar_does_not_move_when_text_is_chosen_or_typed(
     page: Page, app: App, ink: Ink
 ) -> None:

@@ -290,7 +290,8 @@ class Agent:
             "Give your feedback only as marks: write the marks file in this folder, in the format",
             '{"pages": {"<pageId>": [{"kind": "stroke", "points": [[x, y], [x, y]], "width": 4},'
             ' {"kind": "label", "x": 300, "y": 500, "text": "der Tisch", "size": 32}]}}',
-            "(page size 1240 x 1754, origin top left; a label is at most 200 characters).",
+            "(page size 1240 x 1754, origin top left; a label is at most 200 characters;"
+            " German and Bengali both draw, so write Bengali in its own script).",
             "Write it to .tmp-marks.json in this folder with the Edit tool; the server then"
             " makes it marks.json. You have no shell: run no command.",
             "marks.json is replaced as a whole: keep the existing marks of pages you do not check.",
@@ -338,7 +339,8 @@ class Agent:
             "A layout draws the page background, 1240 x 1754 units, origin top left, as a list of"
             " at most 200 items, all inside the page:",
             '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch", "size": 40} (x, y is the'
-            " baseline start, at most 200 characters, size 8 to 200, ä ö ü ß work),",
+            " baseline start, at most 200 characters, size 8 to 200, ä ö ü ß and Bengali script"
+            " work, in one line too),",
             '{"kind": "line", "points": [[0, 100], [1240, 100]], "width": 2} (2 to 500 points),',
             '{"kind": "rect", "x": 100, "y": 100, "w": 400, "h": 200, "width": 2, "fill": false}.',
             'Every item may have "color": "black", "grey", "lightgrey", "white", "blue", "red" or'
