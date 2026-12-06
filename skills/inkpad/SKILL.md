@@ -52,7 +52,7 @@ Marks are per sheet: one `$INK/data/sheets/<sheetId>/marks.json` for all its pag
 ] } }
 ```
 
-- A circle, underline, tick or strike is a `stroke` (2 or more points, width 1..20). A label anchors at its baseline-left, at most 200 characters, size above 0.
+- A circle, underline, tick or strike is a `stroke` (2 or more points, width 1..20). A label anchors at its baseline-left, at most 200 characters, size above 0; Bengali draws in its own script (Noto Sans Bengali), so write it as Bengali, never in Latin letters.
 - Write atomically: put the file in the sheet folder under a name starting with `.tmp-`, then rename it over `marks.json`.
 - Done when `curl -s $API/api/sheets/<id>` returns your marks under `marks`. Invalid items are dropped one by one, so compare counts.
 - The app draws marks in bright red (#ff1744); the writer's own red pen is darker (#c00000), so both stay readable.

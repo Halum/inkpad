@@ -22,6 +22,8 @@
 }
 /* The one font behind typed answers: the server serves the file the page PNG is drawn with (agent ADR 0024). */
 @font-face { font-family: "Ink Pad Text"; src: url("/fonts/DejaVuSans.ttf") format("truetype"); font-display: block; }
+/* Bengali, which DejaVu lacks (issue 83): the same characters inkpad/render.py draws in this font. */
+@font-face { font-family: "Ink Pad Bengali"; src: url("/fonts/NotoSansBengali-Regular.ttf") format("truetype"); font-display: block; unicode-range: U+0980-09FF, U+0964-0965, U+200C-200D; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
@@ -151,7 +153,7 @@ body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cur
 body.text-mode .page canvas { cursor: text; }
 .page input.typed {
   position: absolute; margin: 0; padding: 0; border: 0; border-bottom: 2px solid var(--accent); border-radius: 0;
-  background: rgba(26, 79, 214, .07); outline: none; box-shadow: 0 2px 0 rgba(26, 79, 214, .25); line-height: 1; font-family: "Ink Pad Text", "DejaVu Sans", sans-serif;
+  background: rgba(26, 79, 214, .07); outline: none; box-shadow: 0 2px 0 rgba(26, 79, 214, .25); line-height: 1; font-family: "Ink Pad Text", "Ink Pad Bengali", "DejaVu Sans", sans-serif;
   -webkit-user-select: text; user-select: text; scroll-margin: 160px 0 var(--s5); touch-action: manipulation;
 }
 /* Set after a browser took a pen stroke for a pan: fingers are scrolled by script instead. */

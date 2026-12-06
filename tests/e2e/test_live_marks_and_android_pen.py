@@ -63,6 +63,25 @@ def test_marks_written_while_open_appear_and_update_live(page: Page, app: App, i
     assert gets == []  # pushed over the socket, no reload and no polling
 
 
+def test_a_bengali_mark_label_is_drawn_in_the_served_bengali_font(
+    page: Page, app: App, ink: Ink
+) -> None:
+    """Issue 83: labels keep the system sans-serif for Latin, Noto Sans Bengali for Bengali."""
+    page.add_init_script(
+        "const fill = CanvasRenderingContext2D.prototype.fillText;"
+        "CanvasRenderingContext2D.prototype.fillText = function (t, ...a) {"
+        " (window.__labels ??= []).push([t, this.font]); return fill.call(this, t, ...a); };"
+    )
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    _write_marks(app, sheet, [{"kind": "label", "x": 300, "y": 500, "text": "খুব ভালো", "size": 32}])
+    ink.wait_for(lambda: page.evaluate(CANVAS_RED_JS) > 100, timeout=3)
+    fonts = page.evaluate("() => (window.__labels ?? []).filter(([t]) => t === 'খুব ভালো')")
+    assert fonts
+    assert all("Ink Pad Bengali, sans-serif" in f.replace('"', "") for _, f in fonts), fonts
+    assert page.evaluate("() => document.fonts.check('600 32px \"Ink Pad Bengali\"', 'ক')")
+
+
 def test_pen_touches_are_prevented_but_finger_touches_scroll(
     page: Page, app: App, ink: Ink
 ) -> None:

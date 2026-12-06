@@ -9,7 +9,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Sheets of A4 pages, blank or made from a PDF or image dropped into `data/inbox/`
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
-- Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink
+- Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
 - Folders, one level deep: drag a sheet by its handle into a folder or to a new place in the list, or use its Move button
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
@@ -19,7 +19,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
 - Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
 - A debug log for Pencil trouble: it records pen and touch input on the page, and a Flag button saves the last 30 seconds to the server. While debug is on, two switches turn the palm guard off and let one finger scroll from script, for testing
-- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm; still a spike and may change
+- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom; still a spike and may change
 - Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
 
 ## How it fits together

@@ -9,7 +9,7 @@ const TEXT_SIZES = { thin: 24, medium: 32, thick: 44 }; // typed text uses the t
 const MAX_TEXT = 300; // code points in one typed answer
 const TAP_PX = 10; // a tap moves no more than this, in CSS pixels
 const TAP_MS = 300; // a finger tap lasts no longer than this
-const TEXT_FONT = '"Ink Pad Text", "DejaVu Sans", sans-serif'; // the served DejaVu Sans (app.css @font-face)
+const TEXT_FONT = '"Ink Pad Text", "Ink Pad Bengali", "DejaVu Sans", sans-serif'; // the served fonts (app.css @font-face)
 const MAX_POINTS = 5000; // the server rejects longer strokes
 const DRAW_POINTS = 32; // most points in one draw message (the server's limit)
 const PROVISIONAL_MS = 4000; // a provisional stroke with no add by then is dropped (agent ADR 0016)
@@ -1056,7 +1056,7 @@ function drawMarks(ctx, marks) {
       mark.points.forEach((pt, i) => (i ? ctx.lineTo(pt[0] ?? 0, pt[1] ?? 0) : ctx.moveTo(pt[0] ?? 0, pt[1] ?? 0)));
       ctx.stroke();
     } else {
-      ctx.font = "600 " + (mark.size ?? 32) + "px sans-serif";
+      ctx.font = "600 " + (mark.size ?? 32) + 'px "Ink Pad Bengali", sans-serif'; // Bengali only, the rest as before
       ctx.textBaseline = "alphabetic";
       ctx.lineWidth = Math.max(4, (mark.size ?? 32) / 5);
       ctx.strokeStyle = "#ffffff";
@@ -1717,13 +1717,16 @@ function eraseAt(s, p, pt) {
 
 // ----------------------------------------------------------------- typed answers
 
-/** The server's DejaVu Sans, loaded for the canvas; text appears (and every page redraws) when it is ready. */
+/** The server's DejaVu Sans and Noto Sans Bengali, loaded for the canvas; text appears (and every page redraws) when both settle. */
 /** @param {string} state */
 function fontSettled(state) {
   fontState = state;
   if (current) for (const p of current.pages) redraw(current, p);
 }
-document.fonts.load(textFont(32)).then((faces) => fontSettled(faces.length ? "ready" : "failed"), () => fontSettled("failed"));
+Promise.all([document.fonts.load(textFont(32)), document.fonts.load(textFont(32), "ক")]).then(
+  ([latin, bengali]) => fontSettled(latin.length && bengali.length ? "ready" : "failed"),
+  () => fontSettled("failed"),
+);
 
 /**
  * The one open text input, if any: where it sits in page units, the item it edits and the pen it uses.
