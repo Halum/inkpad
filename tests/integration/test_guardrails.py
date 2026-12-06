@@ -52,6 +52,16 @@ def test_secret_file_types_refused(repo: Path, name: str) -> None:
     assert refused(commit(repo, {name: "x"}), "forbidden file type")
 
 
+def test_tracked_xcconfig_may_change_new_one_may_not(repo: Path) -> None:
+    git(repo, "add", "-f", "--", ".githooks")
+    (repo / "ios/Config").mkdir(parents=True)
+    (repo / "ios/Config/Shared.xcconfig").write_text("A = 1\n")
+    git(repo, "add", "--", "ios/Config/Shared.xcconfig")
+    git(repo, "commit", "-q", "-m", "seed", "--no-verify")
+    assert not refused(commit(repo, {"ios/Config/Shared.xcconfig": "A = 2\n"}), "forbidden")
+    assert refused(commit(repo, {"ios/Config/Other.xcconfig": "B = 1\n"}), "new .xcconfig")
+
+
 def test_xcconfig_example_allowed(repo: Path) -> None:
     r = commit(repo, {"ios/Local.xcconfig.example": "X = 1"})
     if HAS_GITLEAKS:
@@ -62,7 +72,7 @@ def test_xcconfig_example_allowed(repo: Path) -> None:
 
 def test_too_many_files_refused(repo: Path) -> None:
     files: dict[str, bytes | str] = {f"d/f{i}.txt": str(i) for i in range(201)}
-    assert refused(commit(repo, files), "files staged")
+    assert refused(commit(repo, files), "files in one commit")
 
 
 def test_big_file_refused(repo: Path) -> None:
@@ -102,6 +112,41 @@ def test_range_mode_flags_pushed_commits(repo: Path) -> None:
     assert "forbidden file type" in r.stderr
     ok = guard_range(repo, "HEAD")
     assert ok.returncode == 0
+
+
+def test_non_ascii_build_path_refused(repo: Path) -> None:
+    assert refused(commit(repo, {"ios/build-dev/\xe4.o": "x"}), "build folder")
+
+
+def test_extension_case_ignored(repo: Path) -> None:
+    assert refused(commit(repo, {"a.P12": "x"}), "forbidden file type")
+
+
+def test_term_in_file_name_or_binary_refused(repo: Path) -> None:
+    (repo / ".personal-terms").write_text("zorbleflax\n")
+    assert refused(commit(repo, {"notes/zorbleflax.txt": "x"}), "personal term")
+    assert refused(commit(repo, {"b.bin": b"\x00\x01zorbleflax\x00"}), "personal term")
+
+
+def test_range_with_unknown_base_fails_closed(repo: Path) -> None:
+    git(repo, "commit", "-q", "--allow-empty", "-m", "base", "--no-verify")
+    r = guard_range(repo, "deadbeef" * 5)
+    assert r.returncode == 1
+
+
+def test_range_catches_file_added_by_a_merge(repo: Path) -> None:
+    git(repo, "commit", "-q", "--allow-empty", "-m", "base", "--no-verify")
+    git(repo, "checkout", "-q", "-b", "side")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "side", "--no-verify")
+    git(repo, "checkout", "-q", "-")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "main", "--no-verify")
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
+    (repo / "k.p12").write_text("x")
+    git(repo, "add", "k.p12")
+    git(repo, "commit", "-q", "-m", "evil merge", "--no-verify")
+    r = guard_range(repo, "HEAD~2")
+    assert r.returncode == 1
+    assert "k.p12" in r.stderr
 
 
 def test_no_verify_bypasses(repo: Path) -> None:
