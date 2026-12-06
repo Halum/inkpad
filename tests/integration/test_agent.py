@@ -205,6 +205,48 @@ def test_a_check_is_recorded_and_answered_with_marks(agent_app: App) -> None:
     assert result["exit"] == 0
 
 
+def test_marks_the_server_renames_after_a_good_run_reach_a_device_over_the_socket(
+    agent_app: App,
+) -> None:
+    sheet = agent_app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    with _connect(agent_app, sheet["id"]) as ws:
+        reply = _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check", "page": page})
+        assert reply.status == 202
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            msg = json.loads(ws.recv(timeout=10))
+            if msg["type"] == "marks" and msg["marks"].get(page):
+                assert msg["marks"][page][0]["text"] == "checked"
+                return
+    pytest.fail("the marks never reached the device")
+
+
+def test_a_failed_run_leaves_its_temp_marks_unapplied(agent_app: App) -> None:
+    sheet = agent_app.new_sheet()
+    reply = _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check", "note": "failafter"})
+    assert reply.status == 202
+    assert _wait_not_working(agent_app, sheet["id"]) == "failed"
+    folder = agent_app.data / "sheets" / sheet["id"]
+    assert not (folder / "marks.json").exists()
+    assert agent_app.client.get(f"/api/sheets/{sheet['id']}").json["marks"] == {}
+
+
+def test_a_stale_temp_marks_file_is_not_applied_by_a_later_run_that_writes_none(
+    agent_app: App,
+) -> None:
+    sheet = agent_app.new_sheet()
+    token = _unlock(agent_app)
+    _ask(agent_app, sheet["id"], token, {"kind": "check", "note": "failafter"})
+    assert _wait_not_working(agent_app, sheet["id"]) == "failed"
+    folder = agent_app.data / "sheets" / sheet["id"]
+    _ask(agent_app, sheet["id"], token, {"kind": "check", "note": "quiet"})
+    assert _wait_not_working(agent_app, sheet["id"]) == "idle"
+    assert not (folder / "marks.json").exists()
+    (stale,) = (folder / "requests").glob("*.stale.tmp-marks.json")  # set aside, not deleted
+    assert json.loads(stale.read_text()) == {"pages": {}}
+
+
 def test_the_prompt_names_the_sheet_instructions_only_when_they_exist(agent_app: App) -> None:
     assert agent_app.agent
     sheet = agent_app.new_sheet()
@@ -373,18 +415,17 @@ def test_the_default_command_is_claude_print_limited_to_reading_and_this_sheets_
     # file tools stay inside the sheet folder; only these built-in tools exist at all.
     assert "--restricted" in command
     assert "--strict-mcp-config" in command
-    assert command[command.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit,Bash"
+    assert command[command.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit"  # no shell
     allowed = command[command.index("--allowedTools") + 1]
-    # Claude Code matches file writes against Edit(path) rules, not Write(path); marks.json itself
-    # is never edited in place, only replaced by renaming the temp file over it.
+    # Claude Code matches file writes against Edit(path) rules, not Write(path); the agent runs no
+    # shell: the server renames the temp files after the run (issue 75).
+    assert "Bash" not in " ".join(command)
     assert allowed.split(",") == [
         "Read",
         "Glob",
         "Grep",
         "Edit(.tmp-marks.json)",
         "Edit(.tmp-changes.json)",
-        "Bash(mv .tmp-marks.json marks.json)",
-        "Bash(mv .tmp-changes.json changes.json)",
     ]
     assert command[command.index("--permission-mode") + 1] == "dontAsk"
     # --restricted ignores the owner's settings, so the model and effort are pinned here.
