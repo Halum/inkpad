@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the shell's UI test matrix on the iPad simulator against a scratch Ink Pad server (agent ADR 0030, AGENTS.md ios section).
+# Runs the shell's UI test matrix on the iPad simulator against a scratch Ink Pad server (agent ADR 0030, docs/ios-shell.md).
 # Needs the iOS simulator runtime and the repo's .venv. Never touches a real iPad. Extra arguments go to xcodebuild
 # (for example -only-testing:InkPadUITests/InkPadUITests/testFingerSwipeScrollsASheet).
 set -eu
