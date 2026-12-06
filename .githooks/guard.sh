@@ -36,9 +36,9 @@ if [ "$mode" = staged ]; then
     terms="$(grep -v -e '^[[:space:]]*$' -e '^#' .personal-terms || true)"
     if [ -n "$terms" ]; then
       {
-        git diff --cached --name-only --diff-filter=ACMR
-        git diff --cached -a -U0 --diff-filter=ACMR | grep '^+' | grep -v '^+++'
-      } | grep -q -i -F -f <(printf '%s\n' "$terms") && bad "personal term from .personal-terms in the staged names or diff"
+        git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR
+        git diff --cached -a -U0 --diff-filter=ACMR | grep -a '^+' | grep -a -v '^+++'
+      } | grep -a -q -i -F -f <(printf '%s\n' "$terms") && bad "personal term from .personal-terms in the staged names or diff"
     fi
   fi
 else

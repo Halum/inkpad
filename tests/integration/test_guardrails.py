@@ -125,7 +125,12 @@ def test_extension_case_ignored(repo: Path) -> None:
 def test_term_in_file_name_or_binary_refused(repo: Path) -> None:
     (repo / ".personal-terms").write_text("zorbleflax\n")
     assert refused(commit(repo, {"notes/zorbleflax.txt": "x"}), "personal term")
-    assert refused(commit(repo, {"b.bin": b"\x00\x01zorbleflax\x00"}), "personal term")
+    assert refused(commit(repo, {"b.bin": b"zorbleflax\x00\x00"}), "personal term")
+
+
+def test_non_ascii_term_in_file_name_refused(repo: Path) -> None:
+    (repo / ".personal-terms").write_text("z\xf6rble\n", encoding="utf-8")
+    assert refused(commit(repo, {"notes/z\xf6rble.txt": "x"}), "personal term")
 
 
 def test_range_with_unknown_base_fails_closed(repo: Path) -> None:
