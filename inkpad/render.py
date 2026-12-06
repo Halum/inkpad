@@ -26,7 +26,7 @@ BENGALI_FONT = Path(__file__).parent / "fonts" / "NotoSansBengali-Regular.ttf"  
 BENGALI = r"\u0980-\u09ff\u0964\u0965"  # the Bengali block and the dandas
 # A run holds the spaces between its words too, so a Bengali sentence is one layout
 BENGALI_RUN = re.compile(rf"([{BENGALI}](?:[{BENGALI}\u200c\u200d ]*[{BENGALI}])?)")
-MAX_RUNS = 16  # each run is its own layout; a line with more is drawn in one font (render cost)
+MAX_RUNS = 64  # each run is its own layout; a line with more is drawn in one font (render cost)
 LAYOUT_COLORS = {
     "black": "#111111",
     "grey": "#808080",

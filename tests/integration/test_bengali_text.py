@@ -41,11 +41,18 @@ def test_latin_and_german_in_a_mixed_line_keep_their_font() -> None:
 
 
 def test_a_line_of_many_script_runs_is_drawn_in_one_font() -> None:
-    # each run is its own layout; past 16 runs the whole line is one DejaVu layout, Bengali as boxes
-    many = "Gut " + "{} a " * 9  # 19 runs, 12 Latin letters against 9 Bengali
-    assert layout(many.format(*"ক" * 9)).tobytes() == layout(many.format(*"খ" * 9)).tobytes()
-    few = "Gut " + "{} a " * 7  # 15 runs: each in its own font
-    assert layout(few.format(*"ক" * 7)).tobytes() != layout(few.format(*"খ" * 7)).tobytes()
+    # each run is its own layout; past 64 runs the whole line is one DejaVu layout, Bengali as boxes
+    many = "{}a" * 33  # 66 runs
+    assert layout(many.format(*"ক" * 33)).tobytes() == layout(many.format(*"খ" * 33)).tobytes()
+    few = "{}a" * 32  # 64 runs: each in its own font
+    assert layout(few.format(*"ক" * 32)).tobytes() != layout(few.format(*"খ" * 32)).tobytes()
+    commas = ", ".join(["{}ল"] * 9)  # a plain sentence of 9 words and 8 commas: 17 runs
+    assert layout(commas.format(*"ক" * 9)).tobytes() != layout(commas.format(*"খ" * 9)).tobytes()
+    glossary = "; ".join(["Wort{} = {}ল"] * 9)  # 9 glossary pairs in one line: 18 runs
+    assert (
+        layout(glossary.format(*[c for i in range(9) for c in (i, "ক")])).tobytes()
+        != layout(glossary.format(*[c for i in range(9) for c in (i, "খ")])).tobytes()
+    )
     words = "Gut = " + "{}ল " * 20 + "(gut)"  # 20 Bengali words are one run with their spaces
     assert layout(words.format(*"ক" * 20)).tobytes() != layout(words.format(*"খ" * 20)).tobytes()
 
