@@ -1,0 +1,7 @@
+# Default gitleaks rules plus one allowlisted test constant.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "RFC 6455 sample Sec-WebSocket-Key used in the socket tests"
+regexes = ['''dGhlIHNhbXBsZSBub25jZQ==''']

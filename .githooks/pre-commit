@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Install once per clone: git config core.hooksPath .githooks (./verify does it when missing).
+here="$(cd "$(dirname "$0")" && pwd)"
+"$here/guard.sh" staged || exit 1
+if ! command -v gitleaks >/dev/null; then
+  echo "guard: refused, gitleaks is not installed (brew install gitleaks). To skip once: git commit --no-verify" >&2
+  exit 1
+fi
+gitleaks git --staged --no-banner --redact -v || {
+  echo "guard: refused, gitleaks rule fired on the staged changes. For a reviewed exception: git commit --no-verify" >&2
+  exit 1
+}
