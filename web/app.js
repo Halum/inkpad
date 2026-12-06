@@ -1320,6 +1320,29 @@ document.addEventListener(
   },
   { capture: true, passive: true },
 );
+// Native iPad shell (issue 69, agent ADR 0030): a WKWebView app with a Pencil recognizer reports through
+// window.webkit.messageHandlers.inkpad and feeds Pencil touches in through window.inkpadNative.pen.
+// Nothing here exists in a normal browser.
+/** @typedef {{ pen(phase: string, points: number[][]): void, log(msg: string): void }} InkpadNative */
+/** @typedef {{ postMessage(message: unknown): void }} NativeHandler */
+const nativeWindow = /** @type {Window & { webkit?: { messageHandlers?: { inkpad?: NativeHandler } }, inkpadNative?: InkpadNative }} */ (window);
+const nativeHandler = nativeWindow.webkit?.messageHandlers?.inkpad;
+/** Controls that sit over a page: a Pencil touch on one is left to WebKit so it clicks (the page reports their rects). */
+const NATIVE_CONTROLS = "#bar, .audio-bar, #debug, #debug-bar, #agent-reply, #agent-note, .page input";
+const NATIVE_ID = 7001; // the pointer id of every native stroke
+// The native side sees every Pencil touch, including the ones WebKit drops, but WebKit still delivers the ones it keeps
+// (the shell cannot hide them). So while the bridge is on, only the native stream draws: WebKit's own pen events on a
+// page are stopped here, before any other listener, so one Pencil touch is one stroke and no palm state hangs on them.
+if (nativeHandler) {
+  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
+    document.addEventListener(type, (e) => {
+      const pe = /** @type {PointerEvent} */ (e);
+      const t = e.target;
+      if (pe.pointerType !== "pen" || pe.pointerId === NATIVE_ID || !(t instanceof Element) || !t.closest(".page") || t.closest(NATIVE_CONTROLS)) return;
+      e.stopImmediatePropagation();
+    }, true);
+  }
+}
 /** performance.now() of the last pen pointerdown or pointermove: a pen down this long without a sign of life is stuck. */
 let penSeenAt = -Infinity;
 const STUCK_PEN_MS = 5000;
@@ -1365,27 +1388,63 @@ document.addEventListener("pointerup", penLifted, true);
 document.addEventListener("pointercancel", penLifted, true);
 document.addEventListener("lostpointercapture", penLifted, true);
 
-// Native iPad shell (issue 69, agent ADR 0030): a WKWebView app with a Pencil recognizer reports through
-// window.webkit.messageHandlers.inkpad and feeds Pencil touches in through window.inkpadNative.pen.
-// Nothing here exists in a normal browser.
-/** @typedef {{ pen(phase: string, points: number[][]): void, log(msg: string): void }} InkpadNative */
-/** @typedef {{ postMessage(message: unknown): void }} NativeHandler */
-const nativeWindow = /** @type {Window & { webkit?: { messageHandlers?: { inkpad?: NativeHandler } }, inkpadNative?: InkpadNative }} */ (window);
-const nativeHandler = nativeWindow.webkit?.messageHandlers?.inkpad;
 if (nativeHandler) {
   const post = (/** @type {unknown} */ m) => nativeHandler.postMessage(m);
-  /** Controls that sit over a page: a Pencil touch on one is left to WebKit so it clicks (the page reports their rects). */
-  const CONTROLS = "#bar, .audio-bar, #debug, #debug-bar, #agent-reply, #agent-note, .page input";
-  const NATIVE_ID = 7001; // a fixed pointer id for every native stroke
+  // Issue 69: finger scroll died now and then in the shell. While Debug is on, a finger that has moved 30 px on a page
+  // asks native to log its gesture state (the web view's pan, our recognizer), once per touch.
+  /** @type {Map<number, number[] | null>} touch id -> start point, null once probed */
+  const probeFrom = new Map();
+  document.addEventListener("touchstart", (e) => {
+    for (const t of Array.from(e.changedTouches ?? [])) {
+      const finger = !("touchType" in t) || t.touchType !== "stylus";
+      if (debugOn && finger && t.target instanceof Element && t.target.closest(".page")) probeFrom.set(t.identifier, [t.clientX, t.clientY]);
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener("touchmove", (e) => {
+    for (const t of Array.from(e.changedTouches ?? [])) {
+      const from = probeFrom.get(t.identifier);
+      if (!from || Math.hypot(t.clientX - (from[0] ?? 0), t.clientY - (from[1] ?? 0)) < 30) continue;
+      probeFrom.set(t.identifier, null);
+      post({ type: "probe" });
+    }
+  }, { capture: true, passive: true });
+  for (const type of ["touchend", "touchcancel"])
+    document.addEventListener(type, (e) => {
+      for (const t of Array.from(/** @type {TouchEvent} */ (e).changedTouches ?? [])) probeFrom.delete(t.identifier);
+    }, { capture: true, passive: true });
+  const CONTROLS = NATIVE_CONTROLS;
+  const SILENT_MS = 1000; // a native stroke with no call for this long is taken as cancelled (the native side sends heartbeats)
   /** @type {Element | null} the page element the native stroke started on */
   let nativeEl = null;
   let nativeXY = [0, 0];
+  let nativeMoves = 0;
+  let silence = 0;
+  /** End the native stroke the way the system would: kept when it has a line, dropped when it is only a down. */
+  const cancelNative = () => {
+    clearTimeout(silence);
+    const el = nativeEl;
+    nativeEl = null;
+    if (!el) return;
+    if (nativeMoves === 0) el.dispatchEvent(new CustomEvent("inkpad-drop"));
+    else fire("pointercancel", nativeXY[0] ?? 0, nativeXY[1] ?? 0, 0, el);
+  };
+  const watch = () => {
+    clearTimeout(silence);
+    silence = window.setTimeout(() => {
+      dlog("native stroke silent for 1 s: cancelled");
+      cancelNative();
+    }, SILENT_MS);
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") cancelNative();
+  });
+  window.addEventListener("pagehide", cancelNative);
   const vv = window.visualViewport;
   // The native side works in the web view's own coordinates: the visual viewport, which a pinch zoom shifts and scales.
   const toClient = (/** @type {number} */ x, /** @type {number} */ y) => [(x / (vv?.scale || 1)) + (vv?.offsetLeft ?? 0), (y / (vv?.scale || 1)) + (vv?.offsetTop ?? 0)];
-  const fire = (/** @type {string} */ type, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ pressure) => {
+  const fire = (/** @type {string} */ type, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ pressure, /** @type {Element | null} */ target = nativeEl) => {
     nativeXY = [x, y];
-    nativeEl?.dispatchEvent(
+    target?.dispatchEvent(
       new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: NATIVE_ID, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, pressure, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1 }),
     );
   };
@@ -1395,6 +1454,7 @@ if (nativeHandler) {
       stylusSeen = true; // a native Pencil is a stylus: a cancel is a system gesture, never a pan
       const pts = points.map(([x, y, f]) => [...toClient(x ?? 0, y ?? 0), f ?? 0]);
       if (phase === "down") {
+        cancelNative(); // a stroke whose end never came
         const [x = 0, y = 0] = pts[0] ?? [];
         // Backstop: the native side already skips controls and open dialogs; a touch that still lands on one draws nothing.
         // (Some panels have pointer-events none, so test the rectangles, not the element at the point.)
@@ -1409,15 +1469,27 @@ if (nativeHandler) {
           dlog("native pencil down on a control or outside a page: ignored");
           return;
         }
+        nativeMoves = 0;
         fire("pointerdown", x, y, pts[0]?.[2] ?? 0);
-        for (const [mx = 0, my = 0, f = 0] of pts.slice(1)) fire("pointermove", mx, my, f);
-      } else if (phase === "move") {
-        for (const [mx = 0, my = 0, f = 0] of pts) fire("pointermove", mx, my, f);
-      } else {
-        for (const [mx = 0, my = 0, f = 0] of pts) fire("pointermove", mx, my, f);
-        fire(phase === "up" ? "pointerup" : "pointercancel", nativeXY[0] ?? 0, nativeXY[1] ?? 0, 0);
-        nativeEl = null;
+        for (const [mx = 0, my = 0, f = 0] of pts.slice(1)) {
+          fire("pointermove", mx, my, f);
+          nativeMoves++;
+        }
+        watch();
+        return;
       }
+      if (!nativeEl) return; // no live native stroke: a late move or end is dropped
+      for (const [mx = 0, my = 0, f = 0] of pts) {
+        fire("pointermove", mx, my, f);
+        nativeMoves++;
+      }
+      if (phase === "move") {
+        watch(); // also for an empty move: the native heartbeat while the Pencil rests
+      } else if (phase === "up") {
+        clearTimeout(silence);
+        fire("pointerup", nativeXY[0] ?? 0, nativeXY[1] ?? 0, 0);
+        nativeEl = null;
+      } else cancelNative();
     },
     /** @param {string} msg a line for the debug log */
     log(msg) {
@@ -2035,6 +2107,19 @@ function attachDrawing(s, p, el) {
   };
   el.addEventListener("pointerup", finish);
   el.addEventListener("pointercancel", finish);
+  // The native shell cancelled a Pencil touch that never moved: drop its one-point stroke, not a dot (agent ADR 0030).
+  el.addEventListener("inkpad-drop", () => {
+    if (!active) return;
+    const { stroke } = active;
+    active = null;
+    p.active = null;
+    cancelAnimationFrame(drawFrame);
+    drawFrame = 0;
+    if (stroke) p.strokes.splice(p.strokes.indexOf(stroke), 1);
+    dlog(`stroke dropped id=${stroke?.id ?? "-"} reason=native cancel before any move`);
+    penLifted(new PointerEvent("pointercancel", { pointerType: "pen" }));
+    redraw(s, p);
+  });
   // iPadOS can end a stroke with only this event: commit it so the next stroke starts clean.
   el.addEventListener("lostpointercapture", (e) => {
     penLifted(e);
