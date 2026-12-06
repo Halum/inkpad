@@ -167,15 +167,25 @@ final class InkPadUITests: XCTestCase {
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a followed touch")
     }
 
-    func testPinchZoomsAPage() {
-        let s = newSheet("Zoom", pages: 1)
+    /// Issue 81: no zoom of any kind in the shell (a resting palm pinch-zoomed the page). A pinch and a double tap leave
+    /// every element at its width (a zoom scales widths; layout may move a frame by a fraction of a point). The pinch half
+    /// is red without the viewport lock; the double tap is a guard only: it did not zoom before the lock either (a
+    /// width=device-width page gets no double-tap zoom in WebKit), on .page or on its footer.
+    func testPinchAndDoubleTapNeverZoom() {
+        let s = newSheet("NoZoom", pages: 2)
         let (_, web) = launch("#/sheet/\(s.id)")
-        XCTAssertTrue(pageCaption(web, 1, of: 1).waitForExistence(timeout: 30))
-        tap(web, "Debug") // the debug log records the viewport zoom
-        web.pinch(withScale: 2.0, velocity: 2.0)
+        let caption = pageCaption(web, 1, of: 2)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30))
+        let pen = el(web, "Black pen")
+        let before = (caption.frame, pen.frame)
+        web.pinch(withScale: 2.5, velocity: 2.0)
         sleep(1)
-        let zoomed = web.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'viewport' OR label CONTAINS 'gesture'")).firstMatch
-        XCTAssertTrue(zoomed.waitForExistence(timeout: 10), "the page did not zoom")
+        XCTAssertEqual(caption.frame.width, before.0.width, accuracy: 1, "a pinch zoomed the page")
+        XCTAssertEqual(pen.frame.width, before.1.width, accuracy: 1, "a pinch zoomed the toolbar")
+        caption.doubleTap()
+        sleep(1)
+        XCTAssertEqual(caption.frame.width, before.0.width, accuracy: 1, "a double tap zoomed the page")
+        XCTAssertEqual(pen.frame.width, before.1.width, accuracy: 1, "a double tap zoomed the toolbar")
     }
 
     // MARK: 3, 4 and 8: the list

@@ -27,6 +27,13 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         #endif
         // The page turns its native path on when this handler exists (web/app.js).
         config.userContentController.add(self, name: "inkpad")
+        // No zoom of any kind in the shell (issue 81: a resting palm pinch-zoomed the page): a locked viewport stops pinch,
+        // double-tap and field-focus zoom. WKWebView honours user-scalable=no while ignoresViewportScaleLimits is false.
+        config.ignoresViewportScaleLimits = false
+        config.userContentController.addUserScript(WKUserScript(source: """
+            const m = document.querySelector('meta[name=viewport]');
+            if (m) m.content += ', maximum-scale=1, user-scalable=no';
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         // View coordinates must equal the page's visual viewport coordinates.
