@@ -168,7 +168,9 @@ final class InkPadUITests: XCTestCase {
     }
 
     /// Issue 81: no zoom of any kind in the shell (a resting palm pinch-zoomed the page). A pinch and a double tap leave
-    /// every element at its width (a zoom scales widths; layout may move a frame by a fraction of a point); the debug log shows the pinch reached the page.
+    /// every element at its width (a zoom scales widths; layout may move a frame by a fraction of a point). The pinch half
+    /// is red without the viewport lock; the double tap is a guard only: it did not zoom before the lock either (a
+    /// width=device-width page gets no double-tap zoom in WebKit), on .page or on its footer.
     func testPinchAndDoubleTapNeverZoom() {
         let s = newSheet("NoZoom", pages: 2)
         let (_, web) = launch("#/sheet/\(s.id)")
@@ -180,7 +182,7 @@ final class InkPadUITests: XCTestCase {
         sleep(1)
         XCTAssertEqual(caption.frame.width, before.0.width, accuracy: 1, "a pinch zoomed the page")
         XCTAssertEqual(pen.frame.width, before.1.width, accuracy: 1, "a pinch zoomed the toolbar")
-        web.doubleTap()
+        caption.doubleTap()
         sleep(1)
         XCTAssertEqual(caption.frame.width, before.0.width, accuracy: 1, "a double tap zoomed the page")
         XCTAssertEqual(pen.frame.width, before.1.width, accuracy: 1, "a double tap zoomed the toolbar")

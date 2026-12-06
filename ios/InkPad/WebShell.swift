@@ -31,8 +31,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         // double-tap and field-focus zoom. WKWebView honours user-scalable=no while ignoresViewportScaleLimits is false.
         config.ignoresViewportScaleLimits = false
         config.userContentController.addUserScript(WKUserScript(source: """
-            document.querySelector('meta[name=viewport]')?.setAttribute('content',
-              'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
+            const m = document.querySelector('meta[name=viewport]');
+            if (m) m.content += ', maximum-scale=1, user-scalable=no';
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: view.bounds, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
