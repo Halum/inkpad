@@ -129,6 +129,25 @@ final class InkPadUITests: XCTestCase {
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a tap on a control")
     }
 
+    /// A followed drag reaches the page whole (issue 69: on the iPad, WebKit's deferring recognizers failed the bridge a few
+    /// frames into every stroke, so each one was a 5-point stub). The simulator has no Pencil, so a finger stands in for it.
+    func testAFollowedDragDrawsAWholeStroke() {
+        let s = newSheet("FollowedDrag", pages: 3)
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(pageCaption(web, 2, of: 3).waitForExistence(timeout: 30), "the page did not load")
+        sleep(1)
+        let from = web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+        from.press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.45)), withVelocity: 300, thenHoldForDuration: 0.1)
+        var saved: [[String: Any]] = []
+        for _ in 0..<20 where saved.isEmpty { sleep(1); saved = strokes(s.id, s.pages[0]) }
+        XCTAssertEqual(saved.count, 1, "the followed drag did not save one stroke")
+        let points = (saved.first?["points"] as? [Any])?.count ?? 0
+        XCTAssertGreaterThan(points, 20, "the followed drag saved a stub of \(points) points")
+    }
+
     /// A touch the bridge followed must not stop later finger swipes from scrolling (issue 69: on the iPad, finger scroll
     /// died after the first Pencil stroke). The simulator has no Pencil, so a finger stands in for it here.
     func testFingerSwipeScrollsAfterAFollowedTouch() {

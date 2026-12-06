@@ -42,7 +42,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         #if DEBUG
         pencil.followsFingers = UserDefaults.standard.bool(forKey: "InkPadBridgeFollowsFingers")
         #endif
-        webView.addGestureRecognizer(pencil)
+        // On the controller's view, not the web view: WebKit's deferring recognizers fail every recognizer installed on or under
+        // the web view as soon as the page answers a touch, so a stroke ended a few frames in with no end (issue 69).
+        view.addGestureRecognizer(pencil)
         #if DEBUG
         // Debug builds only (the page drops native lines while Debug is off): when WebKit's own pan starts and ends.
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(panChanged))
