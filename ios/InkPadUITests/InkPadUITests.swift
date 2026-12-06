@@ -1,6 +1,6 @@
 import XCTest
 
-/// Taps the page with a finger, the way a Pencil-less touch would. The scratch-server check in AGENTS.md then reads
+/// Taps the page with a finger, the way a Pencil-less touch would. The scratch-server check in docs/ios-shell.md then reads
 /// the sheet's ink: a finger tap must not draw (fingers scroll, only the Pencil draws).
 final class InkPadUITests: XCTestCase {
     func testFingerTapOnAPageDrawsNothing() {
