@@ -20,6 +20,7 @@ def _connect(app: App, path: str, origin: str | None = None) -> ClientConnection
     return connect(
         f"ws://127.0.0.1:{app.ws_port}{path}",
         origin=Origin(origin or f"http://127.0.0.1:{app.port}"),
+        additional_headers={"Cookie": app.cookie},
         open_timeout=5,
     )
 
@@ -33,7 +34,7 @@ def _write_marks(app: App, sheet: dict[str, Any], items: list[dict[str, Any]]) -
 
 def _next(ws: ClientConnection) -> Any:
     """The next message that is not a device count or a page list."""
-    while (msg := json.loads(ws.recv(timeout=2)))["type"] in ("count", "pages"):
+    while (msg := json.loads(ws.recv(timeout=2)))["type"] in ("count", "pages", "agent"):
         pass
     return msg
 
@@ -165,7 +166,8 @@ def _stalled(app: App, sheet_id: str) -> socket.socket:
     sock.sendall(
         (
             f"GET /ws?sheet={sheet_id} HTTP/1.1\r\nHost: 127.0.0.1:{app.ws_port}\r\n"
-            f"Origin: http://127.0.0.1:{app.port}\r\nUpgrade: websocket\r\n"
+            f"Origin: http://127.0.0.1:{app.port}\r\nCookie: {app.cookie}\r\n"
+            "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
             "Sec-WebSocket-Version: 13\r\n\r\n"
         ).encode()

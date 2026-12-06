@@ -1,0 +1,85 @@
+"""Members 1 in the browser: the login page, staying logged in, and logging out."""
+
+from collections.abc import Iterator
+
+import pytest
+from playwright.sync_api import Browser, Dialog, Page, expect
+
+from tests.conftest import App
+
+
+@pytest.fixture
+def stranger(browser: Browser, app: App) -> Iterator[Page]:
+    """A device that has never logged in."""
+    context = browser.new_context(
+        viewport={"width": 820, "height": 1180},
+        has_touch=True,
+        base_url=f"http://127.0.0.1:{app.port}",
+    )
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    yield page
+    context.close()
+    assert errors == []
+
+
+def _log_in(page: Page, key: str) -> None:
+    page.get_by_label("Member key").fill(key)
+    page.get_by_role("button", name="Log in").click()
+
+
+def test_a_stranger_sees_only_the_login_page_and_a_wrong_key_says_so(
+    stranger: Page, app: App
+) -> None:
+    app.new_sheet("Private work")
+    stranger.goto("/")
+    expect(stranger.get_by_role("heading", name="Ink Pad")).to_be_visible()
+    expect(stranger.get_by_text("Private work")).to_have_count(0)
+    _log_in(stranger, "abcdefghjkmnpqrstuvwxyz2")
+    expect(stranger.get_by_role("alert")).to_have_text("That key is not right.")
+    expect(stranger.get_by_role("button", name="New sheet")).to_have_count(0)
+
+
+def test_the_right_key_opens_the_page_asked_for_and_stays_logged_in(
+    stranger: Page, app: App
+) -> None:
+    sheet = app.new_sheet("Kept")
+    stranger.goto(f"/#/sheet/{sheet['id']}")
+    _log_in(stranger, app.key)
+    stranger.wait_for_selector(".page[data-ink='loaded'] canvas")
+    expect(stranger.locator("#bar h1")).to_have_text("Kept")
+    stranger.goto("/")
+    stranger.reload()
+    expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
+    cookie = next(c for c in stranger.context.cookies() if c["name"] == "inkpad_session")
+    assert cookie["httpOnly"]
+    assert cookie["sameSite"] == "Strict"
+    assert cookie["expires"] > 0  # Max-Age: kept across restarts, not a session cookie
+
+
+def test_logout_warns_while_ink_waits_then_clears_the_device(stranger: Page, app: App) -> None:
+    stranger.goto("/")
+    _log_in(stranger, app.key)
+    logout = stranger.get_by_role("button", name="Log out")
+    expect(logout).to_be_visible()
+    stranger.evaluate("localStorage.setItem('inkpad:op:aaaaaaaaaaaa:bbbbbbbbbbbb', '{}')")
+    stranger.evaluate("localStorage.setItem('inkpad.penSize', 'thick')")
+    asked: list[str] = []
+
+    def refuse(dialog: Dialog) -> None:
+        asked.append(dialog.message)
+        dialog.dismiss()
+
+    stranger.once("dialog", refuse)
+    logout.click()
+    expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
+    assert len(asked) == 1
+    assert "not reached the server" in asked[0]
+    stranger.once("dialog", lambda dialog: dialog.accept())
+    logout.click()
+    expect(stranger.get_by_label("Member key")).to_be_visible()
+    assert stranger.evaluate("Object.keys(localStorage)") == []
+    assert app.client.get("/api/sheets").status == 200  # other devices stay logged in
+    stranger.reload()
+    expect(stranger.get_by_label("Member key")).to_be_visible()

@@ -9,13 +9,13 @@ import pytest
 from websockets.sync.client import ClientConnection
 
 from tests.conftest import App
-from tests.integration.test_agent import FAKE, KEY, _ask, _connect, _unlock, _wait_not_working
+from tests.integration.test_agent import FAKE, _ask, _connect, _wait_not_working
 from tests.integration.test_agent_make import _note, _run
 
 
 @pytest.fixture
 def agent_app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY, agent_command=FAKE)
+    return start(agent_command=FAKE)
 
 
 def _result(app: App, sheet_id: str, index: int = -1) -> dict[str, Any]:
@@ -25,7 +25,7 @@ def _result(app: App, sheet_id: str, index: int = -1) -> dict[str, Any]:
 
 
 def _ask_wait(app: App, sheet_id: str, body: dict[str, Any]) -> str:
-    assert _ask(app, sheet_id, _unlock(app), body).status == 202
+    assert _ask(app, sheet_id, body).status == 202
     return _wait_not_working(app, sheet_id)
 
 
@@ -58,7 +58,7 @@ def test_a_failed_run_keeps_what_it_printed(
 def test_a_timed_out_run_keeps_what_it_printed(
     start: Callable[..., App], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = start(agent_key=KEY, agent_command=FAKE, agent_timeout=1.0)
+    app = start(agent_command=FAKE, agent_timeout=1.0)
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "Still thinking")
     sheet = app.new_sheet()
     assert _ask_wait(app, sheet["id"], {"kind": "check", "note": "hang"}) == "failed"
@@ -126,7 +126,7 @@ def test_the_socket_carries_the_reply_on_finish_and_on_open(
     with _connect(agent_app, sheet["id"]) as ws:
         first = _messages_until_idle(ws)
         assert first == [{"type": "agent", "state": "idle"}]  # existing shape: no reply field
-        assert _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "make"}).status == 202
+        assert _ask(agent_app, sheet["id"], {"kind": "make"}).status == 202
         seen = _messages_until_idle(ws)
     assert seen[0] == {"type": "agent", "state": "working"}
     final = seen[-1]
@@ -149,7 +149,7 @@ def test_a_new_request_clears_the_last_reply(
     gate = agent_app.data / "gate"
     monkeypatch.setenv("INKPAD_FAKE_GATE", str(gate))
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "")  # the second run prints nothing
-    assert _ask(agent_app, sheet["id"], _unlock(agent_app)).status == 202
+    assert _ask(agent_app, sheet["id"]).status == 202
     assert agent_app.agent.status(sheet["id"]) == ("working", None)
     with _connect(agent_app, sheet["id"]) as ws:  # a device that opens during the run
         assert json.loads(ws.recv(timeout=5))["type"] == "marks"
@@ -220,7 +220,7 @@ def test_a_run_that_ends_after_its_sheet_was_deleted_leaves_no_reply(
     monkeypatch.setenv("INKPAD_FAKE_GATE", str(gate))
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "too late")
     sheet = agent_app.new_sheet()
-    assert _ask(agent_app, sheet["id"], _unlock(agent_app)).status == 202
+    assert _ask(agent_app, sheet["id"]).status == 202
     ran = agent_app.data / "sheets" / sheet["id"] / "ran.json"
     for _ in range(200):  # the fake agent has started and read its request
         if ran.exists():

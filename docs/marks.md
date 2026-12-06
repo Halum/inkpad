@@ -1,6 +1,6 @@
 # Writing marks
 
-Marks are Claude's corrections, shown in bright red over the ink. Write `data/sheets/<sheetId>/marks.json` to a temp file in the same folder (name starting with `.tmp-`), then rename it over `marks.json` so the server never reads a half-written file:
+Marks are Claude's corrections, shown in bright red over the ink. Write `data/spaces/<admin id>/sheets/<sheetId>/marks.json` (the admin's space, see data-layout.md) to a temp file in the same folder (name starting with `.tmp-`), then rename it over `marks.json` so the server never reads a half-written file:
 
 ```json
 { "pages": { "<pageId>": [

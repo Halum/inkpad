@@ -3,15 +3,10 @@
 The list's New sheet sits right of the title.
 """
 
-from collections.abc import Callable
-
-import pytest
 from playwright.sync_api import Page
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
-
-KEY = "an agent key for the toolbar tests"
 
 # The vertical centres of the controls in each of the bar's rows.
 ROW_CENTERS_JS = """
@@ -39,12 +34,6 @@ TEXT_GAP_JS = """
 
 NAME = "A fairly long sheet name for the toolbar"
 WIDE_FONT = '#bar { font-family: "DejaVu Sans", sans-serif !important; letter-spacing: 0.2em; }'
-
-
-@pytest.fixture
-def app(start: Callable[..., App]) -> App:
-    """Sajjad always runs with an agent key, so the bar always holds the Ask Claude button."""
-    return start(agent_key=KEY)
 
 
 def one_line_per_row(page: Page) -> None:

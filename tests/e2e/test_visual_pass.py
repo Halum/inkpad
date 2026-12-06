@@ -4,7 +4,6 @@ A pixel golden would differ per OS and font, so these tests take a real screensh
 (proving it renders) and measure the layout from the DOM instead: the same facts a person sees.
 """
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -52,12 +51,6 @@ VIEWPORT_W = 820  # the e2e page fixture's width
 EDGE = 16  # a dialog keeps at least this much from the screen edge
 
 
-@pytest.fixture
-def app(start: Callable[..., App]) -> App:
-    """Sajjad always runs with an agent key, so every screen shows its Ask Claude controls."""
-    return start(agent_key="an agent key for the visual tests")
-
-
 def gaps(page: Page, selector: str) -> dict[str, Any]:
     return dict(page.evaluate(GAPS_JS, selector))
 
@@ -88,7 +81,7 @@ def test_list_buttons_have_room(page: Page, app: App, tmp_path: Path) -> None:
     open_list(page)
     snap(page, tmp_path, "list")
     bar = gaps(page, "#bar button")
-    assert bar["count"] == 2
+    assert bar["count"] == 3  # Log out, New folder, New sheet
     assert bar["min"] >= 8, bar
     rows = gaps(page, ".sheet .actions button")
     assert rows["count"] >= 4

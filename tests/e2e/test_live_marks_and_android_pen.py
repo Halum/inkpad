@@ -300,7 +300,12 @@ def test_a_dropped_socket_reconnects(page: Page, app: App, ink: Ink) -> None:
     app.live.shutdown()  # what a server restart or Wi-Fi blip looks like to the page
     ink.wait_for(sockets[0].is_closed, timeout=3)
     again = LiveServer(
-        app.live.store, "127.0.0.1", app.ws_port, app.live.allowed, http_port=app.port
+        app.live.store,
+        "127.0.0.1",
+        app.ws_port,
+        app.live.allowed,
+        http_port=app.port,
+        members=app.live.members,
     )
     threading.Thread(target=again.serve_forever, daemon=True).start()
     try:

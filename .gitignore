@@ -1,6 +1,6 @@
 # runtime data (sheets, inbox, trash): personal, never committed
 /data/
-# the agent key and any other local settings: never committed
+# local settings and secrets: never committed
 .env
 .venv
 node_modules

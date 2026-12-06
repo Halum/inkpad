@@ -33,6 +33,7 @@ def open_ws(app: App, sheet: dict[str, Any]) -> Iterator[ClientConnection]:
     with connect(
         f"ws://127.0.0.1:{app.ws_port}/ws?sheet={sheet['id']}",
         origin=Origin(f"http://127.0.0.1:{app.port}"),
+        additional_headers={"Cookie": app.cookie},
         open_timeout=5,
     ) as ws:
         assert recv(ws)["type"] == "marks"  # the first message: registered on the hub
@@ -45,7 +46,7 @@ def recv_any(ws: ClientConnection, timeout: float = 3) -> Any:
 
 def recv(ws: ClientConnection, timeout: float = 3) -> Any:
     """The next message that is not a device count or a page list (sent on join and on change)."""
-    while (msg := recv_any(ws, timeout))["type"] in ("count", "pages"):
+    while (msg := recv_any(ws, timeout))["type"] in ("count", "pages", "agent"):
         pass
     return msg
 
@@ -358,7 +359,8 @@ def test_a_stalled_device_never_holds_up_ops(app: App) -> None:
     raw.sendall(
         (
             f"GET /ws?sheet={sheet['id']} HTTP/1.1\r\nHost: 127.0.0.1:{app.ws_port}\r\n"
-            f"Origin: http://127.0.0.1:{app.port}\r\nUpgrade: websocket\r\n"
+            f"Origin: http://127.0.0.1:{app.port}\r\nCookie: {app.cookie}\r\n"
+            "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
             "Sec-WebSocket-Version: 13\r\n\r\n"
         ).encode()

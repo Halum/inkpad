@@ -170,11 +170,7 @@ class InvalidError(StoreError):
 
 
 class UnauthorizedError(StoreError):
-    """The agent key or device token is missing, wrong or expired."""
-
-
-class DisabledError(StoreError):
-    """The feature is off: no agent key is set."""
+    """No live login session, or a wrong member key."""
 
 
 class CorruptError(StoreError):
@@ -189,10 +185,13 @@ def _new_id() -> str:
     return secrets.token_hex(6)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    """Write temp file, fsync it, rename over path, fsync the directory (survives power loss)."""
+def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    """Write temp file, fsync it, rename over path, fsync the directory (survives power loss).
+    With a mode the file gets it before it takes the path's name."""
     tmp = path.with_name(f".tmp-{secrets.token_hex(6)}")
     with tmp.open("wb") as handle:
+        if mode is not None:
+            os.fchmod(handle.fileno(), mode)
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
@@ -260,8 +259,10 @@ class Store:
         pdftoppm: str | None = None,
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
+        debug: Path | None = None,
     ) -> None:
         self.data = data.resolve()
+        self.debug = debug.resolve() if debug else self.data / "debug"  # global, not per space
         self.sheets = self.data / "sheets"
         self.trash = self.data / "trash"
         self.inbox = self.data / "inbox"
@@ -521,7 +522,7 @@ class Store:
         if not isinstance(body.get("started", ""), str) or not _valid_flags(flags):
             raise InvalidError("started must be a string and flags a list of at most 50 flags")
         keep = DEBUG_FLAGS_KEEP if flags else DEBUG_KEEP
-        folder = self.data / "debug" / "flags" if flags else self.data / "debug"
+        folder = self.debug / "flags" if flags else self.debug
         with self._lock:
             folder.mkdir(parents=True, exist_ok=True)
             name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + ".json"

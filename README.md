@@ -6,7 +6,8 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 
 ## Features
 
-- Sheets of A4 pages, blank or made from a PDF or image dropped into `data/inbox/`
+- Sheets of A4 pages, blank or made from a PDF or image dropped into the inbox (`data/spaces/<admin id>/inbox/`)
+- Locked behind a member key: a stranger who reaches the server sees only a login page; each device types the key once and stays logged in for 90 days after its last use, and Log out (in the list's bar) clears the device
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
 - Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
@@ -14,7 +15,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
-- Ask Claude: a button per page and one per sheet starts a check on the server (behind an agent key you set), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page
+- Ask Claude: a button per page and one per sheet starts a check on the server (any logged-in device may ask), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page
 - Audio for listening practice: a small player placed anywhere on a page, with play, pause, skip 5 seconds and stop
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
 - Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
@@ -55,9 +56,12 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_DATA` | `./data` | data folder |
 | `INKPAD_HOST` | 0.0.0.0 | address to bind |
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
-| `INKPAD_AGENT_KEY` | none | turns on Ask Claude (at least 16 characters); also read from a `.env` file in the working directory (git-ignored). The server's `claude` must stay signed in; for a long-lived server run `claude setup-token` |
-| `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command a request starts; the prompt is its last argument |
+| `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The server's `claude` must stay signed in; for a long-lived server run `claude setup-token` |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
+
+## Log in
+
+On the first start the server makes you the admin member and writes your key, 24 characters, to `data/first-admin-key.txt` (readable only by the server's user; the log only names the file). Open the site and type the key; the file is deleted at that first login. Each device asks once and then stays logged in. Lost the key, or want every device logged out? On the server run `.venv/bin/python -m inkpad.members replace-admin-key` (it works while the server runs) and it prints a new key once. Upgrading from a release without login: the first start moves your sheets, folders, order, trash and inbox into the admin's space under `data/spaces/`, so take a tarball of `data/` first.
 
 ## Open it on the iPad
 
@@ -86,12 +90,12 @@ then `INKPAD_ALLOWED_HOSTS=ink.example.com ./run`.
 
 ## Security
 
-There is no login. Anyone who can reach the server can read, write and delete every sheet. The server refuses foreign Host headers (DNS rebinding) and cross-site WebSocket connections, caps socket counts and message sizes, and never deletes data (deleting moves it to `data/trash/`), but access control is up to you: keep it on a private network such as a tailnet, or put an authenticating proxy (for example Cloudflare Access) in front of a public name.
+Everything is behind a login: without a session every page address shows the login page, the API and files answer 401 and the WebSocket handshake is refused. Keys are 24 random characters and only their hash is stored; sessions are stored as hashes too, in an HttpOnly, SameSite=Strict cookie (Secure on the HTTPS names in `INKPAD_ALLOWED_HOSTS`). A wrong key waits a quarter of a second before its answer; with about 119 bits per key guessing is hopeless, and no attempt ever blocks another, so a flood of guesses cannot lock you out. The server also refuses foreign Host headers (DNS rebinding) and cross-site WebSocket connections, caps socket counts and message sizes, and never deletes data (deleting moves it to the trash).
 
 ## Check a page (for Claude or any checker)
 
-1. Read `data/sheets/<sheetId>/<pageId>.png`: the background plus the handwriting, without marks.
-2. Write `data/sheets/<sheetId>/marks.json` (write a `.tmp-` file in the same folder, then rename it over), for example:
+1. Read `data/spaces/<admin id>/sheets/<sheetId>/<pageId>.png`: the background plus the handwriting, without marks.
+2. Write `data/spaces/<admin id>/sheets/<sheetId>/marks.json` (write a `.tmp-` file in the same folder, then rename it over), for example:
 
 ```json
 { "pages": { "<pageId>": [

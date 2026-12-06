@@ -1,4 +1,4 @@
-"""Ask Claude from the page: key dialog, both controls, the working glow on every device."""
+"""Ask Claude from the page: both controls, the working glow on every device."""
 
 import json
 import sys
@@ -10,11 +10,9 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from tests.conftest import App
-from tests.e2e.conftest import CANVAS_RED_JS, Ink
+from tests.e2e.conftest import CANVAS_RED_JS, Ink, log_in
 
-KEY = "an agent key for the browser tests"
 FAKE = [sys.executable, str(Path(__file__).parent.parent / "fixtures" / "fake_agent.py")]
-STORED = "inkpad:agent-token"
 BAR_BOXES_JS = """
 [...document.querySelectorAll('#bar .row > *')].map((e) => {
   const r = e.getBoundingClientRect();
@@ -27,7 +25,7 @@ GLOW_ANIMATION_JS = "getComputedStyle(document.getElementById('glow')).animation
 
 @pytest.fixture
 def app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY, agent_command=FAKE)
+    return start(agent_command=FAKE)
 
 
 @pytest.fixture
@@ -44,12 +42,6 @@ def _footer_ask(page: Page, nth: int = 0) -> Any:
 
 def _bar_ask(page: Page) -> Any:
     return page.locator("#bar").get_by_role("button", name="Ask Claude about this sheet")
-
-
-def _unlock(page: Page, key: str = KEY) -> None:
-    dialog = page.get_by_role("dialog")
-    dialog.get_by_label("Agent key").fill(key)
-    dialog.get_by_role("button", name="Unlock").click()
 
 
 def _send(page: Page, kind: str = "check", note: str = "") -> None:
@@ -75,56 +67,6 @@ def _requests(app: App, sheet: dict[str, Any]) -> list[dict[str, Any]]:
     return [json.loads(p.read_text()) for p in files]
 
 
-def test_first_press_asks_for_the_key_and_a_wrong_key_says_so(
-    page: Page, app: App, ink: Ink, gate: Path
-) -> None:
-    ink.open_sheet(app.new_sheet())
-    _footer_ask(page).click()
-    _send(page)
-    dialog = page.get_by_role("dialog")
-    expect(dialog).to_be_visible()
-    _unlock(page, "not the key")
-    expect(dialog.get_by_role("alert")).to_have_text("That key is not right.")
-    expect(dialog).to_be_visible()
-    assert page.evaluate(f"localStorage.getItem('{STORED}')") is None
-
-
-def test_the_right_key_stores_a_token_and_starts_the_check(
-    page: Page, app: App, ink: Ink, gate: Path
-) -> None:
-    sheet = app.new_sheet()
-    ink.open_sheet(sheet)
-    _footer_ask(page).click()
-    _send(page)
-    _unlock(page)
-    expect(page.get_by_role("dialog")).to_be_hidden()
-    assert len(page.evaluate(f"localStorage.getItem('{STORED}')")) == 64
-    expect(_footer_ask(page)).to_be_disabled()
-    gate.write_text("go")
-    expect(_footer_ask(page)).to_be_enabled()
-    assert [r["kind"] for r in _requests(app, sheet)] == ["check"]
-    # The next press needs no key: the stored token is enough.
-    gate.unlink()
-    _footer_ask(page).click()
-    _send(page)
-    expect(page.get_by_role("dialog")).to_be_hidden()
-    expect(_footer_ask(page)).to_be_disabled()
-    gate.write_text("go")
-    expect(_footer_ask(page)).to_be_enabled()
-    assert len(_requests(app, sheet)) == 2
-
-
-def test_a_token_the_server_does_not_know_asks_for_the_key_again(
-    page: Page, app: App, ink: Ink, gate: Path
-) -> None:
-    ink.open_sheet(app.new_sheet())
-    page.evaluate(f"localStorage.setItem('{STORED}', '{'0' * 64}')")
-    _footer_ask(page).click()
-    _send(page)
-    expect(page.get_by_role("dialog")).to_be_visible()
-    assert page.evaluate(f"localStorage.getItem('{STORED}')") is None
-
-
 def test_the_page_control_names_its_page_and_the_toolbar_control_the_sheet(
     page: Page, app: App, ink: Ink, gate: Path
 ) -> None:
@@ -132,7 +74,6 @@ def test_the_page_control_names_its_page_and_the_toolbar_control_the_sheet(
     expect(_footer_ask(page, 1)).to_have_accessible_name("Ask Claude about page 2")
     _footer_ask(page, 1).click()
     _send(page)
-    _unlock(page)
     expect(_footer_ask(page, 1)).to_be_disabled()
     gate.write_text("go")
     expect(_footer_ask(page, 1)).to_be_enabled()
@@ -156,7 +97,6 @@ def test_while_working_every_control_on_every_device_is_off_and_the_glow_shows(
     before = page.evaluate(BAR_BOXES_JS)
     _footer_ask(page).click()
     _send(page)
-    _unlock(page)
     for device in (page, other.page):
         expect(device.locator("#glow")).to_be_visible()
         expect(_bar_ask(device)).to_be_disabled()
@@ -197,6 +137,7 @@ def test_nothing_moves_when_the_socket_reports_the_agent_state(
     deaf = browser.new_context(
         viewport={"width": 820, "height": 1180}, base_url=f"http://127.0.0.1:{app.port}"
     )
+    log_in(deaf, app)
     try:
         silent = deaf.new_page()
         silent.add_init_script(NO_SOCKET_JS)  # never connects, so no agent message ever arrives
@@ -221,12 +162,12 @@ def test_reduced_motion_gets_a_static_glow(
         base_url=f"http://127.0.0.1:{app.port}",
         reduced_motion="reduce",
     )
+    log_in(context, app)
     quiet = context.new_page()
     quiet.goto(f"/#/sheet/{sheet['id']}")
     ink.open_sheet(sheet)
     _footer_ask(ink.page).click()
     _send(ink.page)
-    _unlock(ink.page)
     expect(quiet.locator("#glow")).to_be_visible()
     assert quiet.evaluate(GLOW_ANIMATION_JS) == "none"
     assert ink.page.evaluate(GLOW_ANIMATION_JS) != "none"
@@ -243,7 +184,6 @@ def test_a_failed_run_says_so_and_the_button_works_again(
     other.open_sheet(sheet)
     _footer_ask(page).click()
     _send(page)
-    _unlock(page)
     for device in (page, other.page):
         expect(device.get_by_role("alert")).to_contain_text("could not be processed")
         expect(device.locator("#glow")).to_be_hidden()
@@ -269,13 +209,9 @@ def test_the_dialog_offers_check_make_and_update_and_sends_the_choice_with_the_n
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()
     assert not (app.data / "sheets" / sheet["id"] / "requests").exists()  # cancelled: nothing sent
-    for first, (kind, note) in enumerate(
-        (("update", "make page 2 a vocabulary list"), ("make", "ten pages of verbs"))
-    ):
+    for kind, note in (("update", "make page 2 a vocabulary list"), ("make", "ten pages of verbs")):
         _footer_ask(page, 1).click()
         _send(page, kind, note)
-        if first == 0:  # no token yet: the key comes after the request
-            _unlock(page)
         expect(_footer_ask(page, 1)).to_be_disabled()  # the run holds at the gate
         gate.write_text("go")
         expect(_footer_ask(page, 1)).to_be_enabled()
@@ -301,7 +237,6 @@ def test_a_make_adds_pages_that_show_up_without_a_reload(
     expect(page.locator(".caption")).to_have_count(1)
     _footer_ask(page).click()
     _send(page, "make", "changes:" + str(changes))
-    _unlock(page)
     gate.write_text("go")
     expect(page.locator(".caption")).to_have_count(2, timeout=10000)
 
@@ -321,8 +256,6 @@ def test_a_replaced_background_shows_on_an_open_page_without_a_reload(
         )
         _footer_ask(page).click()
         _send(page, "update", "changes:" + str(changes))
-        if not shown:
-            _unlock(page)
         expect(_footer_ask(page)).to_be_disabled()
         gate.write_text("go")
         expect(_footer_ask(page)).to_be_enabled()

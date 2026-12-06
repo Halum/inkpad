@@ -9,7 +9,7 @@ from playwright.sync_api import Browser, Page
 
 from inkpad.store import stroke_id
 from tests.conftest import App
-from tests.e2e.conftest import Ink
+from tests.e2e.conftest import Ink, log_in
 from tests.e2e.test_live_ink import INK_AT_JS, shows
 
 STROKE_A = [[100, 300], [400, 320], [700, 300]]
@@ -108,6 +108,7 @@ def test_a_stroke_written_offline_survives_a_reload_and_reaches_b_once(
         has_touch=True,
         base_url=f"http://127.0.0.1:{app.port}",
     )
+    log_in(context, app)
     other = Ink(context.new_page(), app)
     ink.open_sheet(sheet)
     other.open_sheet(sheet)

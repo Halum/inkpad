@@ -12,11 +12,9 @@ from tests.e2e.conftest import Ink
 from tests.e2e.test_ask_claude import (
     BAR_BOXES_JS,
     FAKE,
-    KEY,
     _bar_ask,
     _footer_ask,
     _send,
-    _unlock,
 )
 
 SEEN = "inkpad:agent-reply-seen:"
@@ -27,7 +25,7 @@ SCROLLS_JS = f"{TEXT_JS}.scrollHeight > {TEXT_JS}.clientHeight"
 
 @pytest.fixture
 def app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY, agent_command=FAKE)
+    return start(agent_command=FAKE)
 
 
 @pytest.fixture
@@ -41,13 +39,11 @@ def _panel(page: Page) -> Locator:
     return page.get_by_role("region", name="Reply from Claude")
 
 
-def _ask(page: Page, kind: str = "check", unlock: bool = False) -> None:
+def _ask(page: Page, kind: str = "check", footer: bool = False) -> None:
     # the panel may cover the footer button, so only the first request uses it
-    button = _footer_ask(page) if unlock else _bar_ask(page)
+    button = _footer_ask(page) if footer else _bar_ask(page)
     button.click()
     _send(page, kind)
-    if unlock:
-        _unlock(page)
 
 
 def _sheet_with_reply(
@@ -60,7 +56,7 @@ def _sheet_with_reply(
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", text)
     sheet = app.new_sheet()
     ink.open_sheet(sheet)
-    _ask(page, unlock=True)
+    _ask(page, footer=True)
     expect(_panel(page)).to_be_visible()
     return sheet
 
@@ -71,7 +67,7 @@ def test_a_reply_shows_the_panel_with_its_text_kind_and_line_breaks(
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "<b>Alles</b> gut.\nZweite Zeile.")
     ink.open_sheet(app.new_sheet())
     before = page.evaluate(BAR_BOXES_JS)
-    _ask(page, "check", unlock=True)
+    _ask(page, "check", footer=True)
     panel = _panel(page)
     expect(panel).to_be_visible()
     expect(panel.get_by_role("heading", name="Claude")).to_be_visible()
@@ -125,7 +121,7 @@ def test_it_hides_while_claude_works_and_when_leaving_the_sheet(
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "Antwort.")
     sheet = app.new_sheet()
     ink.open_sheet(sheet)
-    _ask(page, unlock=True)
+    _ask(page, footer=True)
     expect(page.locator("#glow")).to_be_visible()
     expect(_panel(page)).to_be_hidden()  # working
     gate.write_text("go")
@@ -146,7 +142,7 @@ def test_a_failed_run_with_a_reply_shows_both(
     monkeypatch.setenv("INKPAD_FAKE_FAIL", "1")
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "Ich habe es nicht geschafft.")
     ink.open_sheet(app.new_sheet())
-    _ask(page, unlock=True)
+    _ask(page, footer=True)
     expect(page.get_by_role("alert")).to_contain_text("could not be processed")
     expect(_panel(page)).to_contain_text("Ich habe es nicht geschafft.")
     note = page.get_by_role("alert").bounding_box()

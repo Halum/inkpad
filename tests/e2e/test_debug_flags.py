@@ -10,7 +10,7 @@ from playwright.sync_api import Page, Route, expect
 from tests.conftest import App
 from tests.e2e.conftest import Ink
 from tests.e2e.test_agent_reply import _ask, _panel
-from tests.e2e.test_ask_claude import FAKE, KEY
+from tests.e2e.test_ask_claude import FAKE
 from tests.e2e.test_debug_mode import BOXES_JS
 
 STROKE = [[100, 300], [300, 320], [500, 340]]
@@ -61,12 +61,12 @@ FLAG_JS = """
 
 @pytest.fixture
 def app(start: Callable[..., App]) -> App:
-    # an agent key on, so a Claude reply panel can be shown in the same app
-    return start(agent_key=KEY, agent_command=FAKE)
+    # the fake agent, so a Claude reply panel can be shown in the same app
+    return start(agent_command=FAKE)
 
 
 def flag_files(app: App) -> list[Any]:
-    folder = app.data / "debug" / "flags"
+    folder = app.root / "debug" / "flags"
     return sorted(folder.glob("*.json")) if folder.exists() else []
 
 
@@ -159,7 +159,7 @@ def test_a_flag_uploads_its_window_after_10_seconds(page: Page, app: App, ink: I
     assert saved["viewport"] == {"w": 820, "h": 1180}
     assert all(flag["t"] - 30000 <= e["t"] <= flag["t"] + 10000 for e in saved["log"])
     expect(page.locator("#debug")).to_contain_text("Flag 1 saved")
-    assert list((app.data / "debug").glob("*.json")) == []  # nothing in the plain folder
+    assert list((app.root / "debug").glob("*.json")) == []  # nothing in the plain folder
 
 
 def test_three_waiting_flags_leave_in_one_file_when_the_page_goes_away(
@@ -232,7 +232,7 @@ def test_flag_stays_clickable_above_a_claude_reply(
 ) -> None:
     monkeypatch.setenv("INKPAD_FAKE_STDOUT", "Alles gut.\n" * 40)
     ink.open_sheet(app.new_sheet())
-    _ask(page, unlock=True)
+    _ask(page, footer=True)
     reply = _panel(page)
     expect(reply).to_be_visible()
     page.get_by_role("button", name="Debug", exact=True).click()
