@@ -39,7 +39,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         view.addSubview(webView)
 
         pencil.webView = webView
+        #if DEBUG
+        pencil.followsFingers = UserDefaults.standard.bool(forKey: "InkPadBridgeFollowsFingers")
+        #endif
         webView.addGestureRecognizer(pencil)
+        // Debug log only (the page drops native lines while Debug is off): when WebKit's own pan starts and ends.
+        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(panChanged))
 
         var text = Bundle.main.object(forInfoDictionaryKey: "InkPadURL") as? String ?? ""
         #if DEBUG
@@ -59,8 +64,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         let sender = message.frameInfo.securityOrigin
         let senderOrigin = "\(sender.protocol)://\(sender.host):\(sender.port != 0 ? sender.port : (sender.protocol == "https" ? 443 : 80))"
         guard message.frameInfo.isMainFrame, senderOrigin == origin else { return }
-        guard let body = message.body as? [String: Any], body["type"] as? String == "pages",
-              let list = body["rects"] as? [[String: Double]] else { return }
+        guard let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "probe" { probe(); return }
+        guard body["type"] as? String == "pages", let list = body["rects"] as? [[String: Double]] else { return }
         func rects(_ list: [[String: Double]]) -> [CGRect] {
             list.compactMap { r in
                 guard let x = r["x"], let y = r["y"], let w = r["w"], let h = r["h"] else { return nil }
@@ -68,6 +74,42 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             }
         }
         pencil.pageRects = rects(list)
+    }
+
+    // Issue 69: finger scroll died now and then in the shell. The page asks for this probe while Debug is on, when a finger
+    // has moved 30 px on a page; the line shows whether the web view's pan started and which recognizer holds the touch.
+    private static func name(_ s: UIGestureRecognizer.State) -> String {
+        switch s {
+        case .possible: return "possible"
+        case .began: return "began"
+        case .changed: return "changed"
+        case .ended: return "ended"
+        case .cancelled: return "cancelled"
+        case .failed: return "failed"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private func probe() {
+        let scroll = webView.scrollView
+        let pan = scroll.panGestureRecognizer
+        var busy: [String] = []
+        func walk(_ v: UIView) {
+            for g in v.gestureRecognizers ?? [] where g.state != .possible || !g.isEnabled {
+                busy.append("\(type(of: g)):\(Self.name(g.state))\(g.isEnabled ? "" : ",disabled")")
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(webView)
+        let line = "native probe: pan=\(Self.name(pan.state))\(pan.isEnabled ? "" : ",disabled") scrollEnabled=\(scroll.isScrollEnabled) "
+            + "pencil=\(Self.name(pencil.state))\(pencil.following ? ",following" : "") others=[\(busy.joined(separator: " "))]"
+        callPage(webView, "log(\(jsString(line)))")
+    }
+
+    @objc private func panChanged(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .began || pan.state == .ended || pan.state == .cancelled {
+            callPage(webView, "log(\(jsString("native pan \(Self.name(pan.state))")))")
+        }
     }
 
     // The page asks with alert(), confirm() and prompt() (delete a page or sheet, rename, new folder). WKWebView shows

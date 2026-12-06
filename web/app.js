@@ -1390,6 +1390,28 @@ document.addEventListener("lostpointercapture", penLifted, true);
 
 if (nativeHandler) {
   const post = (/** @type {unknown} */ m) => nativeHandler.postMessage(m);
+  // Issue 69: finger scroll died now and then in the shell. While Debug is on, a finger that has moved 30 px on a page
+  // asks native to log its gesture state (the web view's pan, our recognizer), once per touch.
+  /** @type {Map<number, number[] | null>} touch id -> start point, null once probed */
+  const probeFrom = new Map();
+  document.addEventListener("touchstart", (e) => {
+    for (const t of Array.from(e.changedTouches ?? [])) {
+      const finger = !("touchType" in t) || t.touchType !== "stylus";
+      if (debugOn && finger && t.target instanceof Element && t.target.closest(".page")) probeFrom.set(t.identifier, [t.clientX, t.clientY]);
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener("touchmove", (e) => {
+    for (const t of Array.from(e.changedTouches ?? [])) {
+      const from = probeFrom.get(t.identifier);
+      if (!from || Math.hypot(t.clientX - (from[0] ?? 0), t.clientY - (from[1] ?? 0)) < 30) continue;
+      probeFrom.set(t.identifier, null);
+      post({ type: "probe" });
+    }
+  }, { capture: true, passive: true });
+  for (const type of ["touchend", "touchcancel"])
+    document.addEventListener(type, (e) => {
+      for (const t of Array.from(/** @type {TouchEvent} */ (e).changedTouches ?? [])) probeFrom.delete(t.identifier);
+    }, { capture: true, passive: true });
   const CONTROLS = NATIVE_CONTROLS;
   const SILENT_MS = 1000; // a native stroke with no call for this long is taken as cancelled (the native side sends heartbeats)
   /** @type {Element | null} the page element the native stroke started on */

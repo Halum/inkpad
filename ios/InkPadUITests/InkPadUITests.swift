@@ -6,6 +6,8 @@ import XCTest
 final class InkPadUITests: XCTestCase {
     let server = ProcessInfo.processInfo.environment["INKPAD_SERVER"] ?? "http://127.0.0.1:18000"
     let audioSheet = ProcessInfo.processInfo.environment["INKPAD_AUDIO_SHEET"] ?? ""
+    /// The scratch server's data folder (the simulator shares the Mac's file system).
+    let data = ProcessInfo.processInfo.environment["INKPAD_DATA"] ?? ""
 
     override func setUp() { continueAfterFailure = false }
 
@@ -95,6 +97,17 @@ final class InkPadUITests: XCTestCase {
         web.swipeUp()
         sleep(1)
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll with Debug on")
+        // issue 69: the swipe left a native probe and the web view's pan in the debug log (Flag saves it on the scratch server)
+        tap(web, "Flag")
+        let flags = URL(fileURLWithPath: data).appendingPathComponent("debug/flags")
+        var saved = ""
+        for _ in 0..<30 where !(saved.contains("native probe: pan=") && saved.contains("native pan began")) {
+            sleep(1)
+            let files = (try? FileManager.default.contentsOfDirectory(at: flags, includingPropertiesForKeys: nil)) ?? []
+            saved = files.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined()
+        }
+        XCTAssertTrue(saved.contains("native probe: pan="), "no native probe in the saved debug log")
+        XCTAssertTrue(saved.contains("native pan began"), "no native pan in the saved debug log")
         tap(web, "Debug") // and off again
         let again = caption.frame.minY
         web.swipeUp()
@@ -114,6 +127,27 @@ final class InkPadUITests: XCTestCase {
         web.swipeUp()
         sleep(1)
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a tap on a control")
+    }
+
+    /// A touch the bridge followed must not stop later finger swipes from scrolling (issue 69: on the iPad, finger scroll
+    /// died after the first Pencil stroke). The simulator has no Pencil, so a finger stands in for it here.
+    func testFingerSwipeScrollsAfterAFollowedTouch() {
+        let s = newSheet("ScrollAfterPencil", pages: 3)
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
+        sleep(1)
+        sleep(1)
+        sleep(1)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() // followed by the bridge, like a Pencil stroke
+        sleep(1)
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a followed touch")
     }
 
     func testPinchZoomsAPage() {
@@ -283,6 +317,7 @@ final class InkPadUITests: XCTestCase {
         let field = alert.textFields.firstMatch
         field.tap()
         field.clearAndType("Neu Name")
+        XCTAssertEqual(field.value as? String, "Neu Name", "the prompt field holds another text (autocorrect?)")
         alert.buttons["OK"].tap()
         XCTAssertTrue(link(web, startingWith: "Neu Name").waitForExistence(timeout: 15))
     }

@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 PORT=${SIM_PORT:-18000}
 WS_PORT=${SIM_WS_PORT:-18001}
-DEVICE=${SIM_DEVICE:-iPad Pro 11-inch (M5)}
+DEVICE=${SIM_DEVICE:-iPad Pro 11-inch (M1)}
 DATA=$(mktemp -d)
 # a key makes the Ask Claude controls appear; no agent command ever runs in these tests
 INKPAD_PORT=$PORT INKPAD_WS_PORT=$WS_PORT INKPAD_DATA=$DATA INKPAD_HOST=127.0.0.1 INKPAD_AGENT_KEY=simulator-test-key-0123456789 ./run &
@@ -20,6 +20,6 @@ PAGE=$(ls "$DATA/sheets/$ID" | sed -n 's/\.ink\.json$//p;s/\.png$//p' | head -1)
 cp tests/fixtures/tone.mp3 "$DATA/sheets/$ID/audio-a00000000001.mp3"
 printf '{"items":[{"id":"a00000000001","page":"%s","x":300,"y":400}]}' "$PAGE" > "$DATA/sheets/$ID/.tmp-audio.json"
 mv "$DATA/sheets/$ID/.tmp-audio.json" "$DATA/sheets/$ID/audio.json"
-export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID"
+export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID" TEST_RUNNER_INKPAD_DATA="$DATA"
 xcodebuild test -project ios/InkPad.xcodeproj -scheme InkPadUITests -sdk iphonesimulator \
   -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO "$@"

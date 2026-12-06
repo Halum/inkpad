@@ -2,11 +2,11 @@ import UIKit
 import WebKit
 
 /// Calls into the page. The page ignores these when it has no native path.
-private func callPage(_ webView: WKWebView?, _ js: String) {
+func callPage(_ webView: WKWebView?, _ js: String) {
     webView?.evaluateJavaScript("window.inkpadNative && window.inkpadNative." + js, completionHandler: nil)
 }
 
-private func jsString(_ s: String) -> String {
+func jsString(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
 }
 
@@ -23,10 +23,20 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private let slack: CGFloat = 32
 
     private var touch: UITouch?
+    /// A Pencil touch is being followed (for the debug probe).
+    var following: Bool { touch != nil }
     private var pending: [[CGFloat]] = []
     private var link: CADisplayLink?
     private var lastSend = CACurrentMediaTime()
     private var observer: NSObjectProtocol?
+    #if DEBUG
+    /// UI tests only (-InkPadBridgeFollowsFingers YES): the simulator has no Pencil, so the first finger touch stands in for one.
+    var followsFingers = false {
+        didSet { allowedTouchTypes = [UITouch.TouchType.pencil, .direct].filter { $0 == .pencil || followsFingers }.map { NSNumber(value: $0.rawValue) } }
+    }
+    #else
+    let followsFingers = false
+    #endif
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -83,7 +93,7 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let t = touches.first(where: { $0.type == .pencil }) else { return }
+        guard let t = touches.first(where: { $0.type == .pencil || followsFingers }) else { return }
         end("cancel", "native pencil cancelled: a new touch began before the old one ended")
         let first = sample(t)
         let at = CGPoint(x: first[0], y: first[1])
@@ -95,6 +105,9 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
             return
         }
         touch = t
+        #if DEBUG
+        if t.type != .pencil { followsFingers = false } // one stand-in only, later fingers scroll
+        #endif
         callPage(webView, "log(\(jsString("native pencil began followed")))")
         callPage(webView, "pen('down', \(points([first])))")
         lastSend = CACurrentMediaTime()

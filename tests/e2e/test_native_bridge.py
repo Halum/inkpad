@@ -309,3 +309,42 @@ def test_the_page_hiding_ends_a_native_stroke(page: Page, ink: Ink, sheet: dict[
     ink.wait_strokes(sheet, 1)
     page.wait_for_timeout(700)
     assert page.evaluate(FINGER_JS) is False
+
+
+SWIPE_JS = """
+([dys]) => {
+  const el = document.querySelector('.page canvas');
+  const r = el.getBoundingClientRect();
+  const touch = (type, dy) => {
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    const t = {
+      identifier: 5, touchType: 'direct', target: el, force: 0, radiusX: 21, radiusY: 21,
+      clientX: r.left + 200, clientY: r.top + 400 - dy,
+    };
+    Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [t] });
+    Object.defineProperty(e, 'changedTouches', { value: [t] });
+    el.dispatchEvent(e);
+  };
+  touch('touchstart', 0);
+  for (const dy of dys) touch('touchmove', dy);
+  touch('touchend', dys.at(-1));
+}
+"""
+
+
+def _probes(page: Page) -> int:
+    return sum(1 for m in page.evaluate("window.__posted") if m.get("type") == "probe")
+
+
+def test_a_finger_swipe_on_a_page_asks_native_for_one_probe_while_debug_is_on(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    """Issue 69: finger scroll died now and then in the shell; native logs gestures mid-swipe."""
+    native_sheet(page, ink, sheet)
+    page.evaluate(SWIPE_JS, [[10, 40, 80]])
+    assert _probes(page) == 0  # Debug off: nothing
+    page.get_by_role("button", name="Debug").click()
+    page.evaluate(SWIPE_JS, [[10, 20]])
+    assert _probes(page) == 0  # a short move: no probe
+    page.evaluate(SWIPE_JS, [[10, 40, 80]])
+    assert _probes(page) == 1  # once per touch, when it has moved 30 px
