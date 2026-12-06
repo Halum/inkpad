@@ -9,7 +9,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Sheets of A4 pages, blank or made from a PDF or image dropped into `data/inbox/`
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
-- Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink
+- Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
 - Folders, one level deep: drag a sheet by its handle into a folder or to a new place in the list, or use its Move button
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket

@@ -20,6 +20,13 @@ COLORS = {
 FONT = (
     Path(__file__).parent / "fonts" / "DejaVuSans.ttf"
 )  # has ä ö ü ß; Pillow's own font draws boxes
+BENGALI_FONT = Path(__file__).parent / "fonts" / "NotoSansBengali-Regular.ttf"  # DejaVu has none
+# A Bengali run: the Bengali block and the dandas, with joiners kept only inside a run. The page's
+# @font-face unicode-range (web/app.css) lists the same characters, so canvas and PNG agree.
+BENGALI = r"\u0980-\u09ff\u0964\u0965"  # the Bengali block and the dandas
+# A run holds the spaces between its words too, so a Bengali sentence is one layout
+BENGALI_RUN = re.compile(rf"([{BENGALI}](?:[{BENGALI}\u200c\u200d ]*[{BENGALI}])?)")
+MAX_RUNS = 64  # each run is its own layout; a line with more is drawn in one font (render cost)
 LAYOUT_COLORS = {
     "black": "#111111",
     "grey": "#808080",
@@ -36,9 +43,34 @@ RECOLOR_MAX_OFF = 48  # RGB distance a pixel may lie from the white to from line
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 
 
-@lru_cache(maxsize=16)
-def _font(size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(str(FONT), size)
+@lru_cache(maxsize=64)
+def _font(size: int, path: Path = FONT) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(path), size)
+
+
+def _text(
+    pen: ImageDraw.ImageDraw,
+    xy: tuple[float, float],
+    text: str,
+    fill: str | tuple[int, int, int, int],
+    size: int,
+) -> None:
+    """One line, baseline-left: Bengali runs in Noto Sans Bengali, the rest in DejaVu Sans.
+
+    Each run is laid out on its own (Raqm shapes conjuncts and vowel signs when Pillow has it).
+    A line of more than MAX_RUNS runs, which only text that flips script every few letters
+    reaches, is drawn whole in DejaVu Sans (its Bengali as boxes in the PNG): one layout, not
+    hundreds, on the shared render worker.
+    """
+    parts = BENGALI_RUN.split(text)  # odd parts are the Bengali runs
+    runs = [(run, BENGALI_FONT if i % 2 else FONT) for i, run in enumerate(parts) if run]
+    if len(runs) > MAX_RUNS:
+        runs = [(text, FONT)]  # ponytail: DejaVu is the cheapest layout; the text stays in ink.json
+    x, y = xy
+    for run, path in runs:
+        font = _font(size, path)
+        pen.text((x, y), run, fill=fill, font=font, anchor="ls")
+        x += font.getlength(run)
 
 
 def _pressure(raw: float) -> float:
@@ -138,12 +170,8 @@ def draw_page(
     for stroke in strokes:
         color = COLORS[stroke["color"]]
         if stroke.get("kind") == "text":  # a typed answer: baseline-left, in drawing order
-            pen.text(
-                at((stroke["x"], stroke["y"])),
-                stroke["text"],
-                fill=color,
-                font=_font(SCALE * stroke["size"]),
-                anchor="ls",
+            _text(
+                pen, at((stroke["x"], stroke["y"])), stroke["text"], color, SCALE * stroke["size"]
             )
             continue
         pts = stroke["points"]
@@ -173,8 +201,7 @@ def draw_layout(
         color = layout_color(item.get("color", "black")) or "#111111"
         match item["kind"]:
             case "text":
-                font = ImageFont.truetype(str(FONT), item["size"])
-                pen.text((item["x"], item["y"]), item["text"], fill=color, font=font, anchor="ls")
+                _text(pen, (item["x"], item["y"]), item["text"], color, item["size"])
             case "line":
                 pen.line(
                     [tuple(p) for p in item["points"]],
