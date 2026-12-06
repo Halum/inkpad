@@ -56,12 +56,6 @@ final class InkPadUITests: XCTestCase {
     }
 
     /// A control by its accessible name, whatever its role (a button with aria-pressed is exposed as a toggle).
-    /// A swipe up on the right edge of the page, clear of the debug panel at the bottom left.
-    func swipeRight(_ web: XCUIElement) {
-        web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.75))
-            .press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.2)))
-    }
-
     func el(_ web: XCUIElement, _ name: String) -> XCUIElement {
         web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
     }

@@ -19,8 +19,8 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     weak var webView: WKWebView?
     /// The page elements on screen, in the web view's coordinates (reported by the page).
     var pageRects: [CGRect] = []
-    /// Controls that sit over pages (toolbar, audio bar, panels). A Pencil touch on one is left to WebKit so it clicks.
-    var holes: [CGRect] = []
+    /// How far outside a page rectangle a Pencil touch is still followed, so rectangles that lag a scroll or zoom by a frame lose no stroke.
+    private let slack: CGFloat = 32
 
     private var touch: UITouch?
     private var pending: [[CGFloat]] = []
@@ -87,8 +87,11 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
         end("cancel", "native pencil cancelled: a new touch began before the old one ended")
         let first = sample(t)
         let at = CGPoint(x: first[0], y: first[1])
-        guard webView != nil, pageRects.contains(where: { $0.contains(at) }), !holes.contains(where: { $0.contains(at) }) else {
-            callPage(webView, "log(\(jsString("native pencil began outside a page or on a control, not followed")))")
+        // The page is the judge of controls and dialogs (it ignores a down that lands on one, and then leaves WebKit the touch);
+        // native only skips touches far from every page, and follows all of them before the first report.
+        guard webView != nil, pageRects.isEmpty || pageRects.contains(where: { $0.insetBy(dx: -slack, dy: -slack).contains(at) }) else {
+            callPage(webView, "log(\(jsString("native pencil began outside a page, not followed")))")
+            state = .failed // not ours: stay out of the way instead of staying possible
             return
         }
         touch = t

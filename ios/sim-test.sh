@@ -11,7 +11,7 @@ DATA=$(mktemp -d)
 # a key makes the Ask Claude controls appear; no agent command ever runs in these tests
 INKPAD_PORT=$PORT INKPAD_WS_PORT=$WS_PORT INKPAD_DATA=$DATA INKPAD_HOST=127.0.0.1 INKPAD_AGENT_KEY=simulator-test-key-0123456789 ./run &
 SERVER=$!
-trap 'kill $SERVER 2>/dev/null' EXIT
+trap 'kill $SERVER 2>/dev/null; rm -r "$DATA"' EXIT
 until curl -sf "http://127.0.0.1:$PORT/api/config" >/dev/null; do sleep 0.5; done
 # a sheet with an audio item for the audio test
 ID=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"Audio"}' "http://127.0.0.1:$PORT/api/sheets" | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')

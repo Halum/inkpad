@@ -1416,7 +1416,8 @@ if (nativeHandler) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") cancelNative();
   });
-  window.addEventListener("pagehide", cancelNative);  const vv = window.visualViewport;
+  window.addEventListener("pagehide", cancelNative);
+  const vv = window.visualViewport;
   // The native side works in the web view's own coordinates: the visual viewport, which a pinch zoom shifts and scales.
   const toClient = (/** @type {number} */ x, /** @type {number} */ y) => [(x / (vv?.scale || 1)) + (vv?.offsetLeft ?? 0), (y / (vv?.scale || 1)) + (vv?.offsetTop ?? 0)];
   const fire = (/** @type {string} */ type, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ pressure, /** @type {Element | null} */ target = nativeEl) => {

@@ -68,7 +68,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             }
         }
         pencil.pageRects = rects(list)
-        pencil.holes = rects(body["holes"] as? [[String: Double]] ?? [])
     }
 
     // The page asks with alert(), confirm() and prompt() (delete a page or sheet, rename, new folder). WKWebView shows
