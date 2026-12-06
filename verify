@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 export TZ=UTC CI=true
 PY=.venv/bin/python
 
+echo "== pre-commit guard installed"
+[ "$(git config core.hooksPath || true)" = .githooks ] || { git config core.hooksPath .githooks && echo "installed core.hooksPath=.githooks"; }
+
 echo "== node version matches .nvmrc"
 want="$(cat .nvmrc)"
 node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo none; }

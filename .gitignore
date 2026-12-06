@@ -12,8 +12,12 @@ __pycache__/
 .worktrees/
 .DS_Store
 
+# local guard terms (one per line), see .githooks/guard.sh
+.personal-terms
+
 # iOS shell: personal build settings and build output
 ios/Local.xcconfig
-ios/build/
+ios/build*/
+DerivedData/
 *.xcuserstate
 xcuserdata/
