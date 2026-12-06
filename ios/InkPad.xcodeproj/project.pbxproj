@@ -11,6 +11,7 @@
 		B00000000000000000000002 /* WebShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002; };
 		B00000000000000000000003 /* PencilRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003; };
 		B00000000000000000000004 /* InkPadUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000007; };
+		B00000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000009; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -32,6 +33,7 @@
 		F00000000000000000000006 /* InkPad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = InkPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00000000000000000000007 /* InkPadUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkPadUITests.swift; sourceTree = "<group>"; };
 		F00000000000000000000008 /* InkPadUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InkPadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -77,6 +79,7 @@
 				F00000000000000000000002 /* WebShell.swift */,
 				F00000000000000000000003 /* PencilRecognizer.swift */,
 				F00000000000000000000004 /* Info.plist */,
+				F00000000000000000000009 /* Assets.xcassets */,
 			);
 			path = InkPad;
 			sourceTree = "<group>";
@@ -170,6 +173,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B00000000000000000000005 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -242,6 +246,7 @@
 		C00000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -259,6 +264,7 @@
 		C00000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;

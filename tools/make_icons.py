@@ -1,4 +1,4 @@
-"""Draws the Ink Pad install icons and favicon into web/.
+"""Draws the Ink Pad install icons and favicon into web/, and the iPad shell's app icon into ios/.
 
 Run: .venv/bin/python tools/make_icons.py
 
@@ -11,7 +11,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-WEB = Path(__file__).resolve().parent.parent / "web"
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+APPICON = ROOT / "ios" / "InkPad" / "Assets.xcassets" / "AppIcon.appiconset"
 INK = (28, 36, 48)  # --text in app.css
 PAPER = (255, 255, 255)
 PEN = (26, 79, 214)  # --accent in app.css
@@ -52,6 +54,7 @@ def main() -> None:
     draw_icon(180, 0.54).save(icons / "apple-touch-icon.png")
     draw_icon(32, 0.62).save(icons / "favicon-32.png")
     draw_icon(48, 0.62).save(WEB / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
+    draw_icon(1024, 0.54).save(APPICON / "AppIcon.png")  # drawn at 1024, not upscaled; opaque RGB
 
 
 if __name__ == "__main__":
