@@ -39,7 +39,7 @@ def draw_icon(side: int, sheet_width: float) -> Image.Image:
         for t in (i / 60 for i in range(61))
     ]
     draw.line(points, fill=PEN, width=round(stroke), joint="curve")
-    for x, y in (points[0], points[-1]):  # round pen ends
+    for x, y in points:  # round pen at every point: round ends and no notch at line joints
         radius = stroke / 2
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=PEN)
     return image.resize((side, side), Image.Resampling.LANCZOS)
