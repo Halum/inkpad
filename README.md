@@ -116,3 +116,5 @@ npm install
 ```
 
 `./verify` runs ruff, ruff format, mypy --strict, `tsc --noEmit`, and the integration and end-to-end tests (WebKit and Chromium) with at least 80% coverage. CI runs the same script on every push.
+
+A pre-commit guard (`.githooks/`, installed by `./verify` or with `git config core.hooksPath .githooks`) refuses a commit that stages a build folder (`ios/build*/`, `DerivedData/`), a `.mobileprovision`, `.p12` or `.cer` file, a new `.xcconfig` file (or `Local.xcconfig`; the tracked `Shared.xcconfig` may change), more than 200 files, a file over 1 MB, a secret (gitleaks, `brew install gitleaks`), or a term listed in the git-ignored `.personal-terms` file (one term per line). It prints the rule that fired; for a reviewed exception commit with `git commit --no-verify`. CI runs gitleaks over the full history and the same path and size rules on the pushed range.
