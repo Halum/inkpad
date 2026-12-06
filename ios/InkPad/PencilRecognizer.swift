@@ -84,6 +84,9 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     /// The one end of a followed touch: the last points, then up or cancel, then the log line.
     private func end(_ phase: String, _ message: String) {
         guard touch != nil else { return }
+        #if DEBUG
+        if touch?.type != .pencil { followsFingers = false } // one stand-in only, later fingers scroll
+        #endif
         touch = nil
         link?.invalidate()
         link = nil
@@ -105,9 +108,6 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
             return
         }
         touch = t
-        #if DEBUG
-        if t.type != .pencil { followsFingers = false } // one stand-in only, later fingers scroll
-        #endif
         callPage(webView, "log(\(jsString("native pencil began followed")))")
         callPage(webView, "pen('down', \(points([first])))")
         lastSend = CACurrentMediaTime()
@@ -128,11 +128,15 @@ final class PencilRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
         guard let t = touch, touches.contains(t) else { return }
         for c in event.coalescedTouches(for: t) ?? [t] { pending.append(sample(c)) }
         end("up", "native pencil ended")
+        // Issue 69: left possible with no touches, UIKit does not always reset it, and WebKit's pan then waits on it:
+        // finger scroll died until something else reset it. Failing ends it at once.
+        state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let t = touch, touches.contains(t) else { return }
         end("cancel", "native pencil cancelled by the system")
+        state = .failed // as in touchesEnded
     }
 
     /// UIKit resets a recognizer that stays possible once its touches are gone; a touch still held here lost its end.

@@ -140,8 +140,6 @@ final class InkPadUITests: XCTestCase {
         let caption = pageCaption(web, 2, of: 3)
         XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
         sleep(1)
-        sleep(1)
-        sleep(1)
         web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() // followed by the bridge, like a Pencil stroke
         sleep(1)
         let before = caption.frame.minY
@@ -318,7 +316,15 @@ final class InkPadUITests: XCTestCase {
         field.tap()
         field.clearAndType("Neu Name")
         XCTAssertEqual(field.value as? String, "Neu Name", "the prompt field holds another text (autocorrect?)")
+        // the alert slides up while the keyboard appears: a tap at its old place misses OK
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
+        var frame = CGRect.null
+        for _ in 0..<20 where alert.frame != frame {
+            frame = alert.frame
+            usleep(300_000)
+        }
         alert.buttons["OK"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10), "OK did not close the prompt")
         XCTAssertTrue(link(web, startingWith: "Neu Name").waitForExistence(timeout: 15))
     }
 

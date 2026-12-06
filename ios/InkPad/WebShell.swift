@@ -43,8 +43,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         pencil.followsFingers = UserDefaults.standard.bool(forKey: "InkPadBridgeFollowsFingers")
         #endif
         webView.addGestureRecognizer(pencil)
-        // Debug log only (the page drops native lines while Debug is off): when WebKit's own pan starts and ends.
+        #if DEBUG
+        // Debug builds only (the page drops native lines while Debug is off): when WebKit's own pan starts and ends.
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(panChanged))
+        #endif
 
         var text = Bundle.main.object(forInfoDictionaryKey: "InkPadURL") as? String ?? ""
         #if DEBUG
