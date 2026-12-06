@@ -1724,7 +1724,7 @@ function fontSettled(state) {
   if (current) for (const p of current.pages) redraw(current, p);
 }
 Promise.all([document.fonts.load(textFont(32)), document.fonts.load(textFont(32), "ক")]).then(
-  ([faces]) => fontSettled(faces.length ? "ready" : "failed"),
+  ([latin, bengali]) => fontSettled(latin.length && bengali.length ? "ready" : "failed"),
   () => fontSettled("failed"),
 );
 

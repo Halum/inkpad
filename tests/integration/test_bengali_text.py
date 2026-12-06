@@ -10,7 +10,7 @@ from tests.integration.test_ops import ack, open_ws, send
 from tests.integration.test_render import wait_png
 from tests.integration.test_text_items import text_item
 
-BENGALI_FONT = "/fonts/NotoSansBengali-Regular.ttf"
+BENGALI_URL = "/fonts/NotoSansBengali-Regular.ttf"
 
 
 def layout(text: str) -> Image.Image:
@@ -40,6 +40,16 @@ def test_latin_and_german_in_a_mixed_line_keep_their_font() -> None:
     assert mixed.crop((0, 0, edge, 200)).tobytes() == alone.crop((0, 0, edge, 200)).tobytes()
 
 
+def test_a_line_of_many_script_runs_is_drawn_in_one_font() -> None:
+    # each run is its own layout; past 16 runs the whole line is one DejaVu layout, Bengali as boxes
+    many = "Gut " + "{} a " * 9  # 19 runs, 12 Latin letters against 9 Bengali
+    assert layout(many.format(*"ক" * 9)).tobytes() == layout(many.format(*"খ" * 9)).tobytes()
+    few = "Gut " + "{} a " * 7  # 15 runs: each in its own font
+    assert layout(few.format(*"ক" * 7)).tobytes() != layout(few.format(*"খ" * 7)).tobytes()
+    words = "Gut = " + "{}ল " * 20 + "(gut)"  # 20 Bengali words are one run with their spaces
+    assert layout(words.format(*"ক" * 20)).tobytes() != layout(words.format(*"খ" * 20)).tobytes()
+
+
 def test_typed_bengali_in_the_page_png_is_glyphs_not_boxes(app: App) -> None:
     sheet = app.new_sheet()
     page = sheet["pages"][0]["id"]
@@ -52,11 +62,11 @@ def test_typed_bengali_in_the_page_png_is_glyphs_not_boxes(app: App) -> None:
 
 
 def test_the_bengali_font_is_served_as_font_ttf(app: App) -> None:
-    got = app.client.get(BENGALI_FONT)
+    got = app.client.get(BENGALI_URL)
     assert got.status == 200
     assert got.headers["content-type"] == "font/ttf"
     assert got.body[:4] == b"\x00\x01\x00\x00"  # a TrueType file
-    assert app.client.get("/fonts/OFL.txt").status == 404
+    assert app.client.get("/fonts/LICENSE_NOTO_BENGALI").status == 404
 
 
 def test_the_agent_prompt_says_bengali_draws(start: Callable[..., App]) -> None:
