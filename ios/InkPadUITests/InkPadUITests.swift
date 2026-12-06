@@ -1,6 +1,6 @@
 import XCTest
 
-/// The shell's test matrix (AGENTS.md, ios section): every finger and tap feature of the web app, inside the app,
+/// The shell's test matrix (docs/ios-shell.md): every finger and tap feature of the web app, inside the app,
 /// against a scratch server (ios/sim-test.sh starts it and passes its address). Pencil strokes cannot be simulated
 /// here; tests/e2e/test_native_bridge.py covers them.
 final class InkPadUITests: XCTestCase {
