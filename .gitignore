@@ -15,5 +15,6 @@ __pycache__/
 # iOS shell: personal build settings and build output
 ios/Local.xcconfig
 ios/build/
+ios/build-device/
 *.xcuserstate
 xcuserdata/
