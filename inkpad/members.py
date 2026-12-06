@@ -25,7 +25,6 @@ from typing import NamedTuple
 
 from inkpad.store import (
     Json,
-    TooManyError,
     UnauthorizedError,
     _atomic_write,
     _dump,
@@ -39,7 +38,6 @@ ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no i, l, o, 0 or 1: easy to read
 KEY_LENGTH = 24
 SESSION_SECONDS = 90 * 24 * 3600
 REFRESH_SECONDS = 3600  # a session's expiry is moved on at most once an hour
-MAX_DELAY = 5.0  # longest wait imposed on a login attempt after wrong keys
 REGISTRY = "members.json"
 SESSIONS = "sessions.json"
 LOCK = "members.lock"
@@ -47,6 +45,7 @@ FIRST_KEY = "first-admin-key.txt"
 SPACES = "spaces"
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
+PRIVATE = 0o600  # the registry and the sessions hold only hashes, still for the server's user only
 
 
 class Session(NamedTuple):
@@ -93,7 +92,7 @@ def _sessions(root: Path) -> dict[str, Json]:
 
 
 def _write_sessions(root: Path, sessions: dict[str, Json]) -> None:
-    _atomic_write(root / SESSIONS, _dump({"sessions": sessions}))
+    _atomic_write(root / SESSIONS, _dump({"sessions": sessions}), PRIVATE)
 
 
 def claude_projects(environ: Mapping[str, str]) -> Path:
@@ -144,7 +143,7 @@ def setup(root: Path, environ: Mapping[str, str] = os.environ) -> str | None:
         finally:
             os.close(fd)
         admin = {"id": member_id, "name": "Admin", "admin": True, "keyHash": _hash(key)}
-        _atomic_write(root / REGISTRY, _dump({"members": [admin]}))
+        _atomic_write(root / REGISTRY, _dump({"members": [admin]}), PRIVATE)
         return key
 
 
@@ -166,7 +165,7 @@ def replace_key(root: Path, member_id: str | None = None) -> str:
             raise LookupError("no such member")
         key = new_key()
         member["keyHash"] = _hash(key)
-        _atomic_write(root / REGISTRY, _dump({"members": members}))
+        _atomic_write(root / REGISTRY, _dump({"members": members}), PRIVATE)
         sessions = {h: s for h, s in _sessions(root).items() if s.get("member") != member["id"]}
         _write_sessions(root, sessions)
         return key
@@ -183,41 +182,29 @@ class Members:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.root = root.resolve()
-        self.fail_delay = fail_delay  # first wait after a wrong key; it doubles per failure
+        self.fail_delay = fail_delay  # how long a wrong key waits before its answer
         self.clock = clock
         self._lock = threading.Lock()
-        self._logging_in = threading.Lock()  # one attempt at a time; another one gets 429
-        self._failures = 0  # wrong keys in a row, from any address
         self._stamp: tuple[int, int] | None = None
         self._cache: dict[str, Json] = {}
         for tmp in self.root.glob(".tmp-*"):  # a write cut off by a crash
             tmp.unlink(missing_ok=True)
 
     def login(self, key: object) -> str:
-        """A new session token for a member's key; wrong keys are answered ever more slowly.
-
-        An attempt that arrives while another is in progress (waiting out its delay) is refused
-        at once, so a flood of guesses cannot queue up and lock real members out for minutes.
-        """
-        if not self._logging_in.acquire(blocking=False):
-            raise TooManyError("another login attempt is in progress, try again in a moment")
-        try:
-            if self._failures:
-                time.sleep(min(self.fail_delay * 2 ** min(self._failures - 1, 6), MAX_DELAY))
-            given = _hash(key.strip().lower()) if isinstance(key, str) else ""
-            with _locked(self.root):
-                member = next(
-                    (
-                        m
-                        for m in _members(self.root)
-                        if hmac.compare_digest(given, str(m.get("keyHash", "")))
-                    ),
-                    None,
-                )
-                if member is None:
-                    self._failures += 1
-                    raise UnauthorizedError("wrong key")
-                self._failures = 0
+        """A new session token for a member's key. A wrong key waits a short fixed delay on its own
+        thread, outside any shared lock, so no attempt ever blocks another: a flood of guesses
+        cannot lock real members out, and with about 119 bits per key guessing stays hopeless."""
+        given = _hash(key.strip().lower()) if isinstance(key, str) else ""
+        with _locked(self.root):
+            member = next(
+                (
+                    m
+                    for m in _members(self.root)
+                    if hmac.compare_digest(given, str(m.get("keyHash", "")))
+                ),
+                None,
+            )
+            if member is not None:
                 token = secrets.token_hex(32)
                 now = self.clock()
                 sessions = self._live(_sessions(self.root), now)
@@ -229,9 +216,9 @@ class Members:
                 self._save(sessions)
                 if member.get("admin"):
                     (self.root / FIRST_KEY).unlink(missing_ok=True)
-            return token
-        finally:
-            self._logging_in.release()
+                return token
+        time.sleep(self.fail_delay)
+        raise UnauthorizedError("wrong key")
 
     def session(self, token: str | None) -> Session | None:
         """The member of a live session; its expiry moves 90 days on, at most once an hour."""

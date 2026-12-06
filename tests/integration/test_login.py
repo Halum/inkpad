@@ -14,11 +14,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from websockets.exceptions import InvalidStatus
-from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin
 
-from inkpad.members import setup
+from inkpad.members import replace_key, setup
 from inkpad.store import Store
 from tests.conftest import ROOT_DIR, App, Client
 
@@ -40,6 +40,11 @@ def _token(set_cookie: str) -> str:
     match = re.match(r"inkpad_session=([0-9a-f]+);", set_cookie)
     assert match, set_cookie
     return match[1]
+
+
+def _read_until_closed(ws: ClientConnection) -> None:
+    while True:
+        ws.recv(timeout=5)
 
 
 def _as(app: App, token: str) -> Client:
@@ -134,28 +139,37 @@ def test_keys_are_24_unambiguous_characters_and_only_their_hash_is_kept(app: App
     assert hashlib.sha256(app.key.encode()).hexdigest() in registry
 
 
-def test_wrong_keys_wait_longer_and_a_second_attempt_meanwhile_gets_429(
+def test_a_wrong_key_waits_and_a_flood_of_them_never_locks_the_right_key_out(
     start: Callable[..., App],
 ) -> None:
-    app = start(login_fail_delay=0.3)
-    assert _login(app, "x" * 24)[0] == 401  # first wrong key: no wait yet
-    results: dict[str, int] = {}
-
-    def slow() -> None:
-        results["first"] = _login(app, "y" * 24)[0]
-
-    waiting = threading.Thread(target=slow)
+    app = start(login_fail_delay=0.25)
     began = time.monotonic()
-    waiting.start()
-    time.sleep(0.1)
-    assert _login(app, app.key)[0] == 429  # refused at once, even the right key
-    waiting.join()
-    assert results["first"] == 401
-    assert time.monotonic() - began >= 0.3
-    began = time.monotonic()
-    assert _login(app, "z" * 24)[0] == 401
-    assert time.monotonic() - began >= 0.6  # doubled
-    assert _login(app, app.key)[0] == 200
+    assert _login(app, "x" * 24)[0] == 401
+    assert time.monotonic() - began >= 0.25
+    stop = threading.Event()
+    wrong: list[int] = []
+
+    def flood() -> None:
+        while not stop.is_set():
+            wrong.append(_login(app, "y" * 24)[0])
+
+    attackers = [threading.Thread(target=flood) for _ in range(3)]
+    for thread in attackers:
+        thread.start()
+    try:
+        time.sleep(0.5)
+        for _ in range(3):  # the right key gets in at once, every time, during the flood
+            began = time.monotonic()
+            status, set_cookie = _login(app, app.key)
+            assert status == 200
+            assert time.monotonic() - began < 2
+            assert _as(app, _token(set_cookie)).get("/api/sheets").status == 200
+    finally:
+        stop.set()
+        for thread in attackers:
+            thread.join()
+    assert wrong
+    assert set(wrong) == {401}
 
 
 def test_a_session_is_extended_on_use_at_most_once_an_hour(start: Callable[..., App]) -> None:
@@ -249,6 +263,35 @@ def test_the_first_start_moves_the_data_into_the_admin_space(
 
 
 # -- replacing the admin key from the terminal ---------------------------------------------------
+
+
+def test_a_replaced_key_closes_the_open_sockets_with_4401(app: App) -> None:
+    sheet = app.new_sheet()
+    with connect(
+        f"ws://127.0.0.1:{app.ws_port}/ws?sheet={sheet['id']}",
+        origin=Origin(f"http://127.0.0.1:{app.port}"),
+        additional_headers={"Cookie": app.cookie},
+        open_timeout=5,
+    ) as ws:
+        assert json.loads(ws.recv(timeout=5))["type"] == "marks"
+        replace_key(app.root)
+        with pytest.raises(ConnectionClosed) as closed:
+            _read_until_closed(ws)
+    assert closed.value.rcvd is not None
+    assert closed.value.rcvd.code == 4401
+
+
+def test_the_registry_and_sessions_are_readable_only_by_the_server_user(app: App) -> None:
+    for name in ("members.json", "sessions.json"):
+        assert stat.S_IMODE((app.root / name).stat().st_mode) == 0o600, name
+
+
+def test_an_encoded_dot_dot_under_icons_gets_the_login_page(app: App) -> None:
+    for path in ("/icons/..%2Findex.html", "/icons/..%2Fapp.js", "/icons/%2e%2e/app.js"):
+        reply = app.anon.get(path)
+        assert reply.status == 200, path
+        assert b'id="login"' in reply.body, path
+    assert app.anon.get("/icons/icon-192.png").headers["content-type"] == "image/png"
 
 
 def test_the_terminal_replaces_the_admin_key_while_the_server_runs(app: App) -> None:

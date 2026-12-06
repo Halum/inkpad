@@ -7,6 +7,7 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import socket
 import threading
@@ -26,7 +27,6 @@ from inkpad.store import (
     NotFoundError,
     Store,
     StoreError,
-    TooManyError,
     UnauthorizedError,
     parse_json,
 )
@@ -344,7 +344,7 @@ def make_handler(
                 session = members.session(ctx.token)
                 if session and session.refreshed:  # the browser keeps it 90 more days
                     ctx.cookie = session_cookie(ctx.token or "", SESSION_SECONDS, _secure())
-                if session is None and not self._open(method, path):
+                if session is None and not self._open(method, posixpath.normpath(unquote(path))):
                     if method == "GET" and not path.startswith(LOCKED_PREFIXES):
                         self._login_page()
                     else:
@@ -422,8 +422,6 @@ def make_handler(
                 self._json(400, {"error": str(exc)})
             except UnauthorizedError as exc:
                 self._json(401, {"error": str(exc)})
-            except TooManyError as exc:
-                self._json(429, {"error": str(exc)})
             except StoreError as exc:
                 log.error("store error on %s %s: %s", method, path, exc)  # noqa: TRY400
                 self._json(500, {"error": str(exc)})

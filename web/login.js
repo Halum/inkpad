@@ -9,7 +9,6 @@ const error = /** @type {HTMLElement} */ (form.querySelector("[role=alert]"));
 /** @param {number} status */
 function why(status) {
   if (status === 401) return "That key is not right.";
-  if (status === 429) return "Another login is being checked. Wait a moment and try again.";
   return "Could not log in" + (status ? " (" + status + ")" : "") + ". Try again.";
 }
 

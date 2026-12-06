@@ -25,7 +25,7 @@ The whole site is behind a member key; the admin is the only member for now. Log
 curl -s -c "$JAR" -X POST -H 'Content-Type: application/json' -d '{"key":"<member key>"}' $API/api/login
 ```
 
-Ask the user for the key and do not save it anywhere; the cookie jar holds only the session. Files under `$SPACE` need no login when you work on the server machine. A wrong key is answered more slowly each time; a 429 means another attempt is being checked, so wait a second.
+Ask the user for the key and do not save it anywhere; the cookie jar holds only the session. Files under `$SPACE` need no login when you work on the server machine. A wrong key answers 401 after a quarter of a second.
 
 Replace the admin key (lost, or to log every admin device out) on the server machine, also while the server runs; it prints the new key once, for the user, and ends every admin session:
 

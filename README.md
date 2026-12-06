@@ -90,7 +90,7 @@ then `INKPAD_ALLOWED_HOSTS=ink.example.com ./run`.
 
 ## Security
 
-Everything is behind a login: without a session every page address shows the login page, the API and files answer 401 and the WebSocket handshake is refused. Keys are 24 random characters and only their hash is stored; sessions are stored as hashes too, in an HttpOnly, SameSite=Strict cookie (Secure on the HTTPS names in `INKPAD_ALLOWED_HOSTS`). Wrong keys are answered ever more slowly, one attempt at a time, and an attempt that arrives meanwhile gets 429. The server also refuses foreign Host headers (DNS rebinding) and cross-site WebSocket connections, caps socket counts and message sizes, and never deletes data (deleting moves it to the trash).
+Everything is behind a login: without a session every page address shows the login page, the API and files answer 401 and the WebSocket handshake is refused. Keys are 24 random characters and only their hash is stored; sessions are stored as hashes too, in an HttpOnly, SameSite=Strict cookie (Secure on the HTTPS names in `INKPAD_ALLOWED_HOSTS`). A wrong key waits a quarter of a second before its answer; with about 119 bits per key guessing is hopeless, and no attempt ever blocks another, so a flood of guesses cannot lock you out. The server also refuses foreign Host headers (DNS rebinding) and cross-site WebSocket connections, caps socket counts and message sizes, and never deletes data (deleting moves it to the trash).
 
 ## Check a page (for Claude or any checker)
 

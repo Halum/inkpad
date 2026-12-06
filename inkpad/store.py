@@ -173,10 +173,6 @@ class UnauthorizedError(StoreError):
     """No live login session, or a wrong member key."""
 
 
-class TooManyError(StoreError):
-    """Refused at once rather than queued: another login attempt is in progress."""
-
-
 class CorruptError(StoreError):
     """A stored file is damaged; surfaced as a loud 500, never papered over."""
 
@@ -189,10 +185,13 @@ def _new_id() -> str:
     return secrets.token_hex(6)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    """Write temp file, fsync it, rename over path, fsync the directory (survives power loss)."""
+def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    """Write temp file, fsync it, rename over path, fsync the directory (survives power loss).
+    With a mode the file gets it before it takes the path's name."""
     tmp = path.with_name(f".tmp-{secrets.token_hex(6)}")
     with tmp.open("wb") as handle:
+        if mode is not None:
+            os.fchmod(handle.fileno(), mode)
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
