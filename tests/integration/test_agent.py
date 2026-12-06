@@ -205,6 +205,23 @@ def test_a_check_is_recorded_and_answered_with_marks(agent_app: App) -> None:
     assert result["exit"] == 0
 
 
+def test_marks_the_server_renames_after_a_good_run_reach_a_device_over_the_socket(
+    agent_app: App,
+) -> None:
+    sheet = agent_app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    with _connect(agent_app, sheet["id"]) as ws:
+        reply = _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check", "page": page})
+        assert reply.status == 202
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            msg = json.loads(ws.recv(timeout=10))
+            if msg["type"] == "marks" and msg["marks"].get(page):
+                assert msg["marks"][page][0]["text"] == "checked"
+                return
+    pytest.fail("the marks never reached the device")
+
+
 def test_a_failed_run_leaves_its_temp_marks_unapplied(agent_app: App) -> None:
     sheet = agent_app.new_sheet()
     reply = _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check", "note": "failafter"})
@@ -226,6 +243,8 @@ def test_a_stale_temp_marks_file_is_not_applied_by_a_later_run_that_writes_none(
     _ask(agent_app, sheet["id"], token, {"kind": "check", "note": "quiet"})
     assert _wait_not_working(agent_app, sheet["id"]) == "idle"
     assert not (folder / "marks.json").exists()
+    (stale,) = (folder / "requests").glob("*.stale.tmp-marks.json")  # set aside, not deleted
+    assert json.loads(stale.read_text()) == {"pages": {}}
 
 
 def test_the_prompt_names_the_sheet_instructions_only_when_they_exist(agent_app: App) -> None:

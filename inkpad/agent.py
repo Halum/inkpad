@@ -326,7 +326,7 @@ class Agent:
                 f" {refusal}. Correct it this time."
             )
         lines += [
-            "Make your changes only as a changes file in this folder (changes.json), in the format",
+            "Make your changes only as a changes file, in the format",
             '{"ops": [{"op": "add_page", "after": "<pageId>", "layout": [...]},'
             ' {"op": "set_background", "page": "<pageId>", "layout": [...]},'
             ' {"op": "draw_on", "page": "<pageId>", "layout": [...]},'
@@ -359,7 +359,7 @@ class Agent:
             ANSWER_LINE,
             "If one op is invalid the whole file is refused and nothing changes, so check it.",
             "Write it to .tmp-changes.json in this folder with the Edit tool; the server then"
-            " reads it as changes.json. You have no shell: run no command.",
+            " applies it. That is the only file name you use. You have no shell: run no command.",
             "Write nothing else. Never write ink (the writer's pen strokes) or page PNGs, and do"
             " not edit marks.json.",
         ]
