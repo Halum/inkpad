@@ -15,7 +15,8 @@ from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
 from inkpad.agent import Agent
-from inkpad.server import host_allowed, host_only
+from inkpad.members import Members
+from inkpad.server import host_allowed, host_only, session_token
 from inkpad.store import (
     ID_RE,
     InvalidError,
@@ -40,7 +41,10 @@ DRAW_BURST = 30  # a short burst above the rate is fine
 Stamp = tuple[int, int] | None  # (mtime_ns, inode) of a watched file, None when absent
 
 
-class Member:
+LOGGED_OUT = 4401  # close code: the session ended; the page reloads into the login page
+
+
+class Subscriber:
     """One open socket: its own queue and sender thread, so a slow device delays nobody else."""
 
     def __init__(self, conn: ServerConnection) -> None:
@@ -51,6 +55,7 @@ class Member:
         self._cond = threading.Condition()
         self._overflow = False
         self._closing = False
+        self._close_code = 1000
         self._stopped = False
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -82,10 +87,11 @@ class Member:
                 self._out.append((text, draw))
             self._cond.notify()
 
-    def finish(self) -> None:
-        """Send what is queued, then close the socket."""
+    def finish(self, code: int = 1000) -> None:
+        """Send what is queued, then close the socket with the code."""
         with self._cond:
             self._closing = True
+            self._close_code = code
             self._cond.notify()
         self._thread.join(timeout=10)
 
@@ -106,7 +112,7 @@ class Member:
                         code = 0
                         text = self._out.popleft()[0]
                     elif self._closing:
-                        code = 1000
+                        code = self._close_code
                     else:
                         return
                 if code:
@@ -126,15 +132,17 @@ class LiveServer:
         allowed: frozenset[str],
         http_port: int = 0,
         *,
+        members: Members,
         agent: Agent | None = None,
     ) -> None:
         self.store = store
-        self.agent = agent if agent and agent.enabled else None
+        self.members = members
+        self.agent = agent
         if self.agent:
             self.agent.listener = self._agent_changed
         self.allowed = allowed
         self.http_port = http_port  # the page's own port, for the Origin check
-        self._hub: dict[str, set[Member]] = {}
+        self._hub: dict[str, set[Subscriber]] = {}
         self._hub_lock = threading.Lock()  # taken inside the store lock, never the other way
         self.server: Server = serve(
             self._handle,
@@ -161,6 +169,8 @@ class LiveServer:
         if host is None or origin is None or not host_allowed(host, self.allowed):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if not self._origin_ok(origin, host):
+            return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
+        if not self.members.valid(session_token(request.headers.get("Cookie"))):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if len(self.server.connections) >= MAX_CONNECTIONS:
             return conn.respond(HTTPStatus.SERVICE_UNAVAILABLE, "too many connections\n")
@@ -202,13 +212,14 @@ class LiveServer:
 
     def _handle(self, conn: ServerConnection) -> None:
         """Blocking here only ever delays this one client; websockets logs any crash."""
+        token = session_token(conn.request.headers.get("Cookie")) if conn.request else None
         url = urlsplit(conn.request.path if conn.request else "")
         sheets = parse_qs(url.query).get("sheet", [])
         if url.path not in ("/ws", "/ws/") or len(sheets) != 1 or not ID_RE.fullmatch(sheets[0]):
             conn.close(1008, "expected /ws?sheet=<id>")
             return
         with contextlib.suppress(ConnectionClosed):  # the client left: nothing to log
-            self._serve(conn, sheets[0])
+            self._serve(conn, sheets[0], token)
 
     def _pages(self, sheet_id: str) -> list[Json] | None:
         try:
@@ -216,7 +227,7 @@ class LiveServer:
         except StoreError:
             return None  # deleted or damaged: the marks check says which
 
-    def _push_pages(self, member: Member, sheet_id: str, seen: dict[str, Any]) -> None:
+    def _push_pages(self, sub: Subscriber, sheet_id: str, seen: dict[str, Any]) -> None:
         """Send `pages` when the sheet's page list differs from the last one this device got."""
         stamp = self._stamp(sheet_id, "sheet.json")
         if stamp == seen["stamp"]:
@@ -225,7 +236,7 @@ class LiveServer:
         listed = self._pages(sheet_id)
         if listed is not None and listed != seen["pages"]:
             seen["pages"] = listed
-            member.put(json.dumps({"type": "pages", "pages": listed}))
+            sub.put(json.dumps({"type": "pages", "pages": listed}))
 
     @staticmethod
     def _agent_message(state: str, reply: Json | None) -> str:
@@ -236,35 +247,43 @@ class LiveServer:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
         text = self._agent_message(state, reply)
         with self._hub_lock:
-            for member in self._hub.get(sheet_id, ()):
-                member.put(text)
+            for sub in self._hub.get(sheet_id, ()):
+                sub.put(text)
 
     def _announce(self, sheet_id: str) -> None:
         """Tell every device on the sheet how many connections are open; hub lock held."""
-        members = self._hub.get(sheet_id, set())
-        text = json.dumps({"type": "count", "count": len(members)})
-        for member in members:
-            member.put(text)
+        subs = self._hub.get(sheet_id, set())
+        text = json.dumps({"type": "count", "count": len(subs)})
+        for sub in subs:
+            sub.put(text)
 
-    def _serve(self, conn: ServerConnection, sheet_id: str) -> None:
+    def _join(
+        self, sheet_id: str, sub: Subscriber, first: Json | None, pages: list[Json] | None
+    ) -> None:
+        """Register the device and send what it must know first; registered before the first
+        message, so no op falls in between."""
+        with self._hub_lock:
+            self._hub.setdefault(sheet_id, set()).add(sub)
+            if first is not None:
+                sub.put(json.dumps(first))
+            if first == {"type": "gone"}:
+                return
+            if pages is not None:
+                sub.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
+            if self.agent:
+                sub.put(self._agent_message(*self.agent.status(sheet_id)))
+            self._announce(sheet_id)
+
+    def _serve(self, conn: ServerConnection, sheet_id: str, token: str | None) -> None:
         stamp = self._stamp(sheet_id)  # before reading, so a change in between is pushed again
         pages = self._pages(sheet_id)
         seen = {"stamp": self._stamp(sheet_id, "sheet.json"), "pages": pages}
         first = self._marks(sheet_id)
-        member = Member(conn)
-        with self._hub_lock:  # registered before the first message, so no op falls in between
-            self._hub.setdefault(sheet_id, set()).add(member)
-            if first is not None:
-                member.put(json.dumps(first))
-            if pages is not None and first != {"type": "gone"}:
-                member.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
-            if self.agent and first != {"type": "gone"}:
-                member.put(self._agent_message(*self.agent.status(sheet_id)))
-            if first != {"type": "gone"}:
-                self._announce(sheet_id)
+        sub = Subscriber(conn)
+        self._join(sheet_id, sub, first, pages)
         try:
             if first == {"type": "gone"}:
-                member.finish()
+                sub.finish()
                 return
             next_check = time.monotonic() + WATCH_SECONDS
             while True:
@@ -273,61 +292,62 @@ class LiveServer:
                 except TimeoutError:
                     pass
                 else:
-                    self._receive(member, sheet_id, raw)
+                    self._receive(sub, sheet_id, raw)
                 if time.monotonic() < next_check:
                     continue  # wall-clock checks, so a stream of ops never starves the marks
                 next_check = time.monotonic() + WATCH_SECONDS
+                if not self.members.valid(token):  # logged out, or the key was replaced
+                    sub.finish(LOGGED_OUT)
+                    return
                 gone = not (self.store.sheets / sheet_id / "sheet.json").exists()
                 if not gone:
-                    self._push_pages(member, sheet_id, seen)
+                    self._push_pages(sub, sheet_id, seen)
                 new = self._stamp(sheet_id)
                 if gone or new != stamp:
                     stamp = new
                     msg = self._marks(sheet_id)
                     if msg is not None:
-                        member.put(json.dumps(msg))
+                        sub.put(json.dumps(msg))
                     if msg == {"type": "gone"}:
-                        member.finish()
+                        sub.finish()
                         return
         finally:
             with self._hub_lock:
-                members = self._hub.get(sheet_id, set())
-                members.discard(member)
-                if not members:
+                subs = self._hub.get(sheet_id, set())
+                subs.discard(sub)
+                if not subs:
                     self._hub.pop(sheet_id, None)
                 else:
                     self._announce(sheet_id)
-            member.stop()
+            sub.stop()
 
-    def _receive(self, member: Member, sheet_id: str, raw: str | bytes) -> None:
+    def _receive(self, sub: Subscriber, sheet_id: str, raw: str | bytes) -> None:
         """Apply one op: ack to the sender, the op to everyone else; a bad op gets an error."""
         msg: object = None
         try:
             msg = parse_json(raw.encode() if isinstance(raw, str) else raw)
             if isinstance(msg, dict) and msg.get("type") == "draw":
-                if member.allow_draw():  # over the rate: dropped without a word
-                    self._forward(sheet_id, parse_draw(msg), member)
+                if sub.allow_draw():  # over the rate: dropped without a word
+                    self._forward(sheet_id, parse_draw(msg), sub)
                 return
-            op_id = self.store.apply_op(
-                sheet_id, msg, lambda op: self._forward(sheet_id, op, member)
-            )
+            op_id = self.store.apply_op(sheet_id, msg, lambda op: self._forward(sheet_id, op, sub))
         except (InvalidError, NotFoundError) as exc:
-            member.put(json.dumps(_error(msg, str(exc))))
+            sub.put(json.dumps(_error(msg, str(exc))))
         except StoreError:  # not the op's fault: the device keeps it and sends it again
-            member.put(json.dumps(_error(msg, "not saved", retry=True)))
+            sub.put(json.dumps(_error(msg, "not saved", retry=True)))
         except Exception:
             log.exception("op failed on sheet %s", sheet_id)
-            member.put(json.dumps(_error(msg, "internal error", retry=True)))
+            sub.put(json.dumps(_error(msg, "internal error", retry=True)))
         else:
-            member.put(json.dumps({"type": "ack", "op": op_id}))
+            sub.put(json.dumps({"type": "ack", "op": op_id}))
 
-    def _forward(self, sheet_id: str, op: Json, sender: Member) -> None:
+    def _forward(self, sheet_id: str, op: Json, sender: Subscriber) -> None:
         text = json.dumps(op)
         draw = op["type"] == "draw"
         with self._hub_lock:
-            for member in self._hub.get(sheet_id, ()):
-                if member is not sender:
-                    member.put(text, draw=draw)
+            for sub in self._hub.get(sheet_id, ()):
+                if sub is not sender:
+                    sub.put(text, draw=draw)
 
 
 def _error(msg: object, reason: str, *, retry: bool = False) -> Json:

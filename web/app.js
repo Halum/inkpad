@@ -118,7 +118,7 @@ async function api(method, path, body, headers = {}) {
   if (method !== "GET") init.headers = { "Content-Type": "application/json", ...headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
-  if (reply.headers.get("X-Inkpad-Agent") === "on") agentOn = true;
+  if (reply.status === 401) location.reload(); // the session ended: the server shows the login page
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
   return reply.json();
 }
@@ -156,9 +156,6 @@ function showCount(n) {
 
 // ---------------------------------------------------------------- Ask Claude
 
-const AGENT_TOKEN_KEY = "inkpad:agent-token";
-/** Whether the server holds an agent key, told by the X-Inkpad-Agent header on every reply, so the controls are in place from the first render and nothing reflows later. */
-let agentOn = false;
 /** What Claude is doing on the shown sheet, as the server last said over the socket. */
 let agentState = "idle";
 /** Every Ask Claude control of the shown sheet: all are off while Claude works, on every device. */
@@ -224,64 +221,6 @@ function setAgent(state) {
   if (state === "working") hideReply();
 }
 
-/** Where the token lives when localStorage is not available (private mode). */
-/** @type {string | null} */
-let memToken = null;
-function agentToken() {
-  try {
-    return localStorage.getItem(AGENT_TOKEN_KEY) ?? memToken;
-  } catch {
-    return memToken;
-  }
-}
-/** @param {string | null} token */
-function keepAgentToken(token) {
-  memToken = token;
-  try {
-    if (token) localStorage.setItem(AGENT_TOKEN_KEY, token);
-    else localStorage.removeItem(AGENT_TOKEN_KEY);
-  } catch {
-    /* kept in memory only */
-  }
-}
-
-/** Ask for the agent key in a small dialog; resolves with a new device token, or null when cancelled. @returns {Promise<string | null>} */
-function askKey() {
-  return new Promise((resolve) => {
-    const input = h("input", { type: "password", name: "key", autocomplete: "current-password", required: "" });
-    const error = h("p", { role: "alert", class: "hidden" });
-    const cancel = h("button", { type: "button" }, "Cancel");
-    const unlock = h("button", { type: "submit", class: "primary" }, "Unlock");
-    const form = h("form", {}, h("h2", {}, "Ask Claude"), h("label", {}, "Agent key", input), error, h("div", { class: "actions" }, cancel, unlock));
-    const dialog = h("dialog", { class: "dialog", "aria-label": "Ask Claude" }, form);
-    /** @type {string | null} */
-    let token = null;
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      unlock.disabled = true;
-      try {
-        token = /** @type {{ token: string }} */ (await api("POST", "/api/agent/unlock", { key: input.value })).token;
-        keepAgentToken(token); // before the dialog closes, so the press that waits for it finds it
-        dialog.close();
-      } catch (err) {
-        const status = err instanceof ApiError ? err.status : 0;
-        error.textContent = status === 401 ? "That key is not right." : status === 503 ? "Ask Claude is switched off on the server." : errorText(err);
-        error.classList.remove("hidden");
-        input.select();
-      }
-      unlock.disabled = false;
-    });
-    cancel.addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      resolve(token);
-    });
-    document.body.append(dialog);
-    dialog.showModal();
-    input.focus();
-  });
-}
-
 const ASK_KINDS = /** @type {const} */ ([
   ["check", "Check", "Mark my answers in red"],
   ["make", "Make", "Prepare this sheet's pages"],
@@ -327,9 +266,8 @@ function askWhat() {
 
 /**
  * Press of an Ask Claude control: choose check, make or update with a note, then send it for one
- * page (or the whole sheet) with this device's token; no token, or one the server no longer knows,
- * asks for the key first. The working state comes back over the socket, never from this reply,
- * so a fast run cannot leave it stuck.
+ * page (or the whole sheet). The login session lets the device ask. The working state comes back
+ * over the socket, never from this reply, so a fast run cannot leave it stuck.
  * @param {string} sheetId @param {string | null} pageId
  */
 async function askClaude(sheetId, pageId) {
@@ -339,24 +277,11 @@ async function askClaude(sheetId, pageId) {
   const body = { kind: choice.kind };
   if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
   if (choice.note) body.note = choice.note;
-  for (let round = 0; round < 2; round++) {
-    let token = agentToken();
-    if (!token) {
-      token = await askKey();
-      if (!token) return;
-    }
-    try {
-      await api("POST", "/api/sheets/" + sheetId + "/ask", body, { "X-Inkpad-Agent-Token": token });
-      return;
-    } catch (err) {
-      const status = err instanceof ApiError ? err.status : 0;
-      if (status === 409) return; // Claude is already on it; the socket says so
-      if (status !== 401) {
-        alert(errorText(err));
-        return;
-      }
-      keepAgentToken(null); // unknown or expired: ask for the key again
-    }
+  try {
+    await api("POST", "/api/sheets/" + sheetId + "/ask", body);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) return; // Claude is already on it; the socket says so
+    alert(errorText(err));
   }
 }
 
@@ -2184,11 +2109,9 @@ function addPageEl(s, p, list, prev) {
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
   const actions = h("div", { class: "actions" }, add, del);
-  if (agentOn) {
-    const ask = h("button", { type: "button" }, "Ask Claude");
-    wireAsk(p.sheetId, () => p.id, ask);
-    actions.append(ask);
-  }
+  const ask = h("button", { type: "button" }, "Ask Claude");
+  wireAsk(p.sheetId, () => p.id, ask);
+  actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
@@ -2581,7 +2504,8 @@ function liveSocket(s) {
       dlog(`socket close code=${e.code}`);
       ws = null;
       setLive(false);
-      if (e.code === 1008) stop(); // the server says this URL is wrong: retrying cannot help
+      if (e.code === 4401) location.reload(); // logged out or the key was replaced: the login page
+      else if (e.code === 1008) stop(); // the server says this URL is wrong: retrying cannot help
       else retry();
     };
   };
@@ -2701,7 +2625,7 @@ async function showSheet(id, token) {
   // Two fixed rows: the sheet (back, name, marks, Ask Claude, count, status) and the writing tools.
   bar.className = "two-rows";
   bar.replaceChildren(
-    h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, ...(agentOn ? [askSheet] : []), hereEl, statusEl),
+    h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, askSheet, hereEl, statusEl),
     h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton, debugButton), group(undo, redo)),
   );
   view.replaceChildren(list);
@@ -3112,6 +3036,23 @@ async function loadLists() {
   return { sheets: list.sheets, folders: /** @type {{ folders: FolderRow[] }} */ (f).folders, order: list.order ?? { main: [], folders: {} } };
 }
 
+/**
+ * Leave this device: warn while ink is still waiting to reach the server, then end the session
+ * and clear what the device keeps (queued ops, settings, seen replies), and show the login page.
+ */
+async function logout() {
+  const waiting = storageKeys().some((k) => k.startsWith(OP_KEY) || /^inkpad:[0-9a-f]{12}:[0-9a-f]{12}$/.test(k));
+  if (waiting && !confirm("Some ink has not reached the server yet and will be lost. Log out anyway?")) return;
+  await api("POST", "/api/logout");
+  try {
+    localStorage.clear();
+    sessionStorage.clear();
+  } catch {
+    /* private mode: nothing kept */
+  }
+  location.replace("/");
+}
+
 /** @param {number} token */
 async function showList(token) {
   inFolder = "";
@@ -3129,8 +3070,10 @@ async function showList(token) {
     await api("POST", "/api/folders", { name });
     void showList(route);
   }));
+  const logoutButton = h("button", { type: "button" }, "Log out");
+  logoutButton.addEventListener("click", guarded(logout));
   bar.className = "aligned";
-  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, newFolder, create);
+  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, logoutButton, newFolder, create);
 
   if (!sheets.length && !folders.length) {
     view.replaceChildren(h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));

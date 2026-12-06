@@ -170,11 +170,11 @@ class InvalidError(StoreError):
 
 
 class UnauthorizedError(StoreError):
-    """The agent key or device token is missing, wrong or expired."""
+    """No live login session, or a wrong member key."""
 
 
-class DisabledError(StoreError):
-    """The feature is off: no agent key is set."""
+class TooManyError(StoreError):
+    """Refused at once rather than queued: another login attempt is in progress."""
 
 
 class CorruptError(StoreError):
@@ -260,8 +260,10 @@ class Store:
         pdftoppm: str | None = None,
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
+        debug: Path | None = None,
     ) -> None:
         self.data = data.resolve()
+        self.debug = debug.resolve() if debug else self.data / "debug"  # global, not per space
         self.sheets = self.data / "sheets"
         self.trash = self.data / "trash"
         self.inbox = self.data / "inbox"
@@ -521,7 +523,7 @@ class Store:
         if not isinstance(body.get("started", ""), str) or not _valid_flags(flags):
             raise InvalidError("started must be a string and flags a list of at most 50 flags")
         keep = DEBUG_FLAGS_KEEP if flags else DEBUG_KEEP
-        folder = self.data / "debug" / "flags" if flags else self.data / "debug"
+        folder = self.debug / "flags" if flags else self.debug
         with self._lock:
             folder.mkdir(parents=True, exist_ok=True)
             name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + ".json"

@@ -17,9 +17,11 @@ import pytest
 
 from inkpad.agent import Agent
 from inkpad.live import LiveServer
+from inkpad.members import COOKIE, Members, admin_space, setup
 from inkpad.server import allowed_host_names, make_server
 from inkpad.store import Store
 
+ROOT_DIR = Path(__file__).parent.parent
 FIXTURES = Path(__file__).parent / "fixtures"
 WEB = Path(__file__).parent.parent / "web"
 PAGE_W, PAGE_H = 1240, 1754
@@ -37,8 +39,11 @@ class Reply:
 
 
 class Client:
-    def __init__(self, port: int) -> None:
+    """HTTP to the test server; with a cookie it is a logged-in device."""
+
+    def __init__(self, port: int, cookie: str | None = None) -> None:
         self.port = port
+        self.cookie = cookie
 
     def request(
         self,
@@ -49,7 +54,7 @@ class Client:
         raw: bytes | None = None,
         headers: dict[str, str | None] | None = None,
     ) -> Reply:
-        hdrs: dict[str, str] = {}
+        hdrs: dict[str, str] = {"Cookie": self.cookie} if self.cookie else {}
         data = raw
         if body is not None:
             data = json.dumps(body, separators=(",", ":")).encode()
@@ -86,12 +91,24 @@ class Client:
 
 @dataclass
 class App:
-    client: Client
-    data: Path
+    client: Client  # logged in as the admin
+    data: Path  # the admin's space
     port: int
     ws_port: int
     live: LiveServer | None = None
     agent: Agent | None = None
+    root: Path = Path()  # the data root: registry, sessions, debug logs, spaces
+    key: str = ""  # the admin's member key
+    cookie: str = ""  # the admin session's Cookie header
+
+    @property
+    def anon(self) -> Client:
+        """A device that has not logged in."""
+        return Client(self.port)
+
+    @property
+    def token(self) -> str:
+        return self.cookie.partition("=")[2]
 
     def new_sheet(self, name: str = "Test") -> dict[str, Any]:
         reply = self.client.post("/api/sheets", {"name": name})
@@ -112,6 +129,9 @@ class App:
 
     def raw(self, request: bytes) -> tuple[int, bytes]:
         """Send raw bytes, return (status, rest of the response)."""
+        if self.cookie:  # sent as the logged-in device, right after the request line
+            line, sep, rest = request.partition(b"\r\n")
+            request = line + sep + f"Cookie: {self.cookie}\r\n".encode() + rest
         with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sock:
             sock.sendall(request)
             chunks = []
@@ -145,23 +165,37 @@ def png_size(data: bytes) -> tuple[int, int]:
 @pytest.fixture
 def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
     servers = []
+    keys: dict[Path, str] = {}  # first key per data root, so a restart logs in again
 
     def _start(
         data: Path | None = None,
         *,
-        agent_key: str | None = None,
         agent_command: list[str] | None = None,
-        agent_fail_delay: float = 0.0,
         agent_timeout: float = 60.0,
+        allowed_hosts: list[str] | None = None,
+        login: bool = True,
+        login_fail_delay: float = 0.0,
+        clock: Callable[[], float] = time.time,
         **store_options: Any,
     ) -> App:
-        data = data or tmp_path / "data"
-        store = Store(data, **store_options)
-        agent = Agent(
-            store, agent_key, agent_command, fail_delay=agent_fail_delay, timeout=agent_timeout
+        root = (data or tmp_path / "data").resolve()
+        if key := setup(root):
+            keys[root] = key
+        members = Members(root, fail_delay=login_fail_delay, clock=clock)
+        store = Store(admin_space(root), debug=root / "debug", **store_options)
+        agent = Agent(store, agent_command, timeout=agent_timeout)
+        names = allowed_host_names(allowed_hosts or [])
+        live = LiveServer(store, "127.0.0.1", 0, names, members=members, agent=agent)
+        server = make_server(
+            store,
+            "127.0.0.1",
+            0,
+            WEB,
+            allowed_hosts=allowed_hosts or [],
+            ws_port=live.port,
+            members=members,
+            agent=agent,
         )
-        live = LiveServer(store, "127.0.0.1", 0, allowed_host_names(), agent=agent)
-        server = make_server(store, "127.0.0.1", 0, WEB, ws_port=live.port, agent=agent)
         threading.Thread(target=live.serve_forever, daemon=True).start()
         threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
@@ -169,7 +203,19 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         servers.append((server, live))
         port = server.server_address[1]
         live.http_port = port  # known only once the HTTP server is bound
-        return App(Client(port), data, port, live.port, live, agent)
+        key = keys.get(root, "")
+        cookie = f"{COOKIE}={members.login(key)}" if login and key else ""
+        return App(
+            Client(port, cookie or None),
+            store.data,
+            port,
+            live.port,
+            live,
+            agent,
+            root=root,
+            key=key,
+            cookie=cookie,
+        )
 
     yield _start
     for server, live in servers:

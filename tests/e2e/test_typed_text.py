@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import Browser, Page
 
 from tests.conftest import App
-from tests.e2e.conftest import Ink
+from tests.e2e.conftest import Ink, log_in
 from tests.e2e.test_live_ink import open_both
 
 INPUT = "Typed answer"
@@ -266,6 +266,7 @@ def test_a_phone_tap_opens_an_input_that_stays_visible(browser: Browser, app: Ap
         is_mobile=True,
         base_url=f"http://127.0.0.1:{app.port}",
     )
+    log_in(context, app)
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -377,6 +378,7 @@ def test_the_text_button_is_visible_at_once_on_a_phone(browser: Browser, app: Ap
         is_mobile=True,
         base_url=f"http://127.0.0.1:{app.port}",
     )
+    log_in(context, app)
     page = context.new_page()
     Ink(page, app).open_sheet(app.new_sheet())
     rect = page.get_by_role("button", name="Text", exact=True).bounding_box()

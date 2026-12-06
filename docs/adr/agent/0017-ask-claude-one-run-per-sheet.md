@@ -11,3 +11,5 @@ Status goes to every device on the sheet as `{ type: "agent", state }` with stat
 Failed stays the state of the sheet until the next ask, so a device that opens later still learns that the last request did not go through. The page shows a notice with a Dismiss button and keeps the controls enabled. Failure is any non-zero exit (a plan limit included), a timeout, or a command that cannot start. The server logs the exit code and stderr and does not try to tell the causes apart.
 
 The glow while working is one fixed, click-through overlay driven by `body[data-agent]`, so it needs no layout and the toolbar cannot shift. With `prefers-reduced-motion` it is a static glow.
+
+Amended by 0032: there is no agent key any more, so the `agent` message is sent on every socket open.

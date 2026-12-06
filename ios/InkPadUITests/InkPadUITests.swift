@@ -8,8 +8,18 @@ final class InkPadUITests: XCTestCase {
     let audioSheet = ProcessInfo.processInfo.environment["INKPAD_AUDIO_SHEET"] ?? ""
     /// The scratch server's data folder (the simulator shares the Mac's file system).
     let data = ProcessInfo.processInfo.environment["INKPAD_DATA"] ?? ""
+    /// The scratch server's admin key (ios/sim-test.sh reads it from the first-key file).
+    let key = ProcessInfo.processInfo.environment["INKPAD_KEY"] ?? ""
+    /// URLSession.shared keeps the session cookie, so the test's own API calls log in once.
+    static var loggedIn = false
 
-    override func setUp() { continueAfterFailure = false }
+    override func setUp() {
+        continueAfterFailure = false
+        if !Self.loggedIn {
+            api("POST", "/api/login", ["key": key])
+            Self.loggedIn = true
+        }
+    }
 
     // MARK: helpers
 
@@ -43,13 +53,23 @@ final class InkPadUITests: XCTestCase {
         api("GET", "/api/sheets/\(sheet)/pages/\(page)/ink")["strokes"] as? [[String: Any]] ?? []
     }
 
-    func launch(_ hash: String) -> (XCUIApplication, XCUIElement) {
+    /// Type the key into the login page when it shows (fresh storage starts with no session cookie).
+    func logInIfAsked(_ web: XCUIElement) {
+        let field = web.secureTextFields.firstMatch // the password field, not its label text
+        guard field.waitForExistence(timeout: 5) else { return }
+        field.tap()
+        field.typeText(key)
+        tap(web, "Log in")
+    }
+
+    func launch(_ hash: String, fresh: Bool = true) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
-        // fresh storage: no setting (debug, script scroll, pen colour) leaks from one test or launch into the next
-        app.launchArguments = ["-InkPadURL", server + "/" + hash, "-InkPadFreshStorage", "YES"]
+        // fresh storage: no setting (debug, script scroll, pen colour) and no cookie leaks from one test or launch into the next
+        app.launchArguments = ["-InkPadURL", server + "/" + hash] + (fresh ? ["-InkPadFreshStorage", "YES"] : [])
         app.launch()
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 30), "the web view did not appear")
+        logInIfAsked(web)
         // wait until the page is built and its handlers are attached before a test taps anything
         let ready = hash.hasPrefix("#/sheet") ? "Black pen" : "New sheet"
         XCTAssertTrue(el(web, ready).waitForExistence(timeout: 30), "the page did not load")
@@ -137,6 +157,7 @@ final class InkPadUITests: XCTestCase {
         app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
         app.launch()
         let web = app.webViews.firstMatch
+        logInIfAsked(web)
         XCTAssertTrue(pageCaption(web, 2, of: 3).waitForExistence(timeout: 30), "the page did not load")
         sleep(1)
         let from = web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
@@ -156,6 +177,7 @@ final class InkPadUITests: XCTestCase {
         app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
         app.launch()
         let web = app.webViews.firstMatch
+        logInIfAsked(web)
         let caption = pageCaption(web, 2, of: 3)
         XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
         sleep(1)
@@ -270,7 +292,6 @@ final class InkPadUITests: XCTestCase {
         tap(web, "Debug")
         XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10), "Debug did not open its panel")
         tap(web, "Debug")
-        // a server with an agent key shows Ask Claude
         tap(web, "Ask Claude about this sheet")
         XCTAssertTrue(el(web, "Send").waitForExistence(timeout: 10), "Ask Claude did not open its dialog")
     }
@@ -373,6 +394,23 @@ final class InkPadUITests: XCTestCase {
         sleep(2)
         let again = pageCaption(web, 2, of: 3).frame.minY
         XCTAssertEqual(again, scrolled, accuracy: 60, "the sheet did not reopen where it was left")
+    }
+
+    // MARK: login
+
+    func testLoginShowsFirstAndPersistsAcrossARelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/", "-InkPadFreshStorage", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(el(web, "Member key").waitForExistence(timeout: 30), "fresh storage did not start at the login page")
+        app.terminate()
+        // the persistent store, as on the iPad: log in once, then a relaunch goes straight to the list
+        var (persistent, page) = launch("#/", fresh: false)
+        persistent.terminate()
+        (persistent, page) = launch("#/", fresh: false)
+        XCTAssertFalse(el(page, "Member key").exists, "the login did not survive a relaunch")
+        XCTAssertTrue(el(page, "New sheet").exists)
     }
 
     // MARK: 11: debug panel

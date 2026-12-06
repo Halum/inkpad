@@ -4,6 +4,20 @@ A pencil notebook served to the iPad as a web page, where Sajjad writes by hand 
 
 ## Language
 
+### People
+
+**Member**:
+A person who may use this Ink Pad, with a name, a member key and a space. Only a person, never a connection: an open socket is a subscriber in the code. _Avoid_: User, account, subscriber
+
+**Admin**:
+The one member who runs the server (Sajjad); the admin cannot be removed. _Avoid_: Owner, root
+
+**Member key**:
+The secret, 24 characters from an alphabet without look-alike characters, that a member types once per device to log in; the server keeps only its hash. It also lets the device use Ask Claude (it replaced the agent key). _Avoid_: Password, agent key, token
+
+**Space**:
+One member's own sheets, folders, order, trash and inbox, a folder of its own under the data root's spaces folder, invisible to every other member. _Avoid_: Account, workspace, tenant
+
 ### Writing
 
 **Sheet**:
@@ -31,7 +45,7 @@ A stroke another device is still writing, drawn from its live draw messages unti
 A zigzag written back and forth over ink without lifting the Pencil; the strokes it covers are erased and the zigzag itself is not kept. One Undo brings them all back. Can be switched off per device. _Avoid_: Scribble, cross-out
 
 **Device**:
-One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. _Avoid_: Client, user, session
+One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. A device logs in once with a member key and keeps that login. _Avoid_: Client, user, session, member
 
 **Folder**:
 A named group of sheets, one level deep (no folders inside folders); a sheet is in one folder or in none, and deleting a folder sends its sheets back to the main list. _Avoid_: Directory, notebook, collection
@@ -63,9 +77,6 @@ A press of Ask Claude, kept as a file in the sheet's requests folder and answere
 
 **Reply**:
 What the agent printed as its final answer (stdout of the run, at most 2000 characters), plus the reason when the server refused its changes file; kept in the request's result file and, for a sheet's last run, in memory, and sent to every device on the sheet in the `agent` message until the next request. _Avoid_: Response, output, answer (a typed answer is the writer's)
-
-**Agent key**:
-The secret a device enters once to be allowed to send agent requests; the server answers with a device token that lasts three days from its last use. _Avoid_: Password, login
 
 **Marks**:
 Claude's corrections drawn over a page, kept apart from the ink and shown or hidden as one layer. _Avoid_: Annotations, overlay, comments

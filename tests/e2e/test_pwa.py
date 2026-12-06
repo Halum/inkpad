@@ -1,14 +1,10 @@
 """Install files load in a real browser, and the standalone safe areas keep the bars clear."""
 
-from collections.abc import Callable
-
-import pytest
 from playwright.sync_api import Page
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
 
-KEY = "an agent key for the install tests"
 TOP, BOTTOM, SIDE = 47, 34, 20  # an iPhone with a notch in portrait, landscape sides rounded up
 
 # What env(safe-area-inset-*) would report; the page reads them through these custom properties.
@@ -33,11 +29,6 @@ BOX_JS = """
   return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, height: r.height };
 }
 """
-
-
-@pytest.fixture
-def app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY)
 
 
 def test_manifest_parses_and_its_icons_load_in_the_browser(page: Page, app: App) -> None:

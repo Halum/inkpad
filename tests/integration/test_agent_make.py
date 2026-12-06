@@ -10,12 +10,12 @@ import pytest
 from PIL import Image
 
 from tests.conftest import App
-from tests.integration.test_agent import FAKE, KEY, _ask, _unlock, _wait_not_working
+from tests.integration.test_agent import FAKE, _ask, _wait_not_working
 
 
 @pytest.fixture
 def agent_app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY, agent_command=FAKE)
+    return start(agent_command=FAKE)
 
 
 def _run(
@@ -24,7 +24,7 @@ def _run(
     """Ask, with a fake agent told to write these changes, and wait for the run to end."""
     note = _note(app, {"ops": changes}) if changes is not None else extra.pop("note", None)
     body = {"kind": kind, **({"note": note} if note else {}), **extra}
-    reply = _ask(app, sheet_id, _unlock(app), body)
+    reply = _ask(app, sheet_id, body)
     assert reply.status == 202, reply.body
     assert _wait_not_working(app, sheet_id) == "idle"
 
@@ -47,7 +47,7 @@ def _pages(app: App, sheet_id: str) -> list[dict[str, Any]]:
 @pytest.mark.parametrize("kind", ["make", "update"])
 def test_make_and_update_are_accepted_and_recorded(agent_app: App, kind: str) -> None:
     sheet = agent_app.new_sheet()
-    reply = _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": kind, "note": "ten pages"})
+    reply = _ask(agent_app, sheet["id"], {"kind": kind, "note": "ten pages"})
     assert reply.status == 202
     assert _wait_not_working(agent_app, sheet["id"]) == "idle"
     folder = agent_app.data / "sheets" / sheet["id"]
@@ -67,7 +67,7 @@ def test_the_prompt_for_make_says_what_may_be_changed(agent_app: App) -> None:
 
 def test_an_unknown_kind_is_still_400(agent_app: App) -> None:
     sheet = agent_app.new_sheet()
-    assert _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "burn"}).status == 400
+    assert _ask(agent_app, sheet["id"], {"kind": "burn"}).status == 400
 
 
 def test_changes_add_a_page_with_a_drawn_background(agent_app: App) -> None:
@@ -168,10 +168,7 @@ def test_one_bad_op_fails_the_whole_request_and_changes_nothing(
     note = _note(
         agent_app, {"ops": [{"op": "add_page"}, {"op": "delete_page", "page": first}, bad]}
     )
-    assert (
-        _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "update", "note": note}).status
-        == 202
-    )
+    assert _ask(agent_app, sheet["id"], {"kind": "update", "note": note}).status == 202
     assert _wait_not_working(agent_app, sheet["id"]) == "failed"
     assert [p["id"] for p in _pages(agent_app, sheet["id"])] == [first]
     result = json.loads(
@@ -186,10 +183,7 @@ def test_one_bad_op_fails_the_whole_request_and_changes_nothing(
 def test_too_many_ops_fail_the_request(agent_app: App) -> None:
     sheet = agent_app.new_sheet()
     note = _note(agent_app, {"ops": [{"op": "add_page"}] * 51})
-    assert (
-        _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "make", "note": note}).status
-        == 202
-    )
+    assert _ask(agent_app, sheet["id"], {"kind": "make", "note": note}).status == 202
     assert _wait_not_working(agent_app, sheet["id"]) == "failed"
     assert len(_pages(agent_app, sheet["id"])) == 1
 
@@ -206,10 +200,7 @@ def test_changes_never_touch_ink(agent_app: App) -> None:
 def test_a_run_that_exits_non_zero_applies_nothing(agent_app: App) -> None:
     sheet = agent_app.new_sheet()
     note = _note(agent_app, {"ops": [{"op": "add_page"}]}, "failchanges:")
-    assert (
-        _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "make", "note": note}).status
-        == 202
-    )
+    assert _ask(agent_app, sheet["id"], {"kind": "make", "note": note}).status == 202
     assert _wait_not_working(agent_app, sheet["id"]) == "failed"
     assert len(_pages(agent_app, sheet["id"])) == 1
 
@@ -253,7 +244,7 @@ def test_sessions_first_run_creates_later_runs_resume(agent_app: App) -> None:
 
 def _fails_untouched(app: App, sheet: dict[str, Any], doc: object) -> None:
     note = _note(app, doc)
-    assert _ask(app, sheet["id"], _unlock(app), {"kind": "update", "note": note}).status == 202
+    assert _ask(app, sheet["id"], {"kind": "update", "note": note}).status == 202
     assert _wait_not_working(app, sheet["id"]) == "failed"
     assert len(_pages(app, sheet["id"])) == len(sheet["pages"])
 
@@ -262,9 +253,7 @@ def test_a_float_width_fails_the_request_instead_of_sticking_on_working(agent_ap
     sheet = agent_app.new_sheet()
     rect = {"kind": "rect", "x": 1, "y": 1, "w": 5, "h": 5, "width": 1.5}
     _fails_untouched(agent_app, sheet, {"ops": [{"op": "add_page", "layout": [rect]}]})
-    assert (
-        _ask(agent_app, sheet["id"], _unlock(agent_app), {"kind": "check"}).status == 202
-    )  # lock free
+    assert _ask(agent_app, sheet["id"], {"kind": "check"}).status == 202  # lock free
 
 
 @pytest.mark.parametrize("field", ["after", "page"])

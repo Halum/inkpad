@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from tests.conftest import App
-from tests.integration.test_agent import FAKE, KEY, _ask, _unlock, _wait_not_working
+from tests.integration.test_agent import FAKE, _ask, _wait_not_working
 from tests.integration.test_agent_make import _note, _pages, _run
 
 PINK = (233, 30, 140)
@@ -19,7 +19,7 @@ OFF_BLACK = (0x23, 0x1F, 0x20)
 
 @pytest.fixture
 def agent_app(start: Callable[..., App]) -> App:
-    return start(agent_key=KEY, agent_command=FAKE)
+    return start(agent_command=FAKE)
 
 
 def _background(app: App, sheet: dict[str, Any]) -> str:
@@ -58,7 +58,7 @@ def _refused(app: App, sheet: dict[str, Any], ops: list[dict[str, Any]]) -> None
     before = _pages(app, sheet["id"])
     note = _note(app, {"ops": ops})
     body = {"kind": "update", "note": note}
-    assert _ask(app, sheet["id"], _unlock(app), body).status == 202
+    assert _ask(app, sheet["id"], body).status == 202
     assert _wait_not_working(app, sheet["id"]) == "failed"
     assert _pages(app, sheet["id"]) == before
 

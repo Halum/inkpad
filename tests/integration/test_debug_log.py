@@ -13,7 +13,7 @@ BODY: dict[str, Any] = {
 
 
 def files(app: App) -> list[str]:
-    return sorted(p.name for p in (app.data / "debug").iterdir())
+    return sorted(p.name for p in (app.root / "debug").iterdir())
 
 
 def test_save_writes_a_file_and_names_it(app: App) -> None:
@@ -22,7 +22,7 @@ def test_save_writes_a_file_and_names_it(app: App) -> None:
     name = reply.json["file"]
     assert name.endswith(".json")
     assert files(app) == [name]
-    assert json.loads((app.data / "debug" / name).read_text("utf-8")) == BODY
+    assert json.loads((app.root / "debug" / name).read_text("utf-8")) == BODY
 
 
 def test_bad_bodies_answer_400(app: App) -> None:
@@ -38,13 +38,13 @@ def test_bad_bodies_answer_400(app: App) -> None:
         + raw
     )
     assert status == 400
-    assert not (app.data / "debug").exists() or files(app) == []
+    assert not (app.root / "debug").exists() or files(app) == []
 
 
 def test_a_body_over_256_kib_answers_413(app: App) -> None:
     big = {"log": ["x" * 1000] * 300, "ua": "a", "viewport": {}}
     assert app.client.post("/api/debug-log", big).status == 413
-    assert not (app.data / "debug").exists() or files(app) == []
+    assert not (app.root / "debug").exists() or files(app) == []
 
 
 def test_needs_the_json_content_type(app: App) -> None:
@@ -65,7 +65,7 @@ FLAG: dict[str, Any] = {"n": 1, "t": 5000.5, "at": "2026-12-03T10:00:00.000Z", "
 
 
 def flag_files(app: App) -> list[str]:
-    folder = app.data / "debug" / "flags"
+    folder = app.root / "debug" / "flags"
     return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
@@ -76,7 +76,7 @@ def test_a_log_with_flags_is_saved_under_flags(app: App) -> None:
     name = reply.json["file"]
     assert flag_files(app) == [name]
     assert files(app) == ["flags"]  # nothing else in data/debug
-    assert json.loads((app.data / "debug" / "flags" / name).read_text("utf-8")) == body
+    assert json.loads((app.root / "debug" / "flags" / name).read_text("utf-8")) == body
 
 
 def test_no_flags_or_an_empty_list_changes_nothing(app: App) -> None:
@@ -87,16 +87,16 @@ def test_no_flags_or_an_empty_list_changes_nothing(app: App) -> None:
 
 
 def test_only_the_newest_200_flag_files_are_kept(app: App) -> None:
-    folder = app.data / "debug" / "flags"
+    folder = app.root / "debug" / "flags"
     folder.mkdir(parents=True)
     old = [f"2020010{i // 100}T{i % 100:06d}000000Z.json" for i in range(200)]
     for name in old:
         (folder / name).write_text("{}", "utf-8")
-    (app.data / "debug" / "20200101T000000000000Z.json").write_text("{}", "utf-8")
+    (app.root / "debug" / "20200101T000000000000Z.json").write_text("{}", "utf-8")
     new = app.client.post("/api/debug-log", {**BODY, "flags": [FLAG]}).json["file"]
     assert flag_files(app) == sorted([*old[1:], new])
     assert len(flag_files(app)) == 200
-    assert (app.data / "debug" / "20200101T000000000000Z.json").exists()  # own cap
+    assert (app.root / "debug" / "20200101T000000000000Z.json").exists()  # own cap
 
 
 def test_bad_flags_answer_400(app: App) -> None:

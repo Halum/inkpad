@@ -298,14 +298,11 @@ def test_deleting_a_page_moves_its_items_files_to_the_trash(app: App) -> None:
     )
 
 
-def test_every_audio_answer_carries_the_agent_marker_on_a_keyed_server(
-    start: Callable[..., App],
-) -> None:
-    app = start(agent_key="k" * 20)
+def test_every_audio_answer_says_no_cache(start: Callable[..., App]) -> None:
+    app = start()
     sid, pid = sheet_with_audio(app)
     path = f"/files/{sid}/audio-{pid}.mp3"
     for header, status in [(None, 200), ("bytes=0-9", 206), ("bytes=5000-", 416)]:
         reply = app.client.request("GET", path, headers={"Range": header})
         assert reply.status == status
-        assert reply.headers["x-inkpad-agent"] == "on", status
         assert reply.headers["cache-control"] == "no-cache", status

@@ -40,7 +40,7 @@ def test_draw_is_forwarded_to_the_other_device_and_never_saved(app: App) -> None
         a.send(json.dumps({**msg, "junk": "x"}))
         assert recv(b) == msg  # rebuilt from its own fields only
         assert [
-            m for m in _drain(a) if m["type"] not in ("count", "pages")
+            m for m in _drain(a) if m["type"] not in ("count", "pages", "agent")
         ] == []  # no ack, no echo
     assert not app.page_path(sheet["id"], page, ".ink.json").exists()
 
@@ -63,7 +63,7 @@ def test_a_malformed_draw_gets_an_error_and_nothing_is_forwarded(
         reply = recv(a)
         assert reply["type"] == "error"
         assert "junk" not in str(reply)
-        assert [m for m in _drain(b) if m["type"] not in ("count", "pages")] == []
+        assert [m for m in _drain(b) if m["type"] not in ("count", "pages", "agent")] == []
         send(a, {"type": "add", "op": new_id(), "page": page, "stroke": stroke()})  # still alive
         assert recv(a)["type"] == "ack"
 
