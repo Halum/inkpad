@@ -1,0 +1,6 @@
+// Build settings shared by every configuration. Local.xcconfig (git-ignored, copy of Local.xcconfig.example) overrides them.
+// The default address works on the iOS simulator, which shares the Mac's network.
+INKPAD_URL = http:/$()/127.0.0.1:8000
+PRODUCT_BUNDLE_IDENTIFIER = dev.inkpad.shell
+DEVELOPMENT_TEAM =
+#include? "../Local.xcconfig"

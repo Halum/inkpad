@@ -1,0 +1,401 @@
+import XCTest
+
+/// The shell's test matrix (docs/ios-shell.md): every finger and tap feature of the web app, inside the app,
+/// against a scratch server (ios/sim-test.sh starts it and passes its address). Pencil strokes cannot be simulated
+/// here; tests/e2e/test_native_bridge.py covers them.
+final class InkPadUITests: XCTestCase {
+    let server = ProcessInfo.processInfo.environment["INKPAD_SERVER"] ?? "http://127.0.0.1:18000"
+    let audioSheet = ProcessInfo.processInfo.environment["INKPAD_AUDIO_SHEET"] ?? ""
+    /// The scratch server's data folder (the simulator shares the Mac's file system).
+    let data = ProcessInfo.processInfo.environment["INKPAD_DATA"] ?? ""
+
+    override func setUp() { continueAfterFailure = false }
+
+    // MARK: helpers
+
+    /// A synchronous call to the scratch server's API.
+    @discardableResult
+    func api(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> [String: Any] {
+        var req = URLRequest(url: URL(string: server + path)!)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let body { req.httpBody = try? JSONSerialization.data(withJSONObject: body) }
+        var out: [String: Any] = [:]
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { out = json }
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 20)
+        return out
+    }
+
+    /// A new sheet with `pages` pages; returns its id and page ids.
+    func newSheet(_ name: String, pages: Int = 1) -> (id: String, pages: [String]) {
+        var sheet = api("POST", "/api/sheets", ["name": name])
+        let id = sheet["id"] as! String
+        for _ in 1..<max(pages, 1) { sheet = api("POST", "/api/sheets/\(id)/pages", [:]) }
+        let ids = (sheet["pages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        return (id, ids)
+    }
+
+    func strokes(_ sheet: String, _ page: String) -> [[String: Any]] {
+        api("GET", "/api/sheets/\(sheet)/pages/\(page)/ink")["strokes"] as? [[String: Any]] ?? []
+    }
+
+    func launch(_ hash: String) -> (XCUIApplication, XCUIElement) {
+        let app = XCUIApplication()
+        // fresh storage: no setting (debug, script scroll, pen colour) leaks from one test or launch into the next
+        app.launchArguments = ["-InkPadURL", server + "/" + hash, "-InkPadFreshStorage", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.waitForExistence(timeout: 30), "the web view did not appear")
+        // wait until the page is built and its handlers are attached before a test taps anything
+        let ready = hash.hasPrefix("#/sheet") ? "Black pen" : "New sheet"
+        XCTAssertTrue(el(web, ready).waitForExistence(timeout: 30), "the page did not load")
+        sleep(1)
+        return (app, web)
+    }
+
+    /// A control by its accessible name, whatever its role (a button with aria-pressed is exposed as a toggle).
+    func el(_ web: XCUIElement, _ name: String) -> XCUIElement {
+        web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    func tap(_ web: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let b = el(web, name)
+        XCTAssertTrue(b.waitForExistence(timeout: 15), "no button \(name)", file: file, line: line)
+        b.tap()
+    }
+
+    func link(_ web: XCUIElement, startingWith name: String) -> XCUIElement {
+        web.links.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    }
+
+    func pageCaption(_ web: XCUIElement, _ n: Int, of total: Int) -> XCUIElement { web.staticTexts["Page \(n) of \(total)"] }
+
+    // MARK: 1 and 2: finger gestures
+
+    func testFingerSwipeScrollsASheet() {
+        let s = newSheet("Scroll", pages: 3)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll")
+    }
+
+    func testFingerSwipeScrollsWithDebugOn() {
+        let s = newSheet("ScrollDebug", pages: 3)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        tap(web, "Debug")
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30))
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll with Debug on")
+        // issue 69: the swipe left a native probe and the web view's pan in the debug log (Flag saves it on the scratch server)
+        tap(web, "Flag")
+        let flags = URL(fileURLWithPath: data).appendingPathComponent("debug/flags")
+        var saved = ""
+        for _ in 0..<30 where !(saved.contains("native probe: pan=") && saved.contains("native pan began")) {
+            sleep(1)
+            let files = (try? FileManager.default.contentsOfDirectory(at: flags, includingPropertiesForKeys: nil)) ?? []
+            saved = files.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined()
+        }
+        XCTAssertTrue(saved.contains("native probe: pan="), "no native probe in the saved debug log")
+        XCTAssertTrue(saved.contains("native pan began"), "no native pan in the saved debug log")
+        tap(web, "Debug") // and off again
+        let again = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, again - 100, "the sheet did not scroll after Debug went off")
+    }
+
+    /// A finger tap on a control must not stop later swipes from scrolling (a passive recognizer that never ended after a tap did).
+    func testFingerSwipeScrollsAfterATap() {
+        let s = newSheet("ScrollAfterTap", pages: 3)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30))
+        tap(web, "Text")
+        tap(web, "Text")
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a tap on a control")
+    }
+
+    /// A followed drag reaches the page whole (issue 69: on the iPad, WebKit's deferring recognizers failed the bridge a few
+    /// frames into every stroke, so each one was a 5-point stub). The simulator has no Pencil, so a finger stands in for it.
+    func testAFollowedDragDrawsAWholeStroke() {
+        let s = newSheet("FollowedDrag", pages: 3)
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(pageCaption(web, 2, of: 3).waitForExistence(timeout: 30), "the page did not load")
+        sleep(1)
+        let from = web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+        from.press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.45)), withVelocity: 300, thenHoldForDuration: 0.1)
+        var saved: [[String: Any]] = []
+        for _ in 0..<20 where saved.isEmpty { sleep(1); saved = strokes(s.id, s.pages[0]) }
+        XCTAssertEqual(saved.count, 1, "the followed drag did not save one stroke")
+        let points = (saved.first?["points"] as? [Any])?.count ?? 0
+        XCTAssertGreaterThan(points, 20, "the followed drag saved a stub of \(points) points")
+    }
+
+    /// A touch the bridge followed must not stop later finger swipes from scrolling (issue 69: on the iPad, finger scroll
+    /// died after the first Pencil stroke). The simulator has no Pencil, so a finger stands in for it here.
+    func testFingerSwipeScrollsAfterAFollowedTouch() {
+        let s = newSheet("ScrollAfterPencil", pages: 3)
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadFreshStorage", "YES", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        let caption = pageCaption(web, 2, of: 3)
+        XCTAssertTrue(caption.waitForExistence(timeout: 30), "the sheet did not load")
+        sleep(1)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() // followed by the bridge, like a Pencil stroke
+        sleep(1)
+        let before = caption.frame.minY
+        web.swipeUp()
+        sleep(1)
+        XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll after a followed touch")
+    }
+
+    func testPinchZoomsAPage() {
+        let s = newSheet("Zoom", pages: 1)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        XCTAssertTrue(pageCaption(web, 1, of: 1).waitForExistence(timeout: 30))
+        tap(web, "Debug") // the debug log records the viewport zoom
+        web.pinch(withScale: 2.0, velocity: 2.0)
+        sleep(1)
+        let zoomed = web.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'viewport' OR label CONTAINS 'gesture'")).firstMatch
+        XCTAssertTrue(zoomed.waitForExistence(timeout: 10), "the page did not zoom")
+    }
+
+    // MARK: 3, 4 and 8: the list
+
+    func testOpenASheetBackOpenAFolderBack() {
+        let folder = api("POST", "/api/folders", ["name": "Ordner Eins"])["id"] as! String
+        _ = newSheet("Blatt Eins")
+        _ = folder
+        let (_, web) = launch("#/")
+        let sheet = link(web, startingWith: "Blatt Eins")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30))
+        sheet.tap()
+        let back = web.links["Sheets"]
+        XCTAssertTrue(back.waitForExistence(timeout: 15), "the sheet did not open")
+        back.tap()
+        let ordner = link(web, startingWith: "Ordner Eins")
+        XCTAssertTrue(ordner.waitForExistence(timeout: 15), "Back did not return to the list")
+        ordner.tap()
+        let backAll = web.links["Back to all sheets"]
+        XCTAssertTrue(backAll.waitForExistence(timeout: 15), "the folder did not open")
+        backAll.tap()
+        XCTAssertTrue(link(web, startingWith: "Ordner Eins").waitForExistence(timeout: 15))
+    }
+
+    func testDragHandleReordersTheList() {
+        _ = newSheet("Zebra Reihe")
+        _ = newSheet("Apfel Reihe") // newest first: Apfel above Zebra
+        let (_, web) = launch("#/")
+        let upper = el(web, "Move Apfel Reihe")
+        let lower = el(web, "Move Zebra Reihe")
+        XCTAssertTrue(upper.waitForExistence(timeout: 30))
+        XCTAssertTrue(lower.waitForExistence(timeout: 5))
+        XCTAssertLessThan(upper.frame.minY, lower.frame.minY)
+        // drag the lower row's handle to the top quarter of the upper row
+        let from = lower.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let to = upper.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.4))
+        from.press(forDuration: 0.4, thenDragTo: to)
+        sleep(2)
+        XCTAssertLessThan(lower.frame.minY, upper.frame.minY, "the drag did not reorder the list")
+    }
+
+    func testMoveDialogMovesASheetIntoAFolder() {
+        let folder = api("POST", "/api/folders", ["name": "Ziel Ordner"])["id"] as! String
+        let s = newSheet("Umzug Blatt")
+        let (_, web) = launch("#/")
+        tap(web, "Move Umzug Blatt to a folder")
+        let choice = web.staticTexts["Ziel Ordner"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 15), "the Move dialog did not open")
+        choice.tap()
+        el(web, "Move").tap()
+        sleep(2)
+        XCTAssertEqual(api("GET", "/api/sheets/\(s.id)")["folder"] as? String, folder, "the sheet is not in the folder")
+    }
+
+    // MARK: 5: toolbar
+
+    func testEveryToolbarButtonRespondsToATap() {
+        let s = newSheet("Toolbar")
+        let (_, web) = launch("#/sheet/\(s.id)")
+        XCTAssertTrue(el(web, "Black pen").waitForExistence(timeout: 30))
+        func pressed(_ name: String) -> Bool {
+            let b = el(web, name)
+            return b.isSelected || (b.value as? String) == "1" || (b.value as? String) == "true"
+        }
+        for pen in ["Blue pen", "Red pen", "Black pen"] {
+            tap(web, pen)
+            XCTAssertTrue(pressed(pen), "\(pen) did not become selected")
+        }
+        for size in ["Thin", "Medium", "Thick"] {
+            tap(web, size)
+            XCTAssertTrue(pressed(size), "\(size) did not become selected")
+        }
+        for tool in ["Eraser", "Text"] {
+            tap(web, tool)
+            XCTAssertTrue(pressed(tool), "\(tool) did not become selected")
+        }
+        // Scratch out is a switch, on by default: a tap flips it
+        let scratchBefore = pressed("Scratch out to erase")
+        tap(web, "Scratch out to erase")
+        XCTAssertNotEqual(pressed("Scratch out to erase"), scratchBefore, "Scratch did not flip")
+        tap(web, "Undo") // nothing to undo: must not break
+        tap(web, "Debug")
+        XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10), "Debug did not open its panel")
+        tap(web, "Debug")
+        // a server with an agent key shows Ask Claude
+        tap(web, "Ask Claude about this sheet")
+        XCTAssertTrue(el(web, "Send").waitForExistence(timeout: 10), "Ask Claude did not open its dialog")
+    }
+
+    // MARK: 6 and 12: text and taps
+
+    func testTextToolTypedAnswerIsSaved() {
+        let s = newSheet("Typed Sheet")
+        let (_, web) = launch("#/sheet/\(s.id)")
+        tap(web, "Text")
+        sleep(1)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+        let field = el(web, "Typed answer")
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "a tap in Text mode did not open the typed answer")
+        field.typeText("der Tisch\n")
+        sleep(2)
+        let items = strokes(s.id, s.pages[0]).filter { $0["kind"] as? String == "text" }
+        XCTAssertEqual(items.first?["text"] as? String, "der Tisch")
+    }
+
+    func testAFingerTapAndPressNeverDraw() {
+        let s = newSheet("Nodraw")
+        let (_, web) = launch("#/sheet/\(s.id)")
+        XCTAssertTrue(el(web, "Black pen").waitForExistence(timeout: 30))
+        sleep(3)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6)).press(forDuration: 0.3)
+        sleep(2)
+        XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a finger drew a stroke")
+    }
+
+    // MARK: 7: audio
+
+    func testAudioBarPlaysAndTheTimeMoves() throws {
+        try XCTSkipIf(audioSheet.isEmpty, "no audio sheet (run ios/sim-test.sh)")
+        let (_, web) = launch("#/sheet/\(audioSheet)")
+        let play = el(web, "Play audio")
+        XCTAssertTrue(play.waitForExistence(timeout: 30), "no audio bar")
+        let time = web.staticTexts.matching(NSPredicate(format: "label MATCHES '\\\\d+:\\\\d\\\\d / \\\\d+:\\\\d\\\\d'")).firstMatch
+        XCTAssertTrue(time.waitForExistence(timeout: 10))
+        let before = time.label
+        play.tap()
+        XCTAssertTrue(el(web, "Pause audio").waitForExistence(timeout: 10), "Play did not start")
+        sleep(3)
+        XCTAssertNotEqual(time.label, before, "the time did not move")
+        el(web, "Pause audio").tap()
+        XCTAssertTrue(el(web, "Play audio").waitForExistence(timeout: 10), "Pause did not pause")
+    }
+
+    // MARK: 9: pages and confirm dialogs
+
+    func testAddPageAndDeletePage() {
+        let s = newSheet("Pages")
+        let (app, web) = launch("#/sheet/\(s.id)")
+        tap(web, "Add page below page 1")
+        XCTAssertTrue(pageCaption(web, 2, of: 2).waitForExistence(timeout: 15), "the page was not added")
+        tap(web, "Delete page 2")
+        // the page asks with confirm(): the shell must show it
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "confirm() showed nothing, so a page can never be deleted")
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(pageCaption(web, 1, of: 1).waitForExistence(timeout: 15), "the page was not deleted")
+    }
+
+    func testRenameASheetAsksWithAPrompt() {
+        _ = newSheet("Alt Name")
+        let (app, web) = launch("#/")
+        tap(web, "Rename Alt Name")
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "prompt() showed nothing, so a sheet can never be renamed")
+        let field = alert.textFields.firstMatch
+        field.tap()
+        field.clearAndType("Neu Name")
+        XCTAssertEqual(field.value as? String, "Neu Name", "the prompt field holds another text (autocorrect?)")
+        // the alert slides up while the keyboard appears: a tap at its old place misses OK
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
+        var frame = CGRect.null
+        for _ in 0..<20 where alert.frame != frame {
+            frame = alert.frame
+            usleep(300_000)
+        }
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10), "OK did not close the prompt")
+        XCTAssertTrue(link(web, startingWith: "Neu Name").waitForExistence(timeout: 15))
+    }
+
+    // MARK: 10: position
+
+    func testSheetPositionSurvivesARelaunch() {
+        let s = newSheet("Position", pages: 3)
+        var (app, web) = launch("#/sheet/\(s.id)")
+        let start = pageCaption(web, 2, of: 3).frame.minY
+        for _ in 0..<4 { web.swipeUp() }
+        sleep(3) // scrolling stops for 1 s, then the position is saved
+        let scrolled = pageCaption(web, 2, of: 3).frame.minY
+        XCTAssertLessThan(scrolled, start - 500, "the sheet did not scroll")
+        XCTAssertNotNil(api("GET", "/api/sheets/\(s.id)")["position"] as? [String: Any], "the position was not saved")
+        app.terminate()
+        (app, web) = launch("#/sheet/\(s.id)")
+        sleep(2)
+        let again = pageCaption(web, 2, of: 3).frame.minY
+        XCTAssertEqual(again, scrolled, accuracy: 60, "the sheet did not reopen where it was left")
+    }
+
+    // MARK: 11: debug panel
+
+    func testDebugPanelButtons() {
+        let s = newSheet("Panel Sheet")
+        let (_, web) = launch("#/sheet/\(s.id)")
+        tap(web, "Debug")
+        XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10))
+        tap(web, "Flag")
+        XCTAssertTrue(el(web, "Flag 1 set").waitForExistence(timeout: 10), "Flag did nothing")
+        for name in ["Palm guard on", "Script scroll off"] {
+            XCTAssertTrue(el(web, name).waitForExistence(timeout: 10), "no switch \(name)")
+        }
+        tap(web, "Script scroll off")
+        XCTAssertTrue(el(web, "Script scroll on").waitForExistence(timeout: 10), "the switch did not flip")
+        tap(web, "Script scroll on")
+        tap(web, "Hide")
+        XCTAssertTrue(el(web, "Show").waitForExistence(timeout: 10), "Hide did not switch to the quiet bar")
+        tap(web, "Show")
+        XCTAssertTrue(el(web, "Hide").waitForExistence(timeout: 10), "Show did not bring the panel back")
+    }
+
+
+
+
+
+
+}
+
+extension XCUIElement {
+    func clearAndType(_ text: String) {
+        guard let current = value as? String else { typeText(text); return }
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count) + text)
+    }
+}

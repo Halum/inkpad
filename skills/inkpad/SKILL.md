@@ -5,7 +5,7 @@ description: Operate an Ink Pad server, the handwriting notebook for the iPad. U
 
 # Ink Pad (operating it as an agent)
 
-Ink Pad is a notebook web app: the writer uses a pen on the iPad, the server saves every stroke and draws each page as a PNG, and an agent reads those PNGs and answers with **marks**, a red layer the open devices show within about a second. Words (sheet, page, ink, stroke, marks, inbox, trash) are defined in [GLOSSARY.md](../../GLOSSARY.md); the full data layout and socket protocol are in [AGENTS.md](../../AGENTS.md).
+Ink Pad is a notebook web app: the writer uses a pen on the iPad, the server saves every stroke and draws each page as a PNG, and an agent reads those PNGs and answers with **marks**, a red layer the open devices show within about a second. Words (sheet, page, ink, stroke, marks, inbox, trash) are defined in [GLOSSARY.md](../../GLOSSARY.md); the full data layout is in [docs/data-layout.md](../../docs/data-layout.md), the socket protocol in [docs/socket.md](../../docs/socket.md) and how to write marks in [docs/marks.md](../../docs/marks.md).
 
 Fill in two values for your install before using the steps below:
 
@@ -74,6 +74,15 @@ Each audio is an item placed at a spot of your choice on a page; a page can hold
 4. Done when `curl -s $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
 
 To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `data/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
+
+## Update a sheet in place (add, replace, delete pages)
+
+To change some pages of a sheet without losing its id, folder, list place or position, drop an update folder into the inbox instead of re-importing. Full rules: the repo's `docs/data-layout.md` (inbox update folders) and agent ADR 0031.
+
+1. Make a folder `update-<sheetId>-<tag>` (tag: letters, digits, dashes; drops run in name order) holding `update.json` and the files it names (.pdf, .png, .jpg, .jpeg, plain file names, at most 50 MB each). Build it as a dot-folder in `$INK/data/inbox/`, then rename it into place.
+2. `update.json` is `{ "ops": [ ... ] }`, at most 50 ops, applied in order: `{ "op": "add", "after"?: "<pageId>", "file": "n.png", "pdfPage"?: 2 }` (new page with that picture or PDF page, after that page or at the end), `{ "op": "replace", "page": "<pageId>", "file": "n.png" }` (new background, new page id; the old page's ink, marks and audio go to the trash), `{ "op": "delete", "page": "<pageId>" }` (the last page stays).
+3. Within 2 s plus a few seconds the server applies it by itself (no list load needed) and open devices swap only the touched pages. Done when `curl -s $API/api/sheets/<id>` shows the new page list. A bad drop changes nothing and lands in `data/inbox/failed/` as a folder with `reason.txt`.
+4. After a replace, page ids change: a later drop must use the new ids (read them back first), the replaced page's marks vanish until the next check, and `instructions.md` may name old pages, so update it in the same session.
 
 ## Change sheets and pages
 
