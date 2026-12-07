@@ -12,6 +12,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
 - Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
+- Public sheets: the admin switches a sheet or folder Public in the list; every member sees it in a Public section, opens it read-only (its pages, backgrounds and audio, never the admin's ink or marks) and taps Copy to get their own clean copy to write on
 - Folders, one level deep: drag a sheet by its handle into a folder or to a new place in the list, or use its Move button
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket

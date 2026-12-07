@@ -18,6 +18,12 @@ The secret, 24 characters from an alphabet without look-alike characters, that a
 **Space**:
 One member's own sheets, folders, order, trash, inbox, positions, live sync and Claude runs, a folder of its own under the data root's spaces folder, invisible to every other member, the admin included. _Avoid_: Account, workspace, tenant
 
+**Public**:
+A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet is public when switched public itself or when it sits in a public folder. Only the admin switches it. _Avoid_: Shared, published
+
+**Copy**:
+A snapshot of a public sheet (or of a public folder's sheets, in a folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+
 ### Writing
 
 **Sheet**:
