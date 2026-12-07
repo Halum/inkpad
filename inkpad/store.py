@@ -3,6 +3,7 @@
 Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast
@@ -51,12 +52,14 @@ class Sheet(TypedDict):
     updated: str
     pages: list[Page]
     folder: NotRequired[str | None]  # id in folders.json; absent or None means no folder
+    public: NotRequired[bool]  # the admin's switch (agent ADR 0034); absent means not public
 
 
 class Folder(TypedDict):
     id: str
     name: str
     created: str
+    public: NotRequired[bool]  # the admin's switch: every sheet in it is public (agent ADR 0034)
 
 
 class AudioSpot(TypedDict):
@@ -246,6 +249,12 @@ def _clean_name(name: object) -> str:
     return name.strip()
 
 
+def _public_flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidError("public must be true or false")
+    return value
+
+
 def _check_id(ident: str) -> None:
     if not ID_RE.fullmatch(ident):
         raise NotFoundError("not found")
@@ -335,6 +344,7 @@ class Store:
         return {
             **sheet,
             "folder": folder,
+            "public": sheet.get("public") is True,
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
             "position": self._load_position(sheet),
@@ -595,6 +605,177 @@ class Store:
                 self._forget_place(sheet_id)
             return self._full(sheet)
 
+    # -- public sheets and folders (agent ADR 0034) ---------------------------
+
+    def set_public(self, sheet_id: str, public: object) -> SheetView:
+        """Switch a sheet's own public flag; sharing is not an edit, so `updated` stays."""
+        flag = _public_flag(public)
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            sheet["public"] = flag
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def set_folder_public(self, folder_id: str, public: object) -> Folder:
+        flag = _public_flag(public)
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            folder["public"] = flag
+            self._write_folders(folders)
+            return folder
+
+    def _each_sheet(self) -> Iterator[Sheet]:
+        """Every readable sheet in id order; damaged ones are skipped (and logged on read)."""
+        for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
+            if ID_RE.fullmatch(entry.name):
+                with contextlib.suppress(StoreError):
+                    yield self._read_sheet(entry.name)
+
+    def _public_folders(self) -> list[Folder]:
+        try:
+            return [f for f in self._read_folders() if f.get("public") is True]
+        except CorruptError:
+            return []
+
+    def _public_sheet(self, sheet_id: str) -> Sheet:
+        """A sheet that is public now: flagged itself or in a public folder; else not found."""
+        sheet = self._read_sheet(sheet_id)
+        shared = {f["id"] for f in self._public_folders()}
+        if sheet.get("public") is not True and sheet.get("folder") not in shared:
+            raise NotFoundError("not found")
+        return sheet
+
+    def public_list(self) -> Json:
+        """The Public section: public folders with their sheets, public sheets outside them."""
+        with self._lock:
+            folders = self._public_folders()
+            inside: dict[str, list[Json]] = {f["id"]: [] for f in folders}
+            alone: list[Json] = []
+            for sheet in self._each_sheet():
+                row = {
+                    "id": sheet["id"],
+                    "name": sheet["name"],
+                    "created": sheet["created"],
+                    "updated": sheet["updated"],
+                    "pageCount": len(sheet["pages"]),
+                }
+                folder = sheet.get("folder")
+                if isinstance(folder, str) and folder in inside:
+                    inside[folder].append(row)
+                elif sheet.get("public") is True:
+                    alone.append(row)
+
+        def newest(rows: list[Json]) -> list[Json]:
+            return sorted(rows, key=lambda r: str(r["updated"]), reverse=True)
+
+        return {
+            "folders": [
+                {"id": f["id"], "name": f["name"], "sheets": newest(inside[f["id"]])}
+                for f in sorted(folders, key=lambda f: f["created"], reverse=True)
+            ],
+            "sheets": newest(alone),
+        }
+
+    def public_view(self, sheet_id: str) -> Json:
+        """A public sheet as a member sees it: pages, backgrounds and audio, nothing written."""
+        with self._lock:
+            sheet = self._public_sheet(sheet_id)
+            return {
+                "id": sheet["id"],
+                "name": sheet["name"],
+                "created": sheet["created"],
+                "updated": sheet["updated"],
+                "pages": [{"id": p["id"], "background": p["background"]} for p in sheet["pages"]],
+                "folder": None,
+                "public": True,
+                "readOnly": True,
+                "marks": {},
+                "audio": self._load_audio(sheet),
+                "position": None,
+            }
+
+    def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
+        """Copy a public sheet into another space as a snapshot: new sheet and page ids,
+        backgrounds, audio items and files, instructions.md with page ids mapped; nothing
+        written on it (ink, marks, requests, session, position) and no source file. Only the
+        reading of sheet.json, audio.json and instructions.md holds this store's lock: the files
+        are copied after it, so a copy never stalls the admin's saves; a file gone meanwhile
+        (the page was replaced or deleted) fails the copy with OSError."""
+        with self._lock:
+            sheet = self._public_sheet(sheet_id)
+            origin = self.sheets / sheet_id
+            ids = {p["id"]: _new_id() for p in sheet["pages"]}
+            items = self._load_audio(sheet)
+            answers = origin / "instructions.md"
+            text = answers.read_text("utf-8") if answers.is_file() else None
+        files: list[tuple[str, str]] = [(item["file"], item["file"]) for item in items]
+        pages: list[Page] = []
+        for page in sheet["pages"]:
+            new_page, background = ids[page["id"]], page["background"]
+            if background is not None:
+                files.append((background, f"bg-{new_page}{Path(background).suffix}"))
+                background = files[-1][1]
+            pages.append({"id": new_page, "background": background})
+        new_id = _new_id()
+        building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
+        building.mkdir()
+        try:
+            for source, name in files:
+                shutil.copyfile(origin / source, building / name)
+            if text is not None:
+                for old, new in ids.items():
+                    text = text.replace(old, new)
+                _atomic_write(building / "instructions.md", text.encode("utf-8"))
+            spots = [
+                {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
+                for item in items
+            ]
+            if spots:
+                _atomic_write(building / "audio.json", _dump({"items": spots}))
+            now = _now()
+            copy: Sheet = {
+                "id": new_id,
+                "name": sheet["name"],
+                "created": now,
+                "updated": now,
+                "pages": pages,
+                "folder": folder,
+            }
+            _atomic_write(building / "sheet.json", _dump(copy))
+            return target.adopt(building, copy)
+        except Exception:
+            shutil.rmtree(building, ignore_errors=True)
+            raise
+
+    def adopt(self, building: Path, sheet: Sheet) -> SheetView:
+        """Move a sheet folder built in this store's sheets/ (a `.tmp-` folder) into place."""
+        with self._lock:
+            building.rename(self.sheets / sheet["id"])
+            _fsync_dir(self.sheets)
+            return self._full(sheet)
+
+    def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
+        """A public folder's name and its sheet ids (all public, being in it)."""
+        with self._lock:
+            folder = self._find_folder(self._public_folders(), folder_id)
+            inside = [s["id"] for s in self._each_sheet() if s.get("folder") == folder_id]
+            return folder["name"], inside
+
+    def is_public(self, sheet_id: str) -> bool:
+        with self._lock:
+            try:
+                self._public_sheet(sheet_id)
+            except StoreError:
+                return False
+            return True
+
+    def public_file(self, sheet_id: str, filename: str) -> Path:
+        """A public sheet's background or audio file."""
+        with self._lock:
+            self._public_sheet(sheet_id)
+        return self.media_path(sheet_id, filename)
+
     # -- order.json (agent ADR 0028) ----------------------------------------
 
     def _read_order(self) -> tuple[list[str], dict[str, list[str]]]:
@@ -682,13 +863,7 @@ class Store:
             self._import_inbox()
             known = self._known_folders()
             rows: list[Json] = []
-            for folder in self.sheets.iterdir():
-                if not ID_RE.fullmatch(folder.name):
-                    continue
-                try:
-                    sheet = self._read_sheet(folder.name)
-                except StoreError:  # damaged sheets are skipped, and logged by _read_sheet
-                    continue
+            for sheet in self._each_sheet():
                 rows.append(
                     {
                         "id": sheet["id"],
@@ -697,6 +872,7 @@ class Store:
                         "updated": sheet["updated"],
                         "pageCount": len(sheet["pages"]),
                         "folder": self._folder_of(sheet, known),
+                        "public": sheet.get("public") is True,
                     }
                 )
         rows.sort(key=lambda r: r["id"])
@@ -1009,6 +1185,12 @@ class Store:
         if not BG_RE.fullmatch(filename) or not path.is_file():
             raise NotFoundError("not found")
         return path
+
+    def media_path(self, sheet_id: str, filename: str) -> Path:
+        """A sheet's background or audio file, by its name."""
+        if filename.startswith("audio-"):
+            return self.audio_path(sheet_id, filename)
+        return self.background_path(sheet_id, filename)
 
     def audio_path(self, sheet_id: str, filename: str) -> Path:
         _check_id(sheet_id)

@@ -85,14 +85,18 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {() => void} refreshTools
  * @property {() => void} stopLive
  * @property {() => void} leave saves the position at once and stops watching the scroll (agent ADR 0029)
+ * @property {boolean} readOnly a public sheet of the admin's: no socket, no tools, nothing written (agent ADR 0034)
  */
 
 /** @typedef {{ id: string, background: string | null }} PageReply */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, file: string }} AudioItem */
 /** @typedef {{ page: string, y: number }} Position */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null, position?: Position | null }} SheetReply */
-/** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null }} SheetSummary */
-/** @typedef {{ id: string, name: string, created: string }} FolderRow */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
+/** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean }} SheetSummary */
+/** @typedef {{ id: string, name: string, created: string, public?: boolean }} FolderRow */
+/** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
+/** @typedef {{ id: string, name: string, updated: string, pageCount: number }} PublicSheet */
+/** @typedef {{ folders: { id: string, name: string, sheets: PublicSheet[] }[], sheets: PublicSheet[] }} PublicReply */
 /** @typedef {{ main: string[], folders: Record<string, string[]> }} OrderReply */
 /** @typedef {{ id: string, stamp: string, folder?: FolderRow, sheet?: SheetSummary }} ListItem */
 /** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
@@ -2105,6 +2109,13 @@ function removeOps(s, p) {
 function addPageEl(s, p, list, prev) {
   const el = h("div", { class: "page" });
   if (p.loaded) el.dataset.ink = "loaded";
+  if (s.readOnly) {
+    p.el = el;
+    for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
+    list.append(h("div", { class: "slot" }, el));
+    s.observer?.observe(el);
+    return;
+  }
   // Visible text starts the aria-label (axe label-content-name-mismatch); renumber adds the page number.
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
@@ -2540,9 +2551,14 @@ async function showSheet(id, token) {
   const s = {
     id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
+    readOnly: data.readOnly === true,
   };
   current = s;
   askButtons.clear();
+  if (s.readOnly) {
+    showPublicSheet(s, data.name);
+    return;
+  }
   showCount(1); // this device, until the socket says more
   hereEl.dataset.live = "no";
   refreshStatus();
@@ -2631,7 +2647,16 @@ async function showSheet(id, token) {
   view.replaceChildren(list);
   s.refreshTools();
 
-  s.observer = new IntersectionObserver(
+  s.observer = watchPages(s);
+  for (const p of s.pages) addPageEl(s, p, list);
+  renumber(s);
+  restorePosition(s, data.position);
+  s.leave = trackPosition(s);
+}
+
+/** Keep live canvases on the pages near the viewport only. @param {Session} s */
+function watchPages(s) {
+  return new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         const p = s.pages.find((q) => q.el === entry.target);
@@ -2643,10 +2668,38 @@ async function showSheet(id, token) {
     },
     { rootMargin: "100% 0px" },
   );
-  for (const p of s.pages) addPageEl(s, p, list);
-  renumber(s);
-  restorePosition(s, data.position);
-  s.leave = trackPosition(s);
+}
+
+/**
+ * A public sheet of the admin's, read-only: its backgrounds and audio, no socket, no tools, no position saved,
+ * and a control that copies it into this member's space (agent ADR 0034).
+ * @param {Session} s @param {string} name
+ */
+function showPublicSheet(s, name) {
+  const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
+  const copy = h("button", { type: "button", class: "primary" }, "Copy to my sheets");
+  copy.addEventListener("click", guarded(async () => {
+    const made = /** @type {SheetSummary} */ (await api("POST", "/api/sheets/" + s.id + "/copy", {}));
+    location.hash = "#/sheet/" + made.id;
+  }));
+  bar.className = "aligned";
+  bar.replaceChildren(back, h("h1", { title: name }, name), copy);
+  view.replaceChildren(s.list);
+  s.observer = watchPages(s);
+  for (const p of s.pages) addPageEl(s, p, s.list);
+  // No socket tells this device when the admin switches the sheet off: ask again whenever it comes back into view.
+  const recheck = () => {
+    if (document.visibilityState !== "visible" || current !== s) return;
+    api("GET", "/api/sheets/" + s.id).catch((err) => {
+      if (err instanceof ApiError && err.status === 404 && current === s) location.hash = "#/";
+    });
+  };
+  document.addEventListener("visibilitychange", recheck);
+  window.addEventListener("focus", recheck);
+  s.leave = () => {
+    document.removeEventListener("visibilitychange", recheck);
+    window.removeEventListener("focus", recheck);
+  };
 }
 
 /**
@@ -2791,7 +2844,7 @@ function pickFolder(sheetName, folders, now) {
  * @param {FolderRow[]} folders
  * @param {number} token
  */
-function sheetRow(sheet, folders, token) {
+function sheetRow(sheet, folders, token, admin = false) {
   const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
   const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
@@ -2816,7 +2869,10 @@ function sheetRow(sheet, folders, token) {
     await api("DELETE", "/api/sheets/" + sheet.id);
     reload();
   }));
-  return h("li", { class: "sheet", "data-id": sheet.id }, gripButton(sheet.name), open, h("div", { class: "actions" }, rename, move, del));
+  const actions = h("div", { class: "actions" }, rename, move, del);
+  // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADR 0034).
+  if (admin && !folders.find((f) => f.id === sheet.folder)?.public) actions.prepend(publicSwitch("Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
+  return h("li", { class: "sheet", "data-id": sheet.id }, gripButton(sheet.name), open, actions);
 }
 
 /**
@@ -2825,7 +2881,7 @@ function sheetRow(sheet, folders, token) {
  * @param {number} sheetCount
  * @param {number} token
  */
-function folderRow(folder, sheetCount, token) {
+function folderRow(folder, sheetCount, token, admin = false) {
   const count = sheetCount + (sheetCount === 1 ? " sheet" : " sheets");
   const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
   const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
@@ -2841,7 +2897,44 @@ function folderRow(folder, sheetCount, token) {
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
-  return h("li", { class: "sheet folder", "data-id": folder.id }, gripButton(folder.name), open, h("div", { class: "actions" }, rename, del));
+  const actions = h("div", { class: "actions" }, rename, del);
+  if (admin) actions.prepend(publicSwitch("Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
+  return h("li", { class: "sheet folder", "data-id": folder.id }, gripButton(folder.name), open, actions);
+}
+
+/**
+ * The admin's switch that shows a sheet or folder to every member, read-only (agent ADR 0034).
+ * @param {string} label @param {boolean} on @param {string} path the sheet or folder @param {number} token
+ */
+function publicSwitch(label, on, path, token) {
+  const b = h("button", { type: "button", "aria-pressed": String(on), "aria-label": label }, "Public");
+  b.addEventListener("click", guarded(async () => {
+    await api("PUT", path + "/public", { public: !on });
+    void refreshList(token);
+  }));
+  return b;
+}
+
+/**
+ * One row of the Public section: open it read-only, or copy it into this member's space.
+ * @param {PublicSheet | { id: string, name: string, sheets: PublicSheet[] }} item
+ */
+function publicRow(item) {
+  const folder = "sheets" in item;
+  const meta = folder ? item.sheets.length + (item.sheets.length === 1 ? " sheet" : " sheets") : item.pageCount + (item.pageCount === 1 ? " page" : " pages");
+  const open = h("a", { class: "open", href: (folder ? "#/public/" : "#/sheet/") + item.id }, h("span", { class: "name" }, item.name), h("span", { class: "meta" }, meta));
+  const copy = h("button", { type: "button", "aria-label": "Copy " + item.name + " to my sheets" }, "Copy");
+  copy.addEventListener("click", guarded(() => copyPublic(folder ? "folders" : "sheets", item.id)));
+  return h("li", { class: "sheet" + (folder ? " folder" : "") }, open, h("div", { class: "actions" }, copy));
+}
+
+/**
+ * Copy a public sheet or folder into this member's space and open the copy.
+ * @param {"sheets" | "folders"} kind @param {string} id
+ */
+async function copyPublic(kind, id) {
+  const made = /** @type {{ id: string, folder?: FolderRow }} */ (await api("POST", "/api/" + kind + "/" + id + "/copy", {}));
+  location.hash = made.folder && kind === "folders" ? "#/folder/" + made.folder.id : "#/sheet/" + made.id;
 }
 
 /**
@@ -3037,11 +3130,16 @@ const whoAmI = () =>
     throw err;
   }));
 
-/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply }>} */
+/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply }>} */
 async function loadLists() {
   const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
-  const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply }} */ (s);
-  return { sheets: list.sheets, folders: /** @type {{ folders: FolderRow[] }} */ (f).folders, order: list.order ?? { main: [], folders: {} } };
+  const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply }} */ (s);
+  return {
+    sheets: list.sheets,
+    folders: /** @type {{ folders: FolderRow[] }} */ (f).folders,
+    order: list.order ?? { main: [], folders: {} },
+    shared: list.public ?? { folders: [], sheets: [] },
+  };
 }
 
 /**
@@ -3064,7 +3162,7 @@ async function logout() {
 /** @param {number} token */
 async function showList(token) {
   inFolder = "";
-  const [{ sheets, folders, order }, member] = await Promise.all([loadLists(), whoAmI()]);
+  const [{ sheets, folders, order, shared }, member] = await Promise.all([loadLists(), whoAmI()]);
   if (token !== route) return;
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
@@ -3084,19 +3182,24 @@ async function showList(token) {
   const who = h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
   bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, who, logoutButton, newFolder, create);
 
+  // The admin's public sheets and folders, at the top of every other member's list (agent ADR 0034).
+  const publicItems = [...shared.folders, ...shared.sheets];
+  const publicSection = publicItems.length
+    ? [h("section", { class: "public", "aria-label": "Public" }, h("h2", {}, "Public"), h("ul", { class: "sheets shared" }, ...publicItems.map(publicRow)))]
+    : [];
   if (!sheets.length && !folders.length) {
-    view.replaceChildren(h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));
+    view.replaceChildren(...publicSection, h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));
     return;
   }
-  const ul = h("ul", { class: "sheets" });
+  const ul = h("ul", { class: "sheets mine" });
   /** @type {ListItem[]} */
   const items = [...folders.map((f) => ({ id: f.id, stamp: f.created, folder: f })), ...sheets.filter((s) => !s.folder).map((s) => ({ id: s.id, stamp: s.updated, sheet: s }))];
   for (const item of arrange(items, order.main, (i) => i.stamp)) {
-    if (item.folder) ul.append(folderRow(item.folder, sheets.filter((s) => s.folder === item.id).length, token));
-    else if (item.sheet) ul.append(sheetRow(item.sheet, folders, token));
+    if (item.folder) ul.append(folderRow(item.folder, sheets.filter((s) => s.folder === item.id).length, token, member.admin));
+    else if (item.sheet) ul.append(sheetRow(item.sheet, folders, token, member.admin));
   }
   makeSortable(ul, "main", token, (folderId) => arrange(sheets.filter((s) => s.folder === folderId), order.folders[folderId] ?? [], (s) => s.updated).map((s) => s.id));
-  view.replaceChildren(ul);
+  view.replaceChildren(...publicSection, ul);
 }
 
 /**
@@ -3105,7 +3208,7 @@ async function showList(token) {
  */
 async function showFolder(id, token) {
   inFolder = id;
-  const { sheets, folders, order } = await loadLists();
+  const [{ sheets, folders, order }, member] = await Promise.all([loadLists(), whoAmI()]);
   if (token !== route) return;
   const folder = folders.find((f) => f.id === id);
   if (!folder) {
@@ -3127,9 +3230,30 @@ async function showFolder(id, token) {
     return;
   }
   const ul = h("ul", { class: "sheets" });
-  for (const sheet of arrange(inside, order.folders[id] ?? [], (s) => s.updated)) ul.append(sheetRow(sheet, folders, token));
+  for (const sheet of arrange(inside, order.folders[id] ?? [], (s) => s.updated)) ul.append(sheetRow(sheet, folders, token, member.admin));
   makeSortable(ul, id, token, () => []);
   view.replaceChildren(ul);
+}
+
+/**
+ * A public folder of the admin's: its sheets, read-only, and a control that copies the whole folder (agent ADR 0034).
+ * @param {string} id @param {number} token
+ */
+async function showPublicFolder(id, token) {
+  inFolder = "";
+  const { shared } = await loadLists();
+  if (token !== route) return;
+  const folder = shared.folders.find((f) => f.id === id);
+  if (!folder) {
+    location.hash = "#/"; // no longer public
+    return;
+  }
+  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const copy = h("button", { type: "button", class: "primary" }, "Copy folder to my sheets");
+  copy.addEventListener("click", guarded(() => copyPublic("folders", id)));
+  bar.className = "aligned";
+  bar.replaceChildren(back, h("h1", {}, folder.name), copy);
+  view.replaceChildren(folder.sheets.length ? h("ul", { class: "sheets shared" }, ...folder.sheets.map(publicRow)) : h("p", { class: "empty" }, "No sheets in this folder."));
 }
 
 // ---------------------------------------------------------------------- router
@@ -3153,7 +3277,14 @@ function navigate() {
   flushers.get(match?.[1] ?? "")?.();
   flushQueued(match?.[1]);
   const folder = /^#\/folder\/([0-9a-f]{12})$/.exec(location.hash);
-  const task = match ? showSheet(/** @type {string} */ (match[1]), token) : folder ? showFolder(/** @type {string} */ (folder[1]), token) : showList(token);
+  const shared = /^#\/public\/([0-9a-f]{12})$/.exec(location.hash);
+  const task = match
+    ? showSheet(/** @type {string} */ (match[1]), token)
+    : folder
+      ? showFolder(/** @type {string} */ (folder[1]), token)
+      : shared
+        ? showPublicFolder(/** @type {string} */ (shared[1]), token)
+        : showList(token);
   task.catch((err) => {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });
