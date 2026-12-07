@@ -186,7 +186,9 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         if key := setup(root):
             keys[root] = key
         members = Members(root, fail_delay=login_fail_delay, clock=clock)
-        spaces = Spaces(root, command=agent_command, timeout=agent_timeout, **store_options)
+        spaces = Spaces(
+            root, command=agent_command, timeout=agent_timeout, clock=clock, **store_options
+        )
         admin = admin_space(root).name
         store, agent = spaces.store(admin), spaces.agent(admin)
         names = allowed_host_names(allowed_hosts or [])

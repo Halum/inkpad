@@ -123,6 +123,10 @@ async function api(method, path, body, headers = {}) {
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
   if (reply.status === 401) location.reload(); // the session ended: the server shows the login page
+  if (reply.status === 429) {
+    const why = /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error; // a limit's reason, shown to the writer
+    throw new ApiError(typeof why === "string" ? why : "Try again later.", 429);
+  }
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
   return reply.json();
 }
@@ -168,8 +172,15 @@ const askButtons = new Set();
 /** The soft moving edge glow shown while Claude works (CSS decides how it looks). */
 const glowEl = h("div", { id: "glow", "aria-hidden": "true" });
 const noteDismiss = h("button", { type: "button" }, "Dismiss");
-const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, h("span", {}, "The request could not be processed. Try again later."), noteDismiss);
-noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
+const FAILED_NOTE = "The request could not be processed. Try again later.";
+const agentNoteText = h("span", {}, FAILED_NOTE);
+const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, agentNoteText, noteDismiss);
+/** A 429's reason is up: it stays through an idle message (a reconnect sends one) until the next ask, Dismiss, another screen or a state other than idle. */
+let refusalUp = false;
+noteDismiss.addEventListener("click", () => {
+  refusalUp = false;
+  agentNote.classList.add("hidden");
+});
 /** The agent's last answer, a fixed overlay at the bottom (agent ADR 0025). Text goes in with textContent only. */
 const replyKind = h("span", { class: "kind" });
 const replyText = h("div", { class: "text" });
@@ -221,7 +232,11 @@ function setAgent(state) {
   agentState = state;
   document.body.dataset.agent = state;
   for (const b of askButtons) b.disabled = state === "working";
-  agentNote.classList.toggle("hidden", state !== "failed");
+  if (state !== "idle") refusalUp = false;
+  if (!refusalUp) {
+    agentNoteText.textContent = FAILED_NOTE;
+    agentNote.classList.toggle("hidden", state !== "failed");
+  }
   if (state === "working") hideReply();
 }
 
@@ -280,11 +295,21 @@ async function askClaude(sheetId, pageId) {
   /** @type {Record<string, string>} */
   const body = { kind: choice.kind };
   if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
+  if (refusalUp) {
+    refusalUp = false; // a new ask: the old refusal no longer holds
+    agentNote.classList.add("hidden");
+  }
   if (choice.note) body.note = choice.note;
   try {
     await api("POST", "/api/sheets/" + sheetId + "/ask", body);
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) return; // Claude is already on it; the socket says so
+    if (err instanceof ApiError && err.status === 429) {
+      agentNoteText.textContent = err.message; // the daily limit or Claude busy: nothing was queued
+      agentNote.classList.remove("hidden");
+      refusalUp = true;
+      return;
+    }
     alert(errorText(err));
   }
 }
@@ -3179,7 +3204,10 @@ async function showList(token) {
   const logoutButton = h("button", { type: "button" }, "Log out");
   logoutButton.addEventListener("click", guarded(logout));
   bar.className = "aligned";
-  const who = h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
+  // The admin reaches the Members page through their own name: no extra control, so the bar never shifts.
+  const who = member.admin
+    ? h("a", { class: "who", href: "#/members", "aria-label": "Members, logged in as " + member.name, title: "Members" }, member.name)
+    : h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
   bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, who, logoutButton, newFolder, create);
 
   // The admin's public sheets and folders, at the top of every other member's list (agent ADR 0034).
@@ -3256,10 +3284,87 @@ async function showPublicFolder(id, token) {
   view.replaceChildren(folder.sheets.length ? h("ul", { class: "sheets shared" }, ...folder.sheets.map(publicRow)) : h("p", { class: "empty" }, "No sheets in this folder."));
 }
 
+/**
+ * Show a member key once, in a dialog, until Done. @param {string} title @param {string} key
+ * @returns {Promise<void>}
+ */
+function showKey(title, key) {
+  return new Promise((resolve) => {
+    const done = h("button", { type: "button", class: "primary" }, "Done");
+    const dialog = h("dialog", { class: "dialog", "aria-label": title }, h("h2", {}, title), h("div", { class: "hint" }, "Shown only now: hand it over in person."), h("output", { class: "key" }, key), h("div", { class: "actions" }, done));
+    done.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    done.focus();
+  });
+}
+
+/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number }} MemberRow */
+
+/** @param {string | null} stamp */
+const shortWhen = (stamp) => (stamp ? new Date(stamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
+
+/**
+ * The admin page: every member with the trace stats, add, replace key and remove (agent ADR 0035).
+ * @param {number} token
+ */
+async function showMembers(token) {
+  inFolder = "";
+  const member = await whoAmI();
+  if (token !== route) return;
+  if (!member.admin) {
+    location.hash = "#/"; // the server refuses the page's endpoints for everyone else
+    return;
+  }
+  const { members } = /** @type {{ members: MemberRow[] }} */ (await api("GET", "/api/members"));
+  if (token !== route) return;
+  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const add = h("button", { type: "button", class: "primary" }, "Add member");
+  add.addEventListener("click", guarded(async () => {
+    const name = prompt("Name of the new member")?.trim();
+    if (!name) return;
+    const made = /** @type {{ name: string, key: string }} */ (await api("POST", "/api/members", { name }));
+    await showKey(made.name + "'s key", made.key);
+    void showMembers(route);
+  }));
+  bar.className = "aligned";
+  bar.replaceChildren(back, h("h1", {}, "Members"), statusEl, add);
+  const head = h("tr", {}, ...["Name", "Last visit", "Last Ask Claude", "Today", "7 days", "Lifetime", "Actions"].map((t) => h("th", { scope: "col" }, t)));
+  const rows = members.map((m) => {
+    const replace = h("button", { type: "button", "aria-label": "Replace key of " + m.name }, "Replace key");
+    replace.addEventListener("click", guarded(async () => {
+      const whose = m.admin ? "your devices, this one too," : m.name + "'s devices";
+      if (!confirm("Replace " + (m.admin ? "your" : m.name + "'s") + " key? Every one of " + whose + " is logged out.")) return;
+      const { key } = /** @type {{ key: string }} */ (await api("POST", "/api/members/" + m.id + "/key"));
+      await showKey(m.admin ? "Your new key" : m.name + "'s new key", key);
+      if (m.admin) location.replace("/"); // this session ended with the old key: the login page
+      else void showMembers(route);
+    }));
+    const actions = h("div", { class: "row-actions" }, replace);
+    if (!m.admin) {
+      const remove = h("button", { type: "button", class: "danger", "aria-label": "Remove " + m.name }, "Remove");
+      remove.addEventListener("click", guarded(async () => {
+        if (!confirm("Remove " + m.name + "? Their devices are logged out and their sheets move to the trash.")) return;
+        await api("DELETE", "/api/members/" + m.id);
+        void showMembers(route);
+      }));
+      actions.append(remove);
+    }
+    const name = h("th", { scope: "row" }, m.name + (m.admin ? " (admin)" : ""));
+    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime)].map((t) => h("td", {}, t)), h("td", {}, actions));
+  });
+  view.replaceChildren(h("div", { class: "members-wrap" }, h("table", { class: "members" }, h("thead", {}, head), h("tbody", {}, ...rows))));
+}
+
 // ---------------------------------------------------------------------- router
 
 function navigate() {
   const token = ++route;
+  refusalUp = false; // a refusal belongs to the sheet it was asked on
   setAgent("idle"); // the next sheet's socket tells its own state
   hideReply();
   closeText(true); // the answer being typed goes to its own sheet first
@@ -3278,7 +3383,9 @@ function navigate() {
   flushQueued(match?.[1]);
   const folder = /^#\/folder\/([0-9a-f]{12})$/.exec(location.hash);
   const shared = /^#\/public\/([0-9a-f]{12})$/.exec(location.hash);
-  const task = match
+  const task = location.hash === "#/members"
+    ? showMembers(token)
+    : match
     ? showSheet(/** @type {string} */ (match[1]), token)
     : folder
       ? showFolder(/** @type {string} */ (folder[1]), token)

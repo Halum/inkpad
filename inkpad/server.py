@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from inkpad import members as registry
+from inkpad.agent import LimitError
 from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
@@ -150,7 +152,7 @@ def make_handler(
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/ask",
-            lambda m, b: (202, {"state": spaces.agent(ctx.member).ask(m["sheet"], b)}),
+            lambda m, b: (202, {"state": spaces.ask(ctx.member, m["sheet"], b)}),
             wants_body=True,
         ),
         route(
@@ -271,6 +273,58 @@ def make_handler(
         route("-", f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/png", lambda m, b: (405, {})),
     ]
 
+    # The admin page's endpoints: for any other member they do not exist (404 like a missing route).
+    admin_routes: list[Route] = [
+        route(
+            "GET",
+            "/api/members",
+            lambda m, b: (200, {"members": registry.stats(spaces.root, spaces.clock())}),
+        ),
+        route(
+            "POST",
+            "/api/members",
+            lambda m, b: (201, _registry(lambda: registry.new_member(spaces.root, _name(b)))),
+            wants_body=True,
+        ),
+        route(
+            "POST",
+            f"/api/members/(?P<member>{ID})/key",
+            lambda m, b: (200, {"key": _rekeyed(m["member"])}),
+        ),
+        route(
+            "DELETE",
+            f"/api/members/(?P<member>{ID})",
+            lambda m, b: (200, _member_removed(m["member"])),
+        ),
+    ]
+
+    def _registry[T](change: Callable[[], T]) -> T:
+        """A change to the members registry: an unknown member is not found, a refusal invalid."""
+        try:
+            return change()
+        except LookupError as exc:
+            raise NotFoundError("not found") from exc
+        except ValueError as exc:
+            raise InvalidError(str(exc)) from exc
+
+    def _rekeyed(member_id: str) -> str:
+        ctx.secret = True
+        return _registry(lambda: registry.replace_key(spaces.root, member_id))
+
+    def _name(body: object) -> object:
+        ctx.secret = True
+        return _obj(body).get("name")
+
+    def _member_removed(member_id: str) -> dict[str, bool]:
+        _registry(lambda: registry.remove_member(spaces.root, member_id))
+        return {"ok": True}
+
+    def _is_admin() -> bool:
+        try:
+            return bool(spaces.profile(ctx.member)["admin"])
+        except NotFoundError:
+            return False
+
     def _secure() -> bool:
         return host_only(ctx.headers.get("Host") or "") in listed
 
@@ -360,7 +414,9 @@ def make_handler(
             self.send_header("Content-Length", str(length))
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
-            self.send_header("Cache-Control", "no-cache")
+            # An answer holding a member key is never stored; every other answer revalidates.
+            secret = getattr(ctx, "secret", False)
+            self.send_header("Cache-Control", "no-store" if secret else "no-cache")
             if cookie := getattr(ctx, "cookie", None):
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
@@ -380,7 +436,7 @@ def make_handler(
                     self._json(421, {"error": "unexpected Host header"})
                     return
                 path = urlsplit(self.path).path
-                ctx.headers, ctx.cookie = self.headers, None
+                ctx.headers, ctx.cookie, ctx.secret = self.headers, None, False
                 ctx.token = session_token(self.headers.get("Cookie"))
                 session = members.session(ctx.token)
                 ctx.member = session.member if session else None
@@ -422,7 +478,8 @@ def make_handler(
             self._send(200, "text/html; charset=utf-8", body)
 
         def _api(self, method: str, path: str) -> None:
-            found = [(r, m) for r in routes if (m := r[1].fullmatch(path))]
+            table = routes + admin_routes if _is_admin() else routes
+            found = [(r, m) for r in table if (m := r[1].fullmatch(path))]
             if not found:
                 self._json(404, {"error": "not found"})
                 return
@@ -462,6 +519,8 @@ def make_handler(
                 self._json(409, {"error": str(exc)})
             except InvalidError as exc:
                 self._json(400, {"error": str(exc)})
+            except LimitError as exc:
+                self._json(429, {"error": str(exc)})
             except UnauthorizedError as exc:
                 self._json(401, {"error": str(exc)})
             except StoreError as exc:
