@@ -75,6 +75,7 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 }
 #bar h1 { margin: 0; min-width: 0; }
 /* Who is logged in, beside Log out: a long name ellipsizes instead of pushing the buttons. */
+#bar a.who { text-decoration: underline dotted; text-underline-offset: 3px; } /* the admin's way to the Members page */
 #bar .who { flex-shrink: 1; min-width: 2em; max-width: 10em; color: var(--muted); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* One line per row whatever the font: the name ellipsizes first, then the tools row scrolls sideways. */
 #bar > :not(h1), #bar .row > :not(h1), #bar .group { flex-shrink: 0; }
@@ -193,6 +194,15 @@ body.text-mode .page canvas { cursor: text; }
 .dialog legend { padding: 0; margin-bottom: var(--s2); color: var(--muted); font-size: var(--fs-meta); }
 .dialog .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--touch); }
 .dialog textarea { font: inherit; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
+.dialog .hint { color: var(--muted); font-size: var(--fs-meta); }
+.dialog .key { display: block; margin-top: var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); font: 600 1.25rem/1.3 ui-monospace, Menlo, monospace; letter-spacing: .05em; word-break: break-all; user-select: all; -webkit-user-select: all; }
+/* The admin page: one row per member. */
+.members-wrap { overflow-x: auto; padding: var(--s3); }
+.members { border-collapse: collapse; width: 100%; font-size: var(--fs-meta); }
+.members th, .members td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--hair); text-align: left; white-space: nowrap; }
+.members thead th { color: var(--muted); font-weight: 600; }
+.members tbody th { font-weight: 600; }
+.members td.actions { display: flex; gap: var(--s2); }
 .dialog .actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
 #agent-reply { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 33vh; display: flex; flex-direction: column; padding: var(--s2) calc(var(--s4) + var(--sar)) calc(var(--s2) + var(--sab)) calc(var(--s4) + var(--sal)); background: var(--bar); border-top: 1px solid var(--hair); }
 #agent-reply .head { display: flex; align-items: center; gap: var(--s3); }
