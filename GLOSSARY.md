@@ -30,6 +30,9 @@ A member's own folder for Claude Code, `data/claude/<member id>/`, outside every
 **Wall**:
 The bubblewrap sandbox every Ask Claude run is started in, so the run sees only its sheet folder, its member's Claude folder and the read-only parts of the system Claude needs; a run without it never starts. _Avoid_: Jail, container
 
+**Gate**:
+The wall's only way out to the network: a proxy the server opens for each Ask Claude run that lets through only the Anthropic API and refuses the server, loopback, the tailnet and private networks. _Avoid_: Firewall, proxy server
+
 **Public**:
 A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet is public when switched public itself or when it sits in a public folder. Only the admin switches it. _Avoid_: Shared, published
 

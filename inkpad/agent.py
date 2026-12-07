@@ -11,12 +11,17 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+import sysconfig
+import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from inkpad import relay
+from inkpad.gate import Gate
 from inkpad.store import (
     ConflictError,
     InvalidError,
@@ -71,6 +76,10 @@ SYSTEM = (
     "/usr/share/ca-certificates",
 )
 
+GATE = "/run/inkpad-gate"  # where the gate's socket is inside the wall
+PYTHON = os.path.realpath(sys.executable)  # runs the relay inside the wall, stdlib only
+RELAY = Path(relay.__file__).read_text()  # given with -c: nothing of the repo is bound
+
 
 def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
     """INKPAD_AGENT_COMMAND, split like a shell would; tests point it at a fake script."""
@@ -117,10 +126,11 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
     ]
 
 
-def sandbox(command: list[str], folder: Path, config: Path) -> list[str]:
+def sandbox(command: list[str], folder: Path, config: Path, gate: Path) -> list[str]:
     """The command walled in by bubblewrap (agent ADR 0036): the sheet folder and the member's
     Claude folder read-write at their real paths, the program read-only at its real path, the
-    system parts in SYSTEM read-only, network shared, a fresh /tmp, nothing else."""
+    system parts in SYSTEM read-only, a fresh /tmp, nothing else. Its network holds only loopback;
+    the relay inside starts the program with HTTPS_PROXY on the gate's socket (agent ADR 0037)."""
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise RuntimeError("bubblewrap (bwrap) is not installed: Ask Claude never runs unwalled")
@@ -128,7 +138,7 @@ def sandbox(command: list[str], folder: Path, config: Path) -> list[str]:
     if found is None:
         raise RuntimeError(f"{command[0]} is not installed")
     program = os.path.realpath(found)
-    wall = [bwrap, "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
+    wall = [bwrap, "--unshare-all", "--die-with-parent", "--new-session"]
     for path in map(Path, SYSTEM):
         if path.is_symlink() and path.is_dir():
             wall += ["--symlink", str(path.readlink()), str(path)]
@@ -136,10 +146,21 @@ def sandbox(command: list[str], folder: Path, config: Path) -> list[str]:
             wall += ["--ro-bind", str(path.resolve()), str(path)]
     wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]  # noqa: S108 - a fresh one
     wall += ["--ro-bind", program, program]
+    for part in (PYTHON, os.path.realpath(sysconfig.get_path("stdlib"))):  # not a venv's
+        wall += ["--ro-bind", part, part]
+    wall += ["--bind", str(gate), GATE]
     for rw in (config.resolve(), folder.resolve()):
         wall += ["--bind", str(rw), str(rw)]
     wall += ["--remount-ro", "/"]  # the folders bubblewrap made on the way stay read-only
-    return [*wall, "--chdir", str(folder.resolve()), "--", program, *command[1:]]
+    relay = [PYTHON, "-I", "-S", "-c", RELAY, GATE]
+    return [*wall, "--chdir", str(folder.resolve()), "--", *relay, program, *command[1:]]
+
+
+def _shut(gate: Gate | None) -> None:
+    """Close a run's gate and remove its folder."""
+    if gate:
+        gate.close()
+        gate.path.parent.rmdir()
 
 
 class LimitError(StoreError):
@@ -375,10 +396,19 @@ class Agent:
         }
         self._set_aside_stale(folder, request_path)
         fds: tuple[int, ...] = ()
+        gate: Gate | None = None
         if self.command:
             command, env = self.command, {**os.environ, **run}
         else:  # walled, with nothing of the server's environment but the login (agent ADR 0036)
-            command = sandbox(default_command(session, resume), folder, self.config)
+            lobby = Path(tempfile.mkdtemp(prefix="inkpad-gate-"))  # short: a socket path's limit
+            try:
+                command = sandbox(
+                    default_command(session, resume), folder, self.config, lobby / "s"
+                )
+                gate = Gate(lobby / "s")
+            except BaseException:
+                lobby.rmdir()
+                raise
             env = {"HOME": str(self.config), "CLAUDE_CONFIG_DIR": str(self.config), **run}
             env |= {"LANG": "C.UTF-8", "DISABLE_AUTOUPDATER": "1"}
             if token := self._token():
@@ -397,17 +427,29 @@ class Agent:
                 text=True,
                 pass_fds=fds,
             )
+        except BaseException:
+            _shut(gate)
+            raise
         finally:
             for fd in fds:
                 os.close(fd)
         with self._lock:
             self._procs[sheet_id] = proc
-        threading.Thread(
-            target=self._watch,
-            args=(sheet_id, request_path, proc),
-            kwargs={"kind": request["kind"], "session": session, "resume": resume},
-            daemon=True,
-        ).start()
+
+        def watch() -> None:
+            try:
+                self._watch(
+                    sheet_id,
+                    request_path,
+                    proc,
+                    kind=request["kind"],
+                    session=session,
+                    resume=resume,
+                )
+            finally:
+                _shut(gate)
+
+        threading.Thread(target=watch, daemon=True).start()
 
     def _token(self) -> str | None:
         """The login token: the server's environment, else its CLAUDE_CODE_OAUTH_TOKEN= line in

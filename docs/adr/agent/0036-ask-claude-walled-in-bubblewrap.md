@@ -1,6 +1,6 @@
 # Ask Claude runs walled in by bubblewrap, logged in by a token
 
-Status: agent decision, awaiting review. Amends 0019 (the agent command) and 0021 (where sessions live). Builds on 0033 (a store per member space) and 0035 (Ask Claude's limits).
+Status: agent decision, awaiting review; the network part amended by 0037 (no shared network, out only through a gate to the Anthropic API). Amends 0019 (the agent command) and 0021 (where sessions live). Builds on 0033 (a store per member space) and 0035 (Ask Claude's limits).
 
 Spec #87 lets every member use Ask Claude on the server's one Claude account and asks that a member who tricks Claude still cannot reach other members, the server or the admin's files. Ticket #92 builds that.
 
