@@ -211,6 +211,16 @@ def make_handler(
             wants_body=True,
         ),
         route(
+            "POST",
+            f"/api/sheets/(?P<sheet>{ID})/copy",
+            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"])),
+        ),
+        route(
+            "POST",
+            f"/api/folders/(?P<folder>{ID})/copy",
+            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"])),
+        ),
+        route(
             "PUT",
             f"/api/folders/(?P<folder>{ID})/public",
             lambda m, b: (

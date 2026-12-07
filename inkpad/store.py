@@ -694,6 +694,74 @@ class Store:
                 "position": None,
             }
 
+    def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
+        """Copy a public sheet into another space as a snapshot: new sheet and page ids,
+        backgrounds, audio items and files, instructions.md with page ids mapped; nothing
+        written on it (ink, marks, requests, session, position) and no source file."""
+        new_id = _new_id()
+        building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
+        building.mkdir()
+        try:
+            with self._lock:
+                sheet = self._public_sheet(sheet_id)
+                origin = self.sheets / sheet_id
+                ids = {p["id"]: _new_id() for p in sheet["pages"]}
+                pages: list[Page] = []
+                for page in sheet["pages"]:
+                    background = page["background"]
+                    if background is not None:
+                        name = f"bg-{ids[page['id']]}{Path(background).suffix}"
+                        shutil.copyfile(origin / background, building / name)
+                        background = name
+                    pages.append({"id": ids[page["id"]], "background": background})
+                items = self._load_audio(sheet)
+                for item in items:
+                    shutil.copyfile(origin / item["file"], building / item["file"])
+                instructions = origin / "instructions.md"
+                if instructions.is_file():
+                    text = instructions.read_text("utf-8")
+                    for old, new in ids.items():
+                        text = text.replace(old, new)
+                    _atomic_write(building / "instructions.md", text.encode("utf-8"))
+            spots = [
+                {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
+                for item in items
+            ]
+            if spots:
+                _atomic_write(building / "audio.json", _dump({"items": spots}))
+            now = _now()
+            copy: Sheet = {
+                "id": new_id,
+                "name": sheet["name"],
+                "created": now,
+                "updated": now,
+                "pages": pages,
+                "folder": folder,
+            }
+            _atomic_write(building / "sheet.json", _dump(copy))
+            with target._lock:
+                building.rename(target.sheets / new_id)
+                _fsync_dir(target.sheets)
+                return target._full(copy)
+        except Exception:
+            shutil.rmtree(building, ignore_errors=True)
+            raise
+
+    def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
+        """A public folder's name and its sheet ids (all public, being in it)."""
+        with self._lock:
+            folder = self._find_folder(self._public_folders(), folder_id)
+            inside = []
+            for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
+                if not ID_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    if self._read_sheet(entry.name).get("folder") == folder_id:
+                        inside.append(entry.name)
+                except StoreError:
+                    continue
+            return folder["name"], inside
+
     def is_public(self, sheet_id: str) -> bool:
         with self._lock:
             try:

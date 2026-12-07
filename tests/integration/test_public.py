@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -252,3 +253,109 @@ def test_a_member_gets_no_socket_on_a_public_sheet(three: tuple[App, Client, Cli
     assert refused.value.response.status_code == 403
     with open_as(app.cookie) as ws:  # the admin keeps working on the original
         assert json.loads(ws.recv(timeout=3))["type"] in {"marks", "count", "agent", "pages"}
+
+
+def _space(app: App, name: str) -> Path:
+    member = next(m for m in members.registry(app.root) if m["name"] == name)
+    return app.root / "spaces" / str(member["id"])
+
+
+def test_copy_makes_a_clean_snapshot_in_the_members_space(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    original = _admin_sheet_with_everything(app)
+    source = app.data / "sheets" / original["id"]
+    before = sorted(p.name for p in source.iterdir())
+
+    reply = ann.post(f"/api/sheets/{original['id']}/copy", {})
+    assert reply.status == 201, reply.body
+    copy = reply.json
+    assert copy["id"] != original["id"]
+    assert copy["name"] == original["name"]
+    assert copy["folder"] is None
+    assert copy["public"] is False
+    assert copy["marks"] == {}
+    assert copy["position"] is None
+    old_page, new_page = original["pages"][0]["id"], copy["pages"][0]["id"]
+    assert len(copy["pages"]) == 1
+    assert new_page != old_page
+    assert copy["audio"] == [
+        {
+            "id": "a" * 12,
+            "page": new_page,
+            "x": 50,
+            "y": 60,
+            "label": "Hör zu",
+            "file": "audio-aaaaaaaaaaaa.mp3",
+        }
+    ]
+
+    folder = _space(app, "Ann") / "sheets" / copy["id"]
+    background = copy["pages"][0]["background"]
+    assert background == f"bg-{new_page}.png"
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        ["sheet.json", background, "audio.json", "audio-aaaaaaaaaaaa.mp3", "instructions.md"]
+    )
+    assert (folder / background).read_bytes() == (
+        source / original["pages"][0]["background"]
+    ).read_bytes()
+    assert (folder / "audio-aaaaaaaaaaaa.mp3").read_bytes() == (
+        source / "audio-aaaaaaaaaaaa.mp3"
+    ).read_bytes()
+    assert (folder / "instructions.md").read_text() == f"Page {new_page}: answers are A, B, C"
+    assert ann.get(f"/files/{copy['id']}/{background}").status == 200
+
+    again = ann.post(f"/api/sheets/{original['id']}/copy", {}).json
+    assert again["id"] not in {copy["id"], original["id"]}
+    assert sorted(r["id"] for r in ann.get("/api/sheets").json["sheets"]) == sorted(
+        [copy["id"], again["id"]]
+    )
+    assert sorted(p.name for p in source.iterdir()) == before  # the original is untouched
+
+    # switching public off hides it at once; the copies stay the member's
+    app.client.put(f"/api/sheets/{original['id']}/public", {"public": False})
+    assert ann.get(f"/api/sheets/{original['id']}").status == 404
+    assert ann.post(f"/api/sheets/{original['id']}/copy", {}).status == 404
+    assert ann.get(f"/files/{original['id']}/{original['pages'][0]['background']}").status == 404
+    assert ann.get(f"/api/sheets/{copy['id']}").status == 200
+
+
+def test_only_public_sheets_and_folders_can_be_copied(three: tuple[App, Client, Client]) -> None:
+    app, ann, ben = three
+    private = app.new_sheet("Private")
+    folder = app.client.post("/api/folders", {"name": "Private set"}).json
+    bens = ben.post("/api/sheets", {"name": "Ben's"}).json
+    missing_sheet = ann.post(f"/api/sheets/{MISSING}/copy", {})
+    missing_folder = ann.post(f"/api/folders/{MISSING}/copy", {})
+    assert missing_sheet.status == missing_folder.status == 404
+    for path in (f"/api/sheets/{private['id']}/copy", f"/api/sheets/{bens['id']}/copy"):
+        got = ann.post(path, {})
+        assert (got.status, got.body) == (missing_sheet.status, missing_sheet.body)
+    got = ann.post(f"/api/folders/{folder['id']}/copy", {})
+    assert (got.status, got.body) == (missing_folder.status, missing_folder.body)
+    assert ann.get("/api/sheets").json["sheets"] == []
+
+
+def test_copying_a_public_folder_makes_a_same_named_folder_of_copies(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    folder = app.client.post("/api/folders", {"name": "Lektion 3"}).json
+    sheets = [app.new_sheet(name) for name in ("Hören", "Lesen")]
+    for sheet in sheets:
+        app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    app.new_sheet("Outside")
+    app.client.put(f"/api/folders/{folder['id']}/public", {"public": True})
+
+    reply = ann.post(f"/api/folders/{folder['id']}/copy", {})
+    assert reply.status == 201, reply.body
+    made = reply.json["folder"]
+    assert made["name"] == "Lektion 3"
+    assert made["id"] != folder["id"]
+    assert [f["id"] for f in ann.get("/api/folders").json["folders"]] == [made["id"]]
+    rows = ann.get("/api/sheets").json["sheets"]
+    assert sorted(r["name"] for r in rows) == ["Hören", "Lesen"]
+    assert {r["folder"] for r in rows} == {made["id"]}
+    assert {r["id"] for r in rows} == {s["id"] for s in reply.json["sheets"]}
+    assert not {r["id"] for r in rows} & {s["id"] for s in sheets}
