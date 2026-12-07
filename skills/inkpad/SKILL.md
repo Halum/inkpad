@@ -44,13 +44,15 @@ cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: 
 
 To put a PDF or image into one member's list, only when the user names that member: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 
+Public sheets (agent ADR 0034): to share one of the admin's sheets or folders with every member, switch it public as the admin: `curl -s -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"public":true}' $API/api/sheets/<id>/public` (or `/api/folders/<id>/public`; `false` switches it off at once). Members see it read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy; a copy keeps `instructions.md` with its page ids mapped, so checking a member's copy works like any sheet in their space. Copies stay when the original goes private.
+
 On the very first start the server writes the admin key to `$INK/data/first-admin-key.txt` (deleted at the first admin login); tell the user where it is rather than reading it out.
 
 If the data folder is synced to another machine, act on the server machine: that is where the files are current, and the server is their only writer.
 
 ## Find a sheet
 
-`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount } ] }`. `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
+`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount, folder, public } ], order, public: { folders, sheets } }` (`public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
 
 ## Read a page (check work)
 

@@ -30,6 +30,7 @@ from inkpad.store import (
     Json,
     NotFoundError,
     Store,
+    StoreError,
     UnauthorizedError,
     _atomic_write,
     _dump,
@@ -244,6 +245,15 @@ def registry(root: Path) -> list[Json]:
     ]
 
 
+def _hidden[T](read: Callable[[], T]) -> T:
+    """Read from the admin's public set: any failure there (a damaged sheet.json, a file gone
+    meanwhile) is a plain not found, so nothing tells a member that an id exists."""
+    try:
+        return read()
+    except (StoreError, OSError) as exc:
+        raise NotFoundError("not found") from exc
+
+
 class Spaces:
     """One Store and one Agent per member, each rooted at spaces/<member id>. A watcher rereads
     the registry every update_scan seconds: a member added meanwhile gets their space opened (so
@@ -282,6 +292,65 @@ class Spaces:
 
     def agent(self, member_id: str) -> Agent:
         return self._get(member_id)[1]
+
+    # -- the admin's public sheets, as other members see them (agent ADR 0034) -------------
+
+    def _public_source(self, member_id: str) -> Store | None:
+        """The admin's store, where a non-admin member may read public sheets."""
+        admin = self.admin()
+        return None if member_id == admin else self.store(admin)
+
+    def store_if_admin(self, member_id: str) -> Store:
+        """The admin's own store, for what only the admin may do (the public switch); any other
+        member gets not found, like a missing id (spec #87)."""
+        if self._public_source(member_id) is not None:
+            raise NotFoundError("not found")
+        return self.store(member_id)
+
+    def sheet_list(self, member_id: str) -> Json:
+        own, source = self.store(member_id), self._public_source(member_id)
+        public = source.public_list() if source else {"folders": [], "sheets": []}
+        return {"sheets": own.list_sheets(), "order": own.get_order(), "public": public}
+
+    def sheet(self, member_id: str, sheet_id: str) -> Json:
+        """The member's own sheet, else the admin's public sheet read-only, else not found."""
+        try:
+            return dict(self.store(member_id).get_sheet(sheet_id))
+        except NotFoundError:
+            if (source := self._public_source(member_id)) is None:
+                raise
+            return _hidden(lambda: source.public_view(sheet_id))
+
+    def file(self, member_id: str, sheet_id: str, name: str) -> Path:
+        """A background or audio file of the member's own sheet, else of a public sheet."""
+        try:
+            return self.store(member_id).media_path(sheet_id, name)
+        except NotFoundError:
+            if (source := self._public_source(member_id)) is None:
+                raise
+            return _hidden(lambda: source.public_file(sheet_id, name))
+
+    def copy_sheet(self, member_id: str, sheet_id: str) -> Json:
+        """Copy the admin's public sheet into the member's space."""
+        source = self.store(self.admin())
+        return dict(_hidden(lambda: source.copy_public(sheet_id, self.store(member_id))))
+
+    def copy_folder(self, member_id: str, folder_id: str) -> Json:
+        """A same-named folder in the member's space holding copies of the public folder's
+        sheets; one that stops being public meanwhile is skipped."""
+        source, own = self.store(self.admin()), self.store(member_id)
+        name, sheet_ids = source.public_folder(folder_id)
+        folder = own.create_folder(name)
+        copies = []
+        for sheet_id in sheet_ids:
+            with contextlib.suppress(StoreError, OSError):  # no longer public, damaged, or gone
+                copies.append(dict(source.copy_public(sheet_id, own, folder["id"])))
+        return {"folder": folder, "sheets": copies}
+
+    def admin(self) -> str:
+        """The admin's member id."""
+        with self._lock:
+            return next(m for m, entry in self._current().items() if entry["admin"])
 
     def profile(self, member_id: str) -> Json:
         """The member's name and admin flag."""

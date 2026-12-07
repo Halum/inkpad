@@ -198,7 +198,37 @@ def make_handler(
         route(
             "GET",
             "/api/sheets",
-            lambda m, b: (200, {"sheets": own().list_sheets(), "order": own().get_order()}),
+            lambda m, b: (200, spaces.sheet_list(ctx.member)),
+        ),
+        route(
+            "PUT",
+            f"/api/sheets/(?P<sheet>{ID})/public",
+            lambda m, b: (
+                200,
+                spaces.store_if_admin(ctx.member).set_public(m["sheet"], _obj(b).get("public")),
+            ),
+            wants_body=True,
+        ),
+        route(
+            "POST",
+            f"/api/sheets/(?P<sheet>{ID})/copy",
+            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"])),
+        ),
+        route(
+            "POST",
+            f"/api/folders/(?P<folder>{ID})/copy",
+            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"])),
+        ),
+        route(
+            "PUT",
+            f"/api/folders/(?P<folder>{ID})/public",
+            lambda m, b: (
+                200,
+                spaces.store_if_admin(ctx.member).set_folder_public(
+                    m["folder"], _obj(b).get("public")
+                ),
+            ),
+            wants_body=True,
         ),
         route(
             "POST",
@@ -207,7 +237,9 @@ def make_handler(
             wants_body=True,
         ),
         route(
-            "GET", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, own().get_sheet(m["sheet"]))
+            "GET",
+            f"/api/sheets/(?P<sheet>{ID})",
+            lambda m, b: (200, spaces.sheet(ctx.member, m["sheet"])),
         ),
         route(
             "PATCH",
@@ -443,10 +475,10 @@ def make_handler(
             try:
                 if match is None:
                     raise NotFoundError("not found")
-                if match["name"].startswith("audio-"):
-                    self._audio(own().audio_path(match["sheet"], match["name"]))
+                target = spaces.file(ctx.member, match["sheet"], match["name"])
+                if target.name.startswith("audio-"):
+                    self._audio(target)
                     return
-                target = own().background_path(match["sheet"], match["name"])
                 self._send(
                     200,
                     "image/png" if target.suffix == ".png" else "image/jpeg",

@@ -174,11 +174,21 @@ class LiveServer:
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if not self._origin_ok(origin, host):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
-        if not self.members.member_of(session_token(request.headers.get("Cookie"))):
+        member = self.members.member_of(session_token(request.headers.get("Cookie")))
+        if not member or self._public_to(member, request.path):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if len(self.server.connections) >= MAX_CONNECTIONS:
             return conn.respond(HTTPStatus.SERVICE_UNAVAILABLE, "too many connections\n")
         return None
+
+    def _public_to(self, member: str, path: str) -> bool:
+        """A member never gets a socket on the admin's public sheet: no draws, ops, marks,
+        replies or device count reach them (agent ADR 0034)."""
+        admin = self.spaces.admin()
+        sheets = parse_qs(urlsplit(path).query).get("sheet", [])
+        if member == admin or len(sheets) != 1 or not ID_RE.fullmatch(sheets[0]):
+            return False
+        return self.spaces.store(admin).is_public(sheets[0])
 
     def _origin_ok(self, origin: str, host: str) -> bool:
         """Only the page's own origin may write ink: http://<host>:<port> or https://<name>."""
