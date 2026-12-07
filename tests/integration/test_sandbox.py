@@ -218,6 +218,11 @@ def test_a_walled_run_reaches_only_its_sheet_folder_and_its_claude_folder(tmp_pa
         sheet,
         config,
     )
+    # Test only: on a CI runner the probe's Python lives outside SYSTEM (/opt/hostedtoolcache).
+    prefix = os.path.realpath(sys.base_prefix)
+    assert not any(Path(prefix).is_relative_to(p) for p in (Path.home(), ROOT_DIR)), prefix
+    at = command.index("--remount-ro")
+    command[at:at] = ["--ro-bind", prefix, prefix]
     done = subprocess.run(command, capture_output=True, text=True, check=False, env={}, timeout=30)
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout)
