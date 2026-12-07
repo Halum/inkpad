@@ -7,3 +7,5 @@ Each sheet has one Claude session id, kept in `agent-session.json` in the sheet 
 All three kinds (check, make, update) share the session of their sheet. The id is not a secret and sits where the agent can read it; the agent cannot write it (the allow list names only the two temp files).
 
 A custom `INKPAD_AGENT_COMMAND` gets no session flags; it can read `INKPAD_SESSION` and `INKPAD_RESUME` (`1` when the session already exists) from its environment, which is how tests check the behaviour with the fake command. A unit test pins the flags of the default command.
+
+Amended by 0036 (spec #87): the transcripts live in the member's Claude folder, data/claude/<member id>/ (CLAUDE_CONFIG_DIR of the walled run), not in the server user's own Claude folder; a sheet's folder still there moves in when the member's space opens, so the session keeps resuming. A resume still needs the same sheet path and the same Claude folder.

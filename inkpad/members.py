@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -51,6 +52,7 @@ SESSIONS = "sessions.json"
 LOCK = "members.lock"
 FIRST_KEY = "first-admin-key.txt"
 SPACES = "spaces"
+CLAUDE = "claude"  # claude/<member id>: each member's Claude folder, outside every space
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
 NAME_MAX = 40
@@ -216,6 +218,17 @@ def setup(root: Path, environ: Mapping[str, str] = os.environ) -> str | None:
         return key
 
 
+def _move_transcripts(sheets: Path, config: Path, environ: Mapping[str, str] = os.environ) -> None:
+    """Sheets' Claude transcripts still in the server user's own Claude folder move into the
+    member's, where walled runs keep them, so the sheets' sessions keep resuming (ADR 0036)."""
+    old, new = claude_projects(environ), config / "projects"
+    for sheet in sorted(sheets.iterdir()) if sheets.is_dir() else []:
+        here, there = _project_dir(old, sheet), _project_dir(new, sheet)
+        if here.is_dir() and not there.exists():
+            new.mkdir(parents=True, exist_ok=True)
+            shutil.move(here, there)
+
+
 def admin_space(root: Path) -> Path:
     root = root.resolve()
     admin = next(m for m in _members(root) if m.get("admin"))
@@ -279,8 +292,8 @@ def replace_key(root: Path, who: str | None = None) -> str:
 
 
 def remove_member(root: Path, who: str) -> Path:
-    """Remove a member (never the admin): sessions end, the space moves to the data root's trash
-    (named by id, never by name). Returns where the space went."""
+    """Remove a member (never the admin): sessions end, the space and the member's Claude folder
+    move to the data root's trash (named by id, never by name). Returns where the space went."""
     root = root.resolve()
     with _locked(root):
         members = _members(root)
@@ -295,10 +308,14 @@ def remove_member(root: Path, who: str) -> Path:
         )
         _drop_sessions(root, member_id)
         (root / "trash").mkdir(exist_ok=True)
-        moved = root / "trash" / f"{_trash_stamp()}-space-{member_id}"
+        stamp = _trash_stamp()
+        moved = root / "trash" / f"{stamp}-space-{member_id}"
         space = root / SPACES / member_id
         if space.exists():
             space.rename(moved)
+        claude = root / CLAUDE / member_id  # their session transcripts (agent ADR 0036)
+        if claude.exists():
+            claude.rename(root / "trash" / f"{stamp}-claude-{member_id}")
         return moved
 
 
@@ -335,8 +352,10 @@ class Spaces:
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
         clock: Callable[[], float] = time.time,
+        env_file: Path | None = None,
     ) -> None:
         self.root = root.resolve()
+        self.env_file = env_file  # the server's .env, where Ask Claude's login token is
         self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
         self._asking = threading.Lock()  # one limit check and start at a time
         self.command = command
@@ -481,7 +500,12 @@ class Spaces:
             pdf_timeout=self.pdf_timeout,
             update_scan=self.update_scan,
         )
-        agent = Agent(store, self.command, timeout=self.timeout)
+        config = self.root / CLAUDE / member_id
+        config.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _move_transcripts(store.sheets, config)
+        agent = Agent(
+            store, self.command, config=config, timeout=self.timeout, env_file=self.env_file
+        )
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
         self._open[member_id] = (store, agent)
 

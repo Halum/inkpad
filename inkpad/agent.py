@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 import uuid
@@ -51,6 +52,24 @@ KINDS = ("check", "make", "update")
 SESSION_FILE = "agent-session.json"
 MARKS_TMP = ".tmp-marks.json"  # what the agent writes; the server renames it after a good run
 CHANGES_TMP = ".tmp-changes.json"
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable's name; from claude setup-token
+# The run reads the token from this pipe, never its environment: /proc/self/environ is readable
+# inside the wall (review round 1).
+TOKEN_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"  # noqa: S105 - a variable's name
+# What a walled run sees of the system (spec #87): shared libraries, DNS and CA certificates,
+# all read-only. Directory links (/lib to usr/lib) stay links; a linked file is bound as its target.
+SYSTEM = (
+    "/usr/lib",
+    "/usr/lib64",
+    "/lib",
+    "/lib64",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/usr/share/ca-certificates",
+)
 
 
 def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
@@ -98,6 +117,31 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
     ]
 
 
+def sandbox(command: list[str], folder: Path, config: Path) -> list[str]:
+    """The command walled in by bubblewrap (agent ADR 0036): the sheet folder and the member's
+    Claude folder read-write at their real paths, the program read-only at its real path, the
+    system parts in SYSTEM read-only, network shared, a fresh /tmp, nothing else."""
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        raise RuntimeError("bubblewrap (bwrap) is not installed: Ask Claude never runs unwalled")
+    found = shutil.which(command[0])
+    if found is None:
+        raise RuntimeError(f"{command[0]} is not installed")
+    program = os.path.realpath(found)
+    wall = [bwrap, "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
+    for path in map(Path, SYSTEM):
+        if path.is_symlink() and path.is_dir():
+            wall += ["--symlink", str(path.readlink()), str(path)]
+        elif path.exists():
+            wall += ["--ro-bind", str(path.resolve()), str(path)]
+    wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]  # noqa: S108 - a fresh one
+    wall += ["--ro-bind", program, program]
+    for rw in (config.resolve(), folder.resolve()):
+        wall += ["--bind", str(rw), str(rw)]
+    wall += ["--remount-ro", "/"]  # the folders bubblewrap made on the way stay read-only
+    return [*wall, "--chdir", str(folder.resolve()), "--", program, *command[1:]]
+
+
 class LimitError(StoreError):
     """An ask past one of Ask Claude's limits: refused at once (429), never queued."""
 
@@ -111,10 +155,14 @@ class Agent:
         store: Store,
         command: list[str] | None = None,
         *,
+        config: Path,
         timeout: float = 900.0,
+        env_file: Path | None = None,
     ) -> None:
         self.store = store
-        self.command = command  # None: the default claude command, with this sheet's session
+        self.command = command  # None: the default claude command, walled, with its session
+        self.config = config  # the member's Claude folder: CLAUDE_CONFIG_DIR of a walled run
+        self.env_file = env_file  # the server's .env, read for the login token at each run
         self.timeout = timeout
         # (sheet id, state, reply or None), called with no lock held
         self.listener: Callable[[str, str, Json | None], None] | None = None
@@ -318,25 +366,40 @@ class Agent:
     def _launch(self, sheet_id: str, request_path: Path, request: Json) -> None:
         """Start the agent command and its watcher; any failure on the way fails the run."""
         folder = self.store.sheets / sheet_id
-        env = dict(os.environ)
         session, resume = self._session(sheet_id)
-        env.update(
-            INKPAD_SHEET=sheet_id,
-            INKPAD_REQUEST=str(request_path),
-            INKPAD_SESSION=session,
-            INKPAD_RESUME="1" if resume else "0",
-        )
+        run = {
+            "INKPAD_SHEET": sheet_id,
+            "INKPAD_REQUEST": str(request_path),
+            "INKPAD_SESSION": session,
+            "INKPAD_RESUME": "1" if resume else "0",
+        }
         self._set_aside_stale(folder, request_path)
-        command = self.command or default_command(session, resume)
-        proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
-            [*command, self.prompt(sheet_id, request)],
-            cwd=folder,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        fds: tuple[int, ...] = ()
+        if self.command:
+            command, env = self.command, {**os.environ, **run}
+        else:  # walled, with nothing of the server's environment but the login (agent ADR 0036)
+            command = sandbox(default_command(session, resume), folder, self.config)
+            env = {"HOME": str(self.config), "CLAUDE_CONFIG_DIR": str(self.config), **run}
+            env |= {"LANG": "C.UTF-8", "DISABLE_AUTOUPDATER": "1"}
+            if token := self._token():
+                read, write = os.pipe()
+                os.write(write, token.encode())  # a few hundred bytes: fits the pipe
+                os.close(write)
+                env[TOKEN_FD], fds = str(read), (read,)
+        try:
+            proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's setting
+                [*command, self.prompt(sheet_id, request)],
+                cwd=folder,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                pass_fds=fds,
+            )
+        finally:
+            for fd in fds:
+                os.close(fd)
         with self._lock:
             self._procs[sheet_id] = proc
         threading.Thread(
@@ -345,6 +408,21 @@ class Agent:
             kwargs={"kind": request["kind"], "session": session, "resume": resume},
             daemon=True,
         ).start()
+
+    def _token(self) -> str | None:
+        """The login token: the server's environment, else its CLAUDE_CODE_OAUTH_TOKEN= line in
+        the .env, read at each run so adding it needs no restart. Never logged."""
+        if token := os.environ.get(TOKEN):
+            return token
+        try:
+            lines = self.env_file.read_text().splitlines() if self.env_file else []
+        except OSError:
+            return None
+        for line in lines:
+            name, _, value = line.strip().partition("=")
+            if name == TOKEN and value.strip():
+                return value.strip().strip("\"'")
+        return None
 
     @staticmethod
     def _set_aside_stale(folder: Path, request_path: Path) -> None:

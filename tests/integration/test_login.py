@@ -253,7 +253,9 @@ def test_the_first_start_moves_the_data_into_the_admin_space(
     assert (app.debug / "20260101T000000000000Z.json").is_file()  # into the admin's own folder
     assert [s["name"] for s in app.client.get("/api/sheets").json["sheets"]] == ["Old"]
     assert [f["name"] for f in app.client.get("/api/folders").json["folders"]] == ["Set"]
-    moved = claude / "projects" / re.sub("[^A-Za-z0-9]", "-", str(space / "sheets" / sheet_id))
+    # on into the admin's own Claude folder, where walled runs keep them (agent ADR 0036)
+    projects = root / "claude" / space.name / "projects"
+    moved = projects / re.sub("[^A-Za-z0-9]", "-", str(space / "sheets" / sheet_id))
     assert (moved / "s1.jsonl").is_file()
     assert not transcripts.exists()
 

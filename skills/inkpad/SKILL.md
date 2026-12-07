@@ -39,12 +39,14 @@ Members (on the server machine, also while it runs; print a key only for the use
 cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once (not a 12-hex name)
 cd "$INK" && .venv/bin/python -m inkpad.members list               # id and name of every member
 cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, their devices logged out
-cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space to data/trash
+cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space and Claude folder to data/trash
 ```
 
 The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
 
 Ask Claude limits (agent ADR 0035): a member who is not the admin gets 50 runs per Berlin day, and at most 10 runs go on at once on the server; past either, the ask answers 429 with the reason and starts nothing. A user who says Ask Claude refused is told which limit it was; nothing needs fixing on the server.
+
+Ask Claude's wall and login (agent ADR 0036): each run is walled in by bubblewrap and sees only its sheet folder and the member's Claude folder `data/claude/<member id>/` (its session transcripts; leave it alone). A run that fails with "bubblewrap (bwrap) is not installed" needs `apt install bubblewrap` on the server; "Not logged in" means the server's `.env` lacks the token: tell Sajjad to run `claude setup-token` on the server as the server's user and add the line `CLAUDE_CODE_OAUTH_TOKEN=<token>` to the `.env` in the Ink Pad folder (no restart needed). Never create, read out or log the token yourself.
 
 To put a PDF or image into one member's list, only when the user names that member: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 

@@ -268,7 +268,7 @@ def test_removing_a_member_ends_their_sessions_and_moves_the_space_to_the_trash(
         assert _closed_with(ws) == 4401
     assert ann.get("/api/sheets").status == 401
     assert not space.exists()
-    kept = [p for p in (app.root / "trash").iterdir() if space.name in p.name]
+    kept = [p for p in (app.root / "trash").iterdir() if f"space-{space.name}" in p.name]
     assert len(kept) == 1
     assert (kept[0] / "sheets" / sheet["id"] / "sheet.json").is_file()
     names = [m["name"] for m in json.loads((app.root / "members.json").read_text())["members"]]
