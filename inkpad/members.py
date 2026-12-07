@@ -218,10 +218,10 @@ def setup(root: Path, environ: Mapping[str, str] = os.environ) -> str | None:
         return key
 
 
-def _move_transcripts(sheets: Path, config: Path) -> None:
+def _move_transcripts(sheets: Path, config: Path, environ: Mapping[str, str] = os.environ) -> None:
     """Sheets' Claude transcripts still in the server user's own Claude folder move into the
     member's, where walled runs keep them, so the sheets' sessions keep resuming (ADR 0036)."""
-    old, new = claude_projects(os.environ), config / "projects"
+    old, new = claude_projects(environ), config / "projects"
     for sheet in sorted(sheets.iterdir()) if sheets.is_dir() else []:
         here, there = _project_dir(old, sheet), _project_dir(new, sheet)
         if here.is_dir() and not there.exists():
@@ -292,8 +292,8 @@ def replace_key(root: Path, who: str | None = None) -> str:
 
 
 def remove_member(root: Path, who: str) -> Path:
-    """Remove a member (never the admin): sessions end, the space moves to the data root's trash
-    (named by id, never by name). Returns where the space went."""
+    """Remove a member (never the admin): sessions end, the space and the member's Claude folder
+    move to the data root's trash (named by id, never by name). Returns where the space went."""
     root = root.resolve()
     with _locked(root):
         members = _members(root)
@@ -308,13 +308,14 @@ def remove_member(root: Path, who: str) -> Path:
         )
         _drop_sessions(root, member_id)
         (root / "trash").mkdir(exist_ok=True)
-        moved = root / "trash" / f"{_trash_stamp()}-space-{member_id}"
+        stamp = _trash_stamp()
+        moved = root / "trash" / f"{stamp}-space-{member_id}"
         space = root / SPACES / member_id
         if space.exists():
             space.rename(moved)
         claude = root / CLAUDE / member_id  # their session transcripts (agent ADR 0036)
         if claude.exists():
-            claude.rename(root / "trash" / f"{_trash_stamp()}-claude-{member_id}")
+            claude.rename(root / "trash" / f"{stamp}-claude-{member_id}")
         return moved
 
 

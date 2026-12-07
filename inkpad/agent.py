@@ -52,7 +52,10 @@ KINDS = ("check", "make", "update")
 SESSION_FILE = "agent-session.json"
 MARKS_TMP = ".tmp-marks.json"  # what the agent writes; the server renames it after a good run
 CHANGES_TMP = ".tmp-changes.json"
-TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable's name; from claude setup-token; given to a run in its environment
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable's name; from claude setup-token
+# The run reads the token from this pipe, never its environment: /proc/self/environ is readable
+# inside the wall (review round 1).
+TOKEN_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"  # noqa: S105 - a variable's name
 # What a walled run sees of the system (spec #87): shared libraries, DNS and CA certificates,
 # all read-only. Directory links (/lib to usr/lib) stay links; a linked file is bound as its target.
 SYSTEM = (
@@ -371,6 +374,7 @@ class Agent:
             "INKPAD_RESUME": "1" if resume else "0",
         }
         self._set_aside_stale(folder, request_path)
+        fds: tuple[int, ...] = ()
         if self.command:
             command, env = self.command, {**os.environ, **run}
         else:  # walled, with nothing of the server's environment but the login (agent ADR 0036)
@@ -378,16 +382,24 @@ class Agent:
             env = {"HOME": str(self.config), "CLAUDE_CONFIG_DIR": str(self.config), **run}
             env |= {"LANG": "C.UTF-8", "DISABLE_AUTOUPDATER": "1"}
             if token := self._token():
-                env[TOKEN] = token
-        proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
-            [*command, self.prompt(sheet_id, request)],
-            cwd=folder,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+                read, write = os.pipe()
+                os.write(write, token.encode())  # a few hundred bytes: fits the pipe
+                os.close(write)
+                env[TOKEN_FD], fds = str(read), (read,)
+        try:
+            proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's setting
+                [*command, self.prompt(sheet_id, request)],
+                cwd=folder,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                pass_fds=fds,
+            )
+        finally:
+            for fd in fds:
+                os.close(fd)
         with self._lock:
             self._procs[sheet_id] = proc
         threading.Thread(

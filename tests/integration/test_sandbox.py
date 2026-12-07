@@ -20,7 +20,10 @@ PYTHON = os.path.realpath(sys.executable)  # a shebang cannot hold the venv path
 FAKE_BWRAP = f"""#!{PYTHON}
 import json, os, sys
 from pathlib import Path
-Path("wall.json").write_text(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}))
+fd = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR")
+token = os.read(int(fd), 1000).decode() if fd else None
+seen = {{"argv": sys.argv[1:], "env": dict(os.environ), "token": token}}
+Path("wall.json").write_text(json.dumps(seen))
 """
 
 
@@ -81,13 +84,15 @@ def test_the_default_run_is_claude_inside_bubblewrap_with_only_its_login_in_the_
     assert run[:2] == [str(claude.resolve()), "-p"]
     assert "--restricted" in run
     assert run[run.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit"
-    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "tok-123"  # noqa: S105 - a stand-in
+    # On a pipe, never in the environment: /proc/self/environ is readable inside the wall.
+    assert wall["token"] == "tok-123"  # noqa: S105 - a stand-in
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
     assert env["CLAUDE_CONFIG_DIR"] == config
     assert env["HOME"] == config
     assert "INKPAD_SERVER_ONLY" not in env
     assert "OTHER" not in env
     assert env["INKPAD_SHEET"] == sheet["id"]
-    assert "tok-123" not in json.dumps(argv)
+    assert "tok-123" not in json.dumps(argv) + json.dumps(env)
 
 
 def test_without_bubblewrap_the_run_fails_and_claude_never_starts(

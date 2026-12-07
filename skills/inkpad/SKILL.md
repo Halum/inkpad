@@ -39,7 +39,7 @@ Members (on the server machine, also while it runs; print a key only for the use
 cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once (not a 12-hex name)
 cd "$INK" && .venv/bin/python -m inkpad.members list               # id and name of every member
 cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, their devices logged out
-cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space to data/trash
+cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space and Claude folder to data/trash
 ```
 
 The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).

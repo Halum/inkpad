@@ -24,6 +24,12 @@ The 50 Ask Claude runs a member who is not the admin may start per Berlin day; i
 **Space**:
 One member's own sheets, folders, order, trash, inbox, positions, live sync and Claude runs, a folder of its own under the data root's spaces folder, invisible to every other member, the admin included. _Avoid_: Account, workspace, tenant
 
+**Claude folder**:
+A member's own folder for Claude Code, `data/claude/<member id>/`, outside every space: the config folder and home of that member's Ask Claude runs, holding their session transcripts. _Avoid_: Claude home, config dir
+
+**Wall**:
+The bubblewrap sandbox every Ask Claude run is started in, so the run sees only its sheet folder, its member's Claude folder and the read-only parts of the system Claude needs; a run without it never starts. _Avoid_: Jail, container
+
 **Public**:
 A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet is public when switched public itself or when it sits in a public folder. Only the admin switches it. _Avoid_: Shared, published
 
