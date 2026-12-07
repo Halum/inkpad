@@ -308,9 +308,11 @@ def make_handler(
             raise InvalidError(str(exc)) from exc
 
     def _rekeyed(member_id: str) -> str:
+        ctx.secret = True
         return _registry(lambda: registry.replace_key(spaces.root, member_id))
 
     def _name(body: object) -> object:
+        ctx.secret = True
         return _obj(body).get("name")
 
     def _member_removed(member_id: str) -> dict[str, bool]:
@@ -412,10 +414,9 @@ def make_handler(
             self.send_header("Content-Length", str(length))
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
-            # API answers (member keys among them) are never stored; files and pages revalidate.
-            self.send_header(
-                "Cache-Control", "no-store" if self.path.startswith("/api/") else "no-cache"
-            )
+            # An answer holding a member key is never stored; every other answer revalidates.
+            secret = getattr(ctx, "secret", False)
+            self.send_header("Cache-Control", "no-store" if secret else "no-cache")
             if cookie := getattr(ctx, "cookie", None):
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
@@ -435,7 +436,7 @@ def make_handler(
                     self._json(421, {"error": "unexpected Host header"})
                     return
                 path = urlsplit(self.path).path
-                ctx.headers, ctx.cookie = self.headers, None
+                ctx.headers, ctx.cookie, ctx.secret = self.headers, None, False
                 ctx.token = session_token(self.headers.get("Cookie"))
                 session = members.session(ctx.token)
                 ctx.member = session.member if session else None

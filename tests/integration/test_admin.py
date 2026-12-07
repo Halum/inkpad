@@ -360,11 +360,10 @@ def test_a_run_that_cannot_start_fails_and_frees_its_place(start: Callable[..., 
     assert app.agent.state(sheet) == "idle"
 
 
-def test_api_answers_are_never_kept_by_a_cache(app: App) -> None:
+def test_answers_with_a_member_key_are_never_kept_by_a_cache(app: App) -> None:
     added = app.client.post("/api/members", {"name": "Ann"})
     assert added.headers["cache-control"] == "no-store"
     rekeyed = app.client.post(f"/api/members/{added.json['id']}/key")
     assert rekeyed.headers["cache-control"] == "no-store"
-    assert app.client.get("/api/sheets").headers["cache-control"] == "no-store"
-    assert app.anon.get("/api/me").headers["cache-control"] == "no-store"  # 401 too
-    assert app.client.get("/app.js").headers["cache-control"] == "no-cache"
+    assert app.client.get("/api/members").headers["cache-control"] == "no-cache"  # no key in it
+    assert app.client.get("/api/sheets").headers["cache-control"] == "no-cache"
