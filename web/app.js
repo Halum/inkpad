@@ -155,6 +155,19 @@ function byId(id) {
 const bar = byId("bar");
 const view = byId("screen");
 const statusEl = h("div", { id: "status", role: "status" });
+/** A short note near the bottom, read out by screen readers, that never takes a tap. */
+const noticeEl = h("div", { id: "notice", "aria-live": "polite" });
+document.body.append(noticeEl);
+let noticeTimer = 0;
+/** @param {string} text */
+function notify(text) {
+  noticeEl.textContent = text;
+  noticeEl.style.animation = "none";
+  void noticeEl.offsetWidth; // restart the fade when a second note follows the first
+  noticeEl.style.animation = "";
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (noticeEl.textContent = ""), 3000);
+}
 /** Connection dot plus how many devices have the sheet open, always shown on a sheet (textContent, never HTML). */
 const hereEl = h("span", { id: "here" });
 /** @param {number} n */
@@ -2895,9 +2908,11 @@ function sheetRow(sheet, folders, token, admin = false) {
     reload();
   }));
   const actions = h("div", { class: "actions" }, rename, move, del);
+  const viaFolder = folders.find((f) => f.id === sheet.folder)?.public === true;
   // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADR 0034).
-  if (admin && !folders.find((f) => f.id === sheet.folder)?.public) actions.prepend(publicSwitch("Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
-  return h("li", { class: "sheet", "data-id": sheet.id }, gripButton(sheet.name), open, actions);
+  if (admin && !viaFolder) actions.prepend(publicSwitch(sheet.name, "Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
+  const pub = sheet.public === true || viaFolder;
+  return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), open, actions);
 }
 
 /**
@@ -2923,18 +2938,19 @@ function folderRow(folder, sheetCount, token, admin = false) {
     void refreshList(token);
   }));
   const actions = h("div", { class: "actions" }, rename, del);
-  if (admin) actions.prepend(publicSwitch("Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
-  return h("li", { class: "sheet folder", "data-id": folder.id }, gripButton(folder.name), open, actions);
+  if (admin) actions.prepend(publicSwitch(folder.name, "Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
+  return h("li", { class: "sheet folder" + (folder.public === true ? " is-public" : ""), "data-id": folder.id }, gripButton(folder.name), open, actions);
 }
 
 /**
  * The admin's switch that shows a sheet or folder to every member, read-only (agent ADR 0034).
- * @param {string} label @param {boolean} on @param {string} path the sheet or folder @param {number} token
+ * @param {string} name @param {string} label @param {boolean} on @param {string} path the sheet or folder @param {number} token
  */
-function publicSwitch(label, on, path, token) {
-  const b = h("button", { type: "button", "aria-pressed": String(on), "aria-label": label }, "Public");
+function publicSwitch(name, label, on, path, token) {
+  const b = h("button", { type: "button", class: "public-switch", "aria-pressed": String(on), "aria-label": label }, "Public");
   b.addEventListener("click", guarded(async () => {
     await api("PUT", path + "/public", { public: !on });
+    notify(name + (on ? " is private again" : " is now public"));
     void refreshList(token);
   }));
   return b;

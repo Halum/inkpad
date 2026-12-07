@@ -122,6 +122,11 @@ button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; s
 .sheet .meta { color: var(--muted); font-size: var(--fs-meta); }
 .sheet .actions { display: flex; gap: var(--s2); flex-shrink: 0; }
 .sheet.folder { border-left: var(--s1) solid var(--accent); }
+.sheet.is-public { background: color-mix(in srgb, var(--accent) 7%, #fff); } /* public: itself or through its folder */
+.sheet .public-switch[aria-pressed="true"] { background: var(--accent); color: #fff; }
+#notice { position: fixed; left: 50%; bottom: calc(var(--s5) + var(--sab)); transform: translateX(-50%); z-index: 30; max-width: calc(100vw - 2 * var(--s4) - var(--sal) - var(--sar)); width: max-content; padding: var(--s2) var(--s4); border-radius: var(--radius-lg); background: var(--text); color: #fff; box-shadow: 0 4px 16px rgba(20, 30, 45, .25); pointer-events: none; animation: notice 3s ease forwards; }
+#notice:empty { padding: 0; box-shadow: none; } /* stays in the page so the live region is heard */
+@keyframes notice { 0% { opacity: 0; } 8%, 80% { opacity: 1; } 100% { opacity: 0; } }
 /* The drag handle (agent ADR 0028): quiet, a grip of dots; touch-action none so only a drag that starts here is ours. */
 .sheet .grip { flex-shrink: 0; width: var(--touch); height: var(--touch); padding: 0; margin: 0 calc(-1 * var(--s2)) 0 calc(-1 * var(--s2)); border: 0; background: transparent; cursor: grab; touch-action: none; display: grid; place-items: center; }
 .sheet .grip::before { content: ""; width: 14px; height: 22px; background: radial-gradient(circle, var(--muted) 1.6px, transparent 2px) 0 0 / 7px 7.3px; }
