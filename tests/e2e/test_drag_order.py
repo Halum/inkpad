@@ -1,24 +1,23 @@
 """Seam 4: drag a handle to file a sheet in a folder or to set the list order (agent ADR 0028)."""
 
-import time
 from typing import Any
 
 from playwright.sync_api import Page, expect
 
-from tests.conftest import App
+from tests.conftest import App, wait_past
 
 AT = {"top": 0.1, "middle": 0.5, "bottom": 0.9}
 
 
 def make(app: App, name: str) -> dict[str, Any]:
     sheet = app.new_sheet(name)
-    time.sleep(0.01)  # distinct timestamps: unordered rows sort newest first
+    wait_past(sheet["updated"])  # distinct timestamps: unordered rows sort newest first
     return sheet
 
 
 def make_folder(app: App, name: str) -> dict[str, Any]:
     folder: dict[str, Any] = app.client.post("/api/folders", {"name": name}).json
-    time.sleep(0.01)
+    wait_past(folder["created"])
     return folder
 
 

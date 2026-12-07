@@ -5,13 +5,12 @@ import os
 import re
 import shutil
 import threading
-import time
 from typing import Any
 
 from playwright.sync_api import Page, expect
 
 from inkpad.live import LiveServer
-from tests.conftest import FIXTURES, PAGE_H, PAGE_W, App, png_size
+from tests.conftest import FIXTURES, PAGE_H, PAGE_W, App, png_size, wait_past
 from tests.e2e.conftest import AXE, CANVAS_INK_JS, CANVAS_RED_JS, Ink
 
 STROKE_A = [[100, 300], [400, 320], [700, 300]]
@@ -20,8 +19,7 @@ STROKE_B = [[100, 700], [400, 720], [700, 700]]
 
 def test_list_screen_creates_renames_and_deletes(page: Page, app: App) -> None:
     older = app.new_sheet("Older")
-    app.client.patch(f"/api/sheets/{older['id']}", {"name": "Older"})
-    time.sleep(0.01)  # timestamps are per millisecond: Newer must be strictly newer
+    wait_past(app.client.patch(f"/api/sheets/{older['id']}", {"name": "Older"}).json["updated"])
     app.new_sheet("Newer")
     page.goto("/")
     rows = page.locator("li.sheet")

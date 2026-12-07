@@ -100,7 +100,7 @@ def test_an_open_device_does_not_move_when_another_saves(
     sheet = five_pages(app)
     ink.open_sheet(sheet)
     page.evaluate(SCROLL_TO_JS, [1, 0.5])
-    page.wait_for_timeout(200)
+    ink.wait_for(lambda: page.evaluate(TOP_JS)["i"] == 1, timeout=3)
     before = page.evaluate("window.scrollY")
     other.open_sheet(sheet)
     other.page.evaluate(SCROLL_TO_JS, [4, 0.5])

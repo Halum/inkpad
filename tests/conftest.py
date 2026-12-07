@@ -19,11 +19,18 @@ from inkpad.agent import Agent
 from inkpad.live import LiveServer
 from inkpad.members import COOKIE, Members, Spaces, admin_space, setup
 from inkpad.server import allowed_host_names, make_server
+from inkpad.store import _now
 
 ROOT_DIR = Path(__file__).parent.parent
 FIXTURES = Path(__file__).parent / "fixtures"
 WEB = Path(__file__).parent.parent / "web"
 PAGE_W, PAGE_H = 1240, 1754
+
+
+def wait_past(stamp: str) -> None:
+    """Return once the store's clock reads past stamp, so the next write sorts strictly newer."""
+    while _now() <= stamp:
+        time.sleep(0.001)
 
 
 @dataclass

@@ -118,8 +118,7 @@ def test_a_finger_drag_scrolls_from_script_and_draws_nothing(
     drag(cdp, x, y, 200)
     # read before glide scroll lines push it out of the panel
     assert "script scroll drag" in log_text(page)
-    page.wait_for_timeout(600)  # any glide ends
-    assert page.evaluate("window.scrollY") >= 200
+    ink.wait_for(lambda: page.evaluate("window.scrollY") >= 200, timeout=3)
     assert page.evaluate(CANVAS_INK_JS) == 0
     page.evaluate("window.scrollTo(0, 0)")
     ink.draw([[200, 200], [400, 300]])  # the pen (mouse here) still draws
@@ -136,8 +135,7 @@ def test_a_fast_flick_glides_on_after_release(page: Page, app: App, ink: Ink) ->
     drag(cdp, x, y, 150, steps=3)
     released = page.evaluate("window.scrollY")
     assert "glide=yes" in log_text(page)
-    page.wait_for_timeout(500)
-    assert page.evaluate("window.scrollY") > released + 20
+    ink.wait_for(lambda: page.evaluate("window.scrollY") > released + 20, timeout=3)
 
 
 def test_a_palm_just_after_the_pen_and_two_fingers_do_not_scroll(
@@ -212,5 +210,4 @@ def test_a_lost_pointerup_does_not_block_script_scroll_after_all_fingers_lift(
     cdp = page.context.new_cdp_session(page)
     x, y = canvas_point(page)
     drag(cdp, x, y, 200)
-    page.wait_for_timeout(600)
-    assert page.evaluate("window.scrollY") >= 200
+    ink.wait_for(lambda: page.evaluate("window.scrollY") >= 200, timeout=3)
