@@ -135,7 +135,7 @@ body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cur
 @media (max-width: 560px) {
   .sheet { flex-wrap: wrap; padding: var(--s3) var(--s4) var(--s4); }
   .sheet .open { flex: 1 1 100%; min-height: 0; order: -1; }
-  .sheet .actions { flex: 1 1 0; }
+  .sheet .actions { flex: 1 1 0; flex-wrap: wrap; } /* the admin's Public switch makes four */
   .sheet .actions button { flex: 1 1 0; }
 }
 .public { max-width: 720px; margin: 0 auto var(--s6); }
