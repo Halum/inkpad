@@ -16,7 +16,7 @@ The one member who runs the server (Sajjad); the admin cannot be removed. _Avoid
 The secret, 24 characters from an alphabet without look-alike characters, that a member types once per device to log in; the server keeps only its hash. It also lets the device use Ask Claude (it replaced the agent key). _Avoid_: Password, agent key, token
 
 **Space**:
-One member's own sheets, folders, order, trash and inbox, a folder of its own under the data root's spaces folder, invisible to every other member. _Avoid_: Account, workspace, tenant
+One member's own sheets, folders, order, trash, inbox, positions, live sync and Claude runs, a folder of its own under the data root's spaces folder, invisible to every other member, the admin included. _Avoid_: Account, workspace, tenant
 
 ### Writing
 

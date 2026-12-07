@@ -74,6 +74,8 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
   padding-right: max(calc(var(--s2) + var(--sar)), calc((100vw - 720px) / 2));
 }
 #bar h1 { margin: 0; min-width: 0; }
+/* Who is logged in, beside Log out: a long name ellipsizes instead of pushing the buttons. */
+#bar .who { flex-shrink: 1; min-width: 2em; max-width: 10em; color: var(--muted); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* One line per row whatever the font: the name ellipsizes first, then the tools row scrolls sideways. */
 #bar > :not(h1), #bar .row > :not(h1), #bar .group { flex-shrink: 0; }
 /* On a phone the tools row scrolls sideways, so the modes (Text first) come first: a keyboard user must see Text at once. */

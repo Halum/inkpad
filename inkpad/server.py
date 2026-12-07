@@ -18,8 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from inkpad.agent import Agent
-from inkpad.members import COOKIE, SESSION_SECONDS, Members
+from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
@@ -124,7 +123,7 @@ def session_cookie(token: str, max_age: int, secure: bool) -> str:
 
 
 def make_handler(
-    store: Store,
+    spaces: Spaces,
     app_dir: Path,
     allowed: frozenset[str],
     request_timeout: float,
@@ -132,42 +131,45 @@ def make_handler(
     *,
     members: Members,
     listed: frozenset[str] = frozenset(),
-    agent: Agent | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     root = app_dir.resolve()
-    agent = agent or Agent(store)
     ctx = threading.local()  # the request handled by this thread: headers, session, cookie
+
+    def own() -> Store:
+        """The logged-in member's store: every route sees only that member's space."""
+        return spaces.store(ctx.member)
 
     def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
         return (method, re.compile(pattern), fn, wants_body)
 
     routes: list[Route] = [
         route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
+        route("GET", "/api/me", lambda m, b: (200, spaces.profile(ctx.member))),
         route("POST", "/api/login", lambda m, b: (200, _logged_in(b)), wants_body=True),
         route("POST", "/api/logout", lambda m, b: (200, _logged_out())),
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/ask",
-            lambda m, b: (202, {"state": agent.ask(m["sheet"], b)}),
+            lambda m, b: (202, {"state": spaces.agent(ctx.member).ask(m["sheet"], b)}),
             wants_body=True,
         ),
         route(
             "POST",
             DEBUG_PATH,
-            lambda m, b: (201, store.save_debug_log(b)),
+            lambda m, b: (201, _debug_saved(b)),
             wants_body=True,
         ),
-        route("GET", "/api/folders", lambda m, b: (200, {"folders": store.list_folders()})),
+        route("GET", "/api/folders", lambda m, b: (200, {"folders": own().list_folders()})),
         route(
             "POST",
             "/api/folders",
-            lambda m, b: (201, store.create_folder(_obj(b).get("name"))),
+            lambda m, b: (201, own().create_folder(_obj(b).get("name"))),
             wants_body=True,
         ),
         route(
             "PATCH",
             f"/api/folders/(?P<folder>{ID})",
-            lambda m, b: (200, store.rename_folder(m["folder"], _obj(b).get("name"))),
+            lambda m, b: (200, own().rename_folder(m["folder"], _obj(b).get("name"))),
             wants_body=True,
         ),
         route(
@@ -178,7 +180,7 @@ def make_handler(
         route(
             "PUT",
             f"/api/sheets/(?P<sheet>{ID})/folder",
-            lambda m, b: (200, store.set_sheet_folder(m["sheet"], _folder_field(b))),
+            lambda m, b: (200, own().set_sheet_folder(m["sheet"], _folder_field(b))),
             wants_body=True,
         ),
         route(
@@ -196,21 +198,21 @@ def make_handler(
         route(
             "GET",
             "/api/sheets",
-            lambda m, b: (200, {"sheets": store.list_sheets(), "order": store.get_order()}),
+            lambda m, b: (200, {"sheets": own().list_sheets(), "order": own().get_order()}),
         ),
         route(
             "POST",
             "/api/sheets",
-            lambda m, b: (201, store.create_sheet(_obj(b).get("name") if b is not None else None)),
+            lambda m, b: (201, own().create_sheet(_obj(b).get("name") if b is not None else None)),
             wants_body=True,
         ),
         route(
-            "GET", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, store.get_sheet(m["sheet"]))
+            "GET", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, own().get_sheet(m["sheet"]))
         ),
         route(
             "PATCH",
             f"/api/sheets/(?P<sheet>{ID})",
-            lambda m, b: (200, store.rename_sheet(m["sheet"], _obj(b).get("name"))),
+            lambda m, b: (200, own().rename_sheet(m["sheet"], _obj(b).get("name"))),
             wants_body=True,
         ),
         route("DELETE", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, _deleted(m["sheet"]))),
@@ -219,18 +221,18 @@ def make_handler(
             f"/api/sheets/(?P<sheet>{ID})/pages",
             lambda m, b: (
                 200,
-                store.add_page(m["sheet"], _obj(b).get("after") if b is not None else None),
+                own().add_page(m["sheet"], _obj(b).get("after") if b is not None else None),
             ),
         ),
         route(
             "DELETE",
             f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})",
-            lambda m, b: (200, store.delete_page(m["sheet"], m["page"])),
+            lambda m, b: (200, own().delete_page(m["sheet"], m["page"])),
         ),
         route(
             "GET",
             f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/ink",
-            lambda m, b: (200, store.get_ink(m["sheet"], m["page"])),
+            lambda m, b: (200, own().get_ink(m["sheet"], m["page"])),
         ),
         # Ink is written only over the socket. A v1 tab treats 404 as "page deleted" and drops
         # its unsaved copy, so the old PUT /png path stays known and answers 405 like PUT /ink.
@@ -250,6 +252,13 @@ def make_handler(
         ctx.cookie = session_cookie("", 0, _secure())
         return {"ok": True}
 
+    def _debug_saved(body: object) -> dict[str, str]:
+        """Only the admin's debug logs keep the browser string: nothing personal of a member."""
+        ua_ok = isinstance(body, dict) and isinstance(body.get("ua"), str)
+        if ua_ok and isinstance(body, dict) and not spaces.profile(ctx.member)["admin"]:
+            body = {k: v for k, v in body.items() if k != "ua"}
+        return own().save_debug_log(body)
+
     def _folder_field(body: object) -> object:
         fields = _obj(body)
         if "folder" not in fields:
@@ -257,19 +266,19 @@ def make_handler(
         return fields["folder"]
 
     def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
-        store.set_order(fields.get("list"), fields.get("ids"))
+        own().set_order(fields.get("list"), fields.get("ids"))
         return {"ok": True}
 
     def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
-        store.set_position(sheet_id, fields.get("page"), fields.get("y"))
+        own().set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
 
     def _folder_deleted(folder_id: str) -> dict[str, bool]:
-        store.delete_folder(folder_id)
+        own().delete_folder(folder_id)
         return {"ok": True}
 
     def _deleted(sheet_id: str) -> dict[str, bool]:
-        store.delete_sheet(sheet_id)
+        own().delete_sheet(sheet_id)
         return {"ok": True}
 
     class RequestHandler(BaseHTTPRequestHandler):
@@ -342,6 +351,7 @@ def make_handler(
                 ctx.headers, ctx.cookie = self.headers, None
                 ctx.token = session_token(self.headers.get("Cookie"))
                 session = members.session(ctx.token)
+                ctx.member = session.member if session else None
                 if session and session.refreshed:  # the browser keeps it 90 more days
                     ctx.cookie = session_cookie(ctx.token or "", SESSION_SECONDS, _secure())
                 if session is None and not self._open(method, posixpath.normpath(unquote(path))):
@@ -434,9 +444,9 @@ def make_handler(
                 if match is None:
                     raise NotFoundError("not found")
                 if match["name"].startswith("audio-"):
-                    self._audio(store.audio_path(match["sheet"], match["name"]))
+                    self._audio(own().audio_path(match["sheet"], match["name"]))
                     return
-                target = store.background_path(match["sheet"], match["name"])
+                target = own().background_path(match["sheet"], match["name"])
                 self._send(
                     200,
                     "image/png" if target.suffix == ".png" else "image/jpeg",
@@ -518,7 +528,7 @@ def _stamp_assets(html: bytes, root: Path) -> bytes:
 
 
 def make_server(
-    store: Store,
+    spaces: Spaces,
     host: str,
     port: int,
     app_dir: Path = APP_DIR,
@@ -527,16 +537,14 @@ def make_server(
     timeout: float = 30.0,
     ws_port: int = 0,
     members: Members,
-    agent: Agent | None = None,
 ) -> ThreadingHTTPServer:
     handler = make_handler(
-        store,
+        spaces,
         app_dir,
         allowed_host_names(allowed_hosts),
         timeout,
         ws_port,
         members=members,
         listed=listed_names(allowed_hosts),
-        agent=agent,
     )
     return ThreadingHTTPServer((host, port), handler)

@@ -3029,6 +3029,14 @@ let inFolder = "";
 /** @param {number} token */
 const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showList(token));
 
+/** Who is logged in on this device, fetched once per page load. @type {Promise<{ name: string, admin: boolean }> | null} */
+let me = null;
+const whoAmI = () =>
+  (me ??= /** @type {Promise<{ name: string, admin: boolean }>} */ (api("GET", "/api/me")).catch((err) => {
+    me = null; // an offline blip must not stick: the next list draw asks again
+    throw err;
+  }));
+
 /** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply }>} */
 async function loadLists() {
   const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
@@ -3056,7 +3064,7 @@ async function logout() {
 /** @param {number} token */
 async function showList(token) {
   inFolder = "";
-  const { sheets, folders, order } = await loadLists();
+  const [{ sheets, folders, order }, member] = await Promise.all([loadLists(), whoAmI()]);
   if (token !== route) return;
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
@@ -3073,7 +3081,8 @@ async function showList(token) {
   const logoutButton = h("button", { type: "button" }, "Log out");
   logoutButton.addEventListener("click", guarded(logout));
   bar.className = "aligned";
-  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, logoutButton, newFolder, create);
+  const who = h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
+  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, who, logoutButton, newFolder, create);
 
   if (!sheets.length && !folders.length) {
     view.replaceChildren(h("p", { class: "empty" }, "No sheets yet. Start a new sheet, or drop a PDF or image into the inbox folder."));
