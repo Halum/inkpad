@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 from http import HTTPStatus
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 from websockets.exceptions import ConnectionClosed
@@ -29,6 +29,14 @@ from inkpad.store import (
 
 log = logging.getLogger("inkpad")
 
+
+class Room(NamedTuple):
+    """Devices meet only inside one member's space: one member, one sheet."""
+
+    member: str
+    sheet: str
+
+
 WATCH_SECONDS = 0.5
 MAX_MESSAGE = 256 * 1024  # one stroke at the 5000-point limit is about 125 KB
 MAX_CONNECTIONS = 32  # two threads and one fd each; Sajjad needs a handful
@@ -38,7 +46,6 @@ DRAWS_PER_SECOND = 120  # per connection: two frames of a 60 Hz pen, past it dra
 DRAW_BURST = 30  # a short burst above the rate is fine
 
 Stamp = tuple[int, int] | None  # (mtime_ns, inode) of a watched file, None when absent
-Room = tuple[str, str]  # (member id, sheet id): devices meet only inside one member's space
 
 
 LOGGED_OUT = 4401  # close code: the session ended; the page reloads into the login page
@@ -167,7 +174,7 @@ class LiveServer:
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if not self._origin_ok(origin, host):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
-        if not self.members.member(session_token(request.headers.get("Cookie"))):
+        if not self.members.member_of(session_token(request.headers.get("Cookie"))):
             return conn.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         if len(self.server.connections) >= MAX_CONNECTIONS:
             return conn.respond(HTTPStatus.SERVICE_UNAVAILABLE, "too many connections\n")
@@ -217,12 +224,12 @@ class LiveServer:
         if url.path not in ("/ws", "/ws/") or len(sheets) != 1 or not ID_RE.fullmatch(sheets[0]):
             conn.close(1008, "expected /ws?sheet=<id>")
             return
-        member = self.members.member(token)
+        member = self.members.member_of(token)
         if member is None:  # ended between the handshake check and here
             conn.close(LOGGED_OUT)
             return
         with contextlib.suppress(ConnectionClosed):  # the client left: nothing to log
-            self._serve(conn, (member, sheets[0]), token)
+            self._serve(conn, Room(member, sheets[0]), token)
 
     @staticmethod
     def _pages(store: Store, sheet_id: str) -> list[Json] | None:
@@ -253,7 +260,7 @@ class LiveServer:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
         text = self._agent_message(state, reply)
         with self._hub_lock:
-            for sub in self._hub.get((member, sheet_id), ()):
+            for sub in self._hub.get(Room(member, sheet_id), ()):
                 sub.put(text)
 
     def _announce(self, room: Room) -> None:
@@ -278,11 +285,11 @@ class LiveServer:
                 sub.put(json.dumps(first))
             if pages is not None:
                 sub.put(json.dumps({"type": "pages", "pages": pages}))  # catches up a reconnect
-            sub.put(self._agent_message(*self.spaces.agent(room[0]).status(room[1])))
+            sub.put(self._agent_message(*self.spaces.agent(room.member).status(room.sheet)))
             self._announce(room)
 
     def _serve(self, conn: ServerConnection, room: Room, token: str | None) -> None:
-        store, sheet_id = self.spaces.store(room[0]), room[1]
+        store, sheet_id = self.spaces.store(room.member), room.sheet
         stamp = self._stamp(store, sheet_id)  # before reading, so a change in between is pushed
         pages = self._pages(store, sheet_id)
         seen = {"stamp": self._stamp(store, sheet_id, "sheet.json"), "pages": pages}
@@ -304,7 +311,9 @@ class LiveServer:
                 if time.monotonic() < next_check:
                     continue  # wall-clock checks, so a stream of ops never starves the marks
                 next_check = time.monotonic() + WATCH_SECONDS
-                if self.members.member(token) != room[0]:  # logged out, key replaced, removed
+                if (
+                    self.members.member_of(token) != room.member
+                ):  # logged out, key replaced, removed
                     sub.finish(LOGGED_OUT)
                     return
                 gone = not (store.sheets / sheet_id / "sheet.json").exists()
@@ -332,7 +341,7 @@ class LiveServer:
     def _receive(self, sub: Subscriber, store: Store, room: Room, raw: str | bytes) -> None:
         """Apply one op: ack to the sender, the op to everyone else; a bad op gets an error."""
         msg: object = None
-        sheet_id = room[1]
+        sheet_id = room.sheet
         try:
             msg = parse_json(raw.encode() if isinstance(raw, str) else raw)
             if isinstance(msg, dict) and msg.get("type") == "draw":

@@ -144,7 +144,7 @@ def make_handler(
 
     routes: list[Route] = [
         route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
-        route("GET", "/api/me", lambda m, b: (200, spaces.member(ctx.member))),
+        route("GET", "/api/me", lambda m, b: (200, spaces.profile(ctx.member))),
         route("POST", "/api/login", lambda m, b: (200, _logged_in(b)), wants_body=True),
         route("POST", "/api/logout", lambda m, b: (200, _logged_out())),
         route(
@@ -254,8 +254,10 @@ def make_handler(
 
     def _debug_saved(body: object) -> dict[str, str]:
         """Only the admin's debug logs keep the browser string: nothing personal of a member."""
-        browser = bool(spaces.member(ctx.member)["admin"])
-        return own().save_debug_log(body, browser=browser)
+        ua_ok = isinstance(body, dict) and isinstance(body.get("ua"), str)
+        if ua_ok and isinstance(body, dict) and not spaces.profile(ctx.member)["admin"]:
+            body = {k: v for k, v in body.items() if k != "ua"}
+        return own().save_debug_log(body)
 
     def _folder_field(body: object) -> object:
         fields = _obj(body)

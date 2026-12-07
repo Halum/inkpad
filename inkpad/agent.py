@@ -116,6 +116,16 @@ class Agent:
         self._lock = threading.Lock()
         self._states: dict[str, str] = {}
         self._replies: dict[str, Json] = {}  # last reply of a sheet: { text, kind, finished }
+        self._procs: dict[str, subprocess.Popen[str]] = {}  # the run going on each sheet
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        """Kill every run going on and start no result: the member was removed."""
+        with self._lock:
+            self._cancelled = True
+            running = list(self._procs.values())
+        for proc in running:
+            proc.kill()
 
     def state(self, sheet_id: str) -> str:
         with self._lock:
@@ -314,6 +324,8 @@ class Agent:
                 sheet_id, request_path, None, "", f"could not start: {exc}", kind=request["kind"]
             )
             return
+        with self._lock:
+            self._procs[sheet_id] = proc
         threading.Thread(
             target=self._watch,
             args=(sheet_id, request_path, proc),
@@ -352,6 +364,16 @@ class Agent:
         except subprocess.TimeoutExpired:
             proc.kill()
             stdout, stderr = proc.communicate()
+            timed_out = True
+        else:
+            timed_out = False
+        with self._lock:
+            self._procs.pop(sheet_id, None)
+            cancelled = self._cancelled
+        if cancelled:  # the space is in the trash now: nothing more is written there
+            log.info("agent run on sheet %s cancelled: its member was removed", sheet_id)
+            return
+        if timed_out:
             self._finish(
                 sheet_id,
                 request_path,

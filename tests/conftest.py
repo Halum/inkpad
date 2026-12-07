@@ -106,6 +106,11 @@ class App:
         return Client(self.port)
 
     @property
+    def debug(self) -> Path:
+        """The admin's debug logs: data/debug/<admin id>/."""
+        return self.root / "debug" / self.data.name
+
+    @property
     def token(self) -> str:
         return self.cookie.partition("=")[2]
 

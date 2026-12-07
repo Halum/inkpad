@@ -12,6 +12,7 @@ Path("ran.json").write_text(
     json.dumps(
         {
             "cwd": str(Path.cwd()),
+            "pid": os.getpid(),
             "prompt": sys.argv[1],
             "sheet": os.environ["INKPAD_SHEET"],
             "session": os.environ.get("INKPAD_SESSION"),

@@ -51,6 +51,8 @@ SPACES = "spaces"
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
 NAME_MAX = 40
+ID_NAME = re.compile("[0-9a-f]{12}")
+DEBUG = "debug"  # debug logs: data/debug/<member id>/ and its flags/, pruned per member
 PRIVATE = 0o600  # the registry and the sessions hold only hashes, still for the server's user only
 
 
@@ -160,14 +162,14 @@ def admin_space(root: Path) -> Path:
 
 
 def _find(members: list[Json], who: str | None) -> Json:
-    """A member by id or by name (any case); the admin when who is None."""
-    wanted = who.strip().casefold() if who else None
-    for member in members:
-        if wanted is None:
-            if member.get("admin"):
+    """A member by id, else by name (any case); the admin when who is None."""
+    if who is None:
+        return next(m for m in members if m.get("admin"))
+    wanted = who.strip().casefold()
+    for field in ("id", "name"):  # ids first, so a name can never hide another member's id
+        for member in members:
+            if str(member[field]).casefold() == wanted:
                 return member
-        elif wanted in (str(member["id"]), str(member["name"]).casefold()):
-            return member
     raise LookupError(f"no member {who!r}")
 
 
@@ -183,6 +185,8 @@ def add_member(root: Path, name: str) -> str:
     clean = " ".join(name.split())
     if not clean or len(clean) > NAME_MAX:
         raise ValueError(f"a name is 1 to {NAME_MAX} characters")
+    if ID_NAME.fullmatch(clean.casefold()):
+        raise ValueError("a name may not look like a member id (12 hex characters)")
     with _locked(root):
         members = _members(root)
         if any(str(m["name"]).casefold() == clean.casefold() for m in members):
@@ -241,8 +245,10 @@ def registry(root: Path) -> list[Json]:
 
 
 class Spaces:
-    """One Store and one Agent per member, each rooted at spaces/<member id>; made at start for
-    every member and on first use for one added meanwhile. A removed member's are closed."""
+    """One Store and one Agent per member, each rooted at spaces/<member id>. A watcher rereads
+    the registry every update_scan seconds: a member added meanwhile gets their space opened (so
+    their inbox and update drops are scanned), a removed member's runs are cancelled and their
+    store closed."""
 
     def __init__(
         self,
@@ -264,9 +270,12 @@ class Spaces:
         self._open: dict[str, tuple[Store, Agent]] = {}
         self._members: dict[str, Json] = {}
         self._stamp: tuple[int, int] | None = None
+        self._move_admin_debug_logs()
         with self._lock:
-            for member_id in self._current():
-                self._make(member_id)
+            self._current()
+        self._stop = threading.Event()
+        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._watcher.start()
 
     def store(self, member_id: str) -> Store:
         return self._get(member_id)[0]
@@ -274,7 +283,7 @@ class Spaces:
     def agent(self, member_id: str) -> Agent:
         return self._get(member_id)[1]
 
-    def member(self, member_id: str) -> Json:
+    def profile(self, member_id: str) -> Json:
         """The member's name and admin flag."""
         with self._lock:
             found = self._current().get(member_id)
@@ -283,23 +292,34 @@ class Spaces:
         return {"name": found["name"], "admin": found["admin"]}
 
     def close(self) -> None:
+        self._stop.set()
+        self._watcher.join(timeout=10)
         with self._lock:
             opened, self._open = list(self._open.values()), {}
         for store, _ in opened:
             store.close()
 
+    def _watch(self) -> None:
+        while not self._stop.wait(self.update_scan):
+            try:
+                with self._lock:
+                    self._current()
+            except Exception:
+                log.exception("could not reread the members registry")
+
     def _get(self, member_id: str) -> tuple[Store, Agent]:
         with self._lock:
-            known = self._current()
-            if member_id not in known:
-                raise UnauthorizedError("no such member")  # removed meanwhile
-            return self._open.get(member_id) or self._make(member_id)
+            self._current()
+            found = self._open.get(member_id)
+        if found is None:
+            raise UnauthorizedError("no such member")  # removed meanwhile
+        return found
 
-    def _make(self, member_id: str) -> tuple[Store, Agent]:
+    def _make(self, member_id: str) -> None:
         """Open a member's space; self._lock is held."""
         store = Store(
             self.root / SPACES / member_id,
-            debug=self.root / "debug",
+            debug=self.root / DEBUG / member_id,
             pdftoppm=self.pdftoppm,
             pdf_timeout=self.pdf_timeout,
             update_scan=self.update_scan,
@@ -307,15 +327,15 @@ class Spaces:
         agent = Agent(store, self.command, timeout=self.timeout)
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
         self._open[member_id] = (store, agent)
-        return store, agent
 
     def _announce(self, member_id: str, sheet: str, state: str, reply: Json | None) -> None:
         if self.listener:
             self.listener(member_id, sheet, state, reply)
 
     def _current(self) -> dict[str, Json]:
-        """The registry, reread when it changed; a removed member's store is closed (in the
-        background: closing waits for a render in progress). self._lock is held."""
+        """The registry, reread when it changed: new members' spaces open, a removed member's
+        runs are cancelled and their store closed (in the background: closing waits for a render
+        in progress). self._lock is held."""
         try:
             st = (self.root / REGISTRY).stat()
             stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_ino)
@@ -325,9 +345,24 @@ class Spaces:
             self._members = {m["id"]: m for m in registry(self.root)}
             self._stamp = stamp
             for gone in set(self._open) - set(self._members):
-                store, _ = self._open.pop(gone)
+                store, agent = self._open.pop(gone)
+                agent.cancel()
                 threading.Thread(target=store.close, daemon=True).start()
+            for new in set(self._members) - set(self._open):
+                self._make(new)
         return self._members
+
+    def _move_admin_debug_logs(self) -> None:
+        """Logs saved before debug logs were kept per member move into the admin's folder."""
+        admin = next((m["id"] for m in registry(self.root) if m["admin"]), None)
+        old = self.root / DEBUG
+        if admin is None or not old.is_dir():
+            return
+        for folder in (old, old / "flags"):
+            target = old / admin / folder.relative_to(old)
+            for log_file in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+                target.mkdir(parents=True, exist_ok=True)
+                log_file.rename(target / log_file.name)
 
 
 class Members:
@@ -399,7 +434,7 @@ class Members:
             self._save(sessions)
         return Session(str(entry["member"]), refreshed=True)
 
-    def member(self, token: str | None) -> str | None:
+    def member_of(self, token: str | None) -> str | None:
         """The member of a live session, without moving its expiry (the socket's check)."""
         if not token:
             return None

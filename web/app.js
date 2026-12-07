@@ -3031,7 +3031,11 @@ const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showLis
 
 /** Who is logged in on this device, fetched once per page load. @type {Promise<{ name: string, admin: boolean }> | null} */
 let me = null;
-const whoAmI = () => (me ??= /** @type {Promise<{ name: string, admin: boolean }>} */ (api("GET", "/api/me")));
+const whoAmI = () =>
+  (me ??= /** @type {Promise<{ name: string, admin: boolean }>} */ (api("GET", "/api/me")).catch((err) => {
+    me = null; // an offline blip must not stick: the next list draw asks again
+    throw err;
+  }));
 
 /** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply }>} */
 async function loadLists() {

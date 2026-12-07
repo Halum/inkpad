@@ -174,10 +174,31 @@ def test_a_members_debug_save_omits_the_browser_string(three: tuple[App, Client,
     body = {"log": [], "ua": "Mozilla/5.0 (iPad)", "viewport": {"w": 820, "h": 1180}}
     theirs = ann.post("/api/debug-log", body).json["file"]
     admins = app.client.post("/api/debug-log", body).json["file"]
-    saved = json.loads((app.root / "debug" / theirs).read_text())
+    saved = json.loads((app.root / "debug" / _space(app, "Ann").name / theirs).read_text())
     assert "ua" not in saved
     assert saved["viewport"] == body["viewport"]
-    assert json.loads((app.root / "debug" / admins).read_text())["ua"] == body["ua"]
+    assert json.loads((app.debug / admins).read_text())["ua"] == body["ua"]
+
+
+def test_a_members_debug_saves_never_push_out_the_admins(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    body = {"log": [], "ua": "x", "viewport": {"w": 820, "h": 1180}}
+    admins = app.client.post("/api/debug-log", body).json["file"]
+    for _ in range(51):  # past the 50 kept
+        assert ann.post("/api/debug-log", body).status == 201
+    assert (app.debug / admins).is_file()  # one member's saves push out only their own
+    theirs = app.root / "debug" / _space(app, "Ann").name
+    assert len(list(theirs.glob("*.json"))) == 50
+
+
+def test_a_name_that_looks_like_an_id_is_refused(
+    three: tuple[App, Client, Client], capsys: pytest.CaptureFixture[str]
+) -> None:
+    app, _, _ = three
+    assert _command(app, capsys, "add", _space(app, "Ben").name)[0] != 0
+    assert [m["name"] for m in members.registry(app.root)] == ["Admin", "Ann", "Ben"]
 
 
 def test_socket_ops_draws_and_counts_stay_inside_one_space(
@@ -269,3 +290,57 @@ def test_the_member_commands_refuse_what_they_must_not_do(
     code, out = _command(app, capsys, "list")
     assert code == 0
     assert [line.split()[1] for line in out.strip().splitlines()] == ["Admin", "Ann", "Ben"]
+
+
+def _wait(check: Callable[[], object], seconds: float = 10.0) -> None:
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.05)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_removing_a_member_cancels_their_running_claude_run(
+    three: tuple[App, Client, Client], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    app, ann, _ = three
+    sheet = _sheet(ann)
+    gate = tmp_path / "gate"
+    reply = ann.post(f"/api/sheets/{sheet['id']}/ask", {"kind": "check", "note": f"wait:{gate}"})
+    assert reply.status == 202
+    ran = _space(app, "Ann") / "sheets" / sheet["id"] / "ran.json"
+    _wait(ran.is_file)
+    pid = json.loads(ran.read_text())["pid"]
+    assert _command(app, capsys, "remove", "Ann")[0] == 0
+    _wait(lambda: not _alive(pid))  # no request needed: the server notices on its own
+    trashed = next(p for p in (app.root / "trash").iterdir() if "-space-" in p.name)
+    gate.touch()
+    time.sleep(0.5)
+    assert list(trashed.glob("sheets/*/requests/*.result.json")) == []  # nothing written after
+
+
+def test_a_member_added_while_the_server_runs_gets_their_space_scanned(
+    start: Callable[..., App], capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = start(update_scan=0.05)
+    key = _add(app, capsys, "Dee")
+    space = _space(app, "Dee")
+    _wait((space / "inbox" / ".processing").is_dir)  # opened without any request of Dee's
+    dee = _login(app, key)
+    sheet = _sheet(dee)
+    hidden = space / "inbox" / f".update-{sheet['id']}-a"
+    hidden.mkdir()
+    (hidden / "update.json").write_text(json.dumps({"ops": [{"op": "add", "file": "p.png"}]}))
+    (hidden / "p.png").write_bytes(make_png(300, 400))
+    final = hidden.with_name(f"update-{sheet['id']}-a")
+    hidden.rename(final)
+    os.utime(final, (time.time() - 10, time.time() - 10))
+    _wait(lambda: len(dee.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 2)
+    assert app.client.get(f"/api/sheets/{sheet['id']}").status == 404

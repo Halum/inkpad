@@ -46,7 +46,7 @@ def test_debug_log_records_a_stroke_and_saves_to_the_server(page: Page, app: App
 
     panel.get_by_role("button", name="Save").click()
     page.wait_for_function("document.querySelector('#debug').textContent.includes('Saved ')")
-    files = list((app.root / "debug").glob("*.json"))
+    files = list((app.debug).glob("*.json"))
     assert len(files) == 1
     saved = json.loads(files[0].read_text("utf-8"))
     assert any("pointerdown" in e["msg"] for e in saved["log"])

@@ -36,7 +36,7 @@ cd "$INK" && .venv/bin/python -m inkpad.members replace-admin-key
 Members (on the server machine, also while it runs; print a key only for the user to hand over, never store it):
 
 ```bash
-cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once
+cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once (not a 12-hex name)
 cd "$INK" && .venv/bin/python -m inkpad.members list               # id and name of every member
 cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, their devices logged out
 cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space to data/trash
