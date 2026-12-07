@@ -65,6 +65,17 @@ def _offset(page: Page, bar: Locator, page_no: int) -> tuple[float, float, float
     return box["x"] - pbox["x"], box["y"] - pbox["y"], pbox["width"], pbox["height"]
 
 
+BARS = [(0, 0, 100, 200), (1, 0, 600, 1000), (2, 1, 300, 300)]
+
+
+def _placed(page: Page, bars: list[tuple[int, int, int, int]]) -> bool:
+    for nth, page_no, x, y in bars:
+        left, top, width, height = _offset(page, _bar(page, nth), page_no)
+        if abs(left - x / PAGE_W * width) >= 1.5 or abs(top - y / PAGE_H * height) >= 1.5:
+            return False
+    return True
+
+
 def test_items_sit_where_the_file_says_and_follow_a_resize(page: Page, app: App, ink: Ink) -> None:
     _open(
         page,
@@ -75,8 +86,8 @@ def test_items_sit_where_the_file_says_and_follow_a_resize(page: Page, app: App,
     assert page.locator(".audio-bar").count() == 3
     for size in [(1100, 1000), (700, 900)]:
         page.set_viewport_size({"width": size[0], "height": size[1]})
-        page.wait_for_timeout(200)
-        for nth, page_no, x, y in [(0, 0, 100, 200), (1, 0, 600, 1000), (2, 1, 300, 300)]:
+        ink.wait_for(lambda: _placed(page, BARS), timeout=3)  # the page lays the bars out again
+        for nth, page_no, x, y in BARS:
             _bar(page, nth).scroll_into_view_if_needed()
             left, top, width, height = _offset(page, _bar(page, nth), page_no)
             assert abs(left - x / PAGE_W * width) < 1.5, (size, nth, left)

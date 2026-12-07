@@ -2,12 +2,11 @@
 
 import json
 import re
-import time
 from datetime import UTC, datetime
 
 import pytest
 
-from tests.conftest import App
+from tests.conftest import App, wait_past
 
 HEX12 = re.compile(r"[0-9a-f]{12}")
 ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
@@ -79,11 +78,11 @@ def test_create_rejects_bad_name(app: App) -> None:
 
 def test_list_is_newest_change_first_and_rename_counts_as_a_change(app: App) -> None:
     first = app.new_sheet("first")
-    time.sleep(0.01)
+    wait_past(first["updated"])
     second = app.new_sheet("second")
     names = [s["name"] for s in app.client.get("/api/sheets").json["sheets"]]
     assert names == ["second", "first"]
-    time.sleep(0.01)
+    wait_past(second["updated"])
     app.client.patch(f"/api/sheets/{first['id']}", {"name": "first again"})
     names = [s["name"] for s in app.client.get("/api/sheets").json["sheets"]]
     assert names == ["first again", "second"]

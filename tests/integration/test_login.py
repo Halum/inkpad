@@ -148,16 +148,21 @@ def test_a_wrong_key_waits_and_a_flood_of_them_never_locks_the_right_key_out(
     assert time.monotonic() - began >= 0.25
     stop = threading.Event()
     wrong: list[int] = []
+    answered: set[str] = set()  # attacker threads that have had a wrong key answered
 
     def flood() -> None:
         while not stop.is_set():
             wrong.append(_login(app, "y" * 24)[0])
+            answered.add(threading.current_thread().name)
 
     attackers = [threading.Thread(target=flood) for _ in range(3)]
     for thread in attackers:
         thread.start()
     try:
-        time.sleep(0.5)
+        end = time.monotonic() + 5
+        while len(answered) < len(attackers):  # every attacker is flooding
+            assert time.monotonic() < end, "the flood never started"
+            time.sleep(0.01)
         for _ in range(3):  # the right key gets in at once, every time, during the flood
             began = time.monotonic()
             status, set_cookie = _login(app, app.key)
