@@ -22,6 +22,7 @@ from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
+    ForbiddenError,
     InvalidError,
     NotFoundError,
     Store,
@@ -198,7 +199,27 @@ def make_handler(
         route(
             "GET",
             "/api/sheets",
-            lambda m, b: (200, {"sheets": own().list_sheets(), "order": own().get_order()}),
+            lambda m, b: (200, spaces.sheet_list(ctx.member)),
+        ),
+        route(
+            "PUT",
+            f"/api/sheets/(?P<sheet>{ID})/public",
+            lambda m, b: (
+                200,
+                spaces.admin_store(ctx.member).set_public(m["sheet"], _obj(b).get("public")),
+            ),
+            wants_body=True,
+        ),
+        route(
+            "PUT",
+            f"/api/folders/(?P<folder>{ID})/public",
+            lambda m, b: (
+                200,
+                spaces.admin_store(ctx.member).set_folder_public(
+                    m["folder"], _obj(b).get("public")
+                ),
+            ),
+            wants_body=True,
         ),
         route(
             "POST",
@@ -207,7 +228,9 @@ def make_handler(
             wants_body=True,
         ),
         route(
-            "GET", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, own().get_sheet(m["sheet"]))
+            "GET",
+            f"/api/sheets/(?P<sheet>{ID})",
+            lambda m, b: (200, spaces.sheet(ctx.member, m["sheet"])),
         ),
         route(
             "PATCH",
@@ -428,6 +451,8 @@ def make_handler(
                 self._json(404, {"error": str(exc)})
             except ConflictError as exc:
                 self._json(409, {"error": str(exc)})
+            except ForbiddenError as exc:
+                self._json(403, {"error": str(exc)})
             except InvalidError as exc:
                 self._json(400, {"error": str(exc)})
             except UnauthorizedError as exc:
@@ -443,10 +468,10 @@ def make_handler(
             try:
                 if match is None:
                     raise NotFoundError("not found")
-                if match["name"].startswith("audio-"):
-                    self._audio(own().audio_path(match["sheet"], match["name"]))
+                target = spaces.file(ctx.member, match["sheet"], match["name"])
+                if target.name.startswith("audio-"):
+                    self._audio(target)
                     return
-                target = own().background_path(match["sheet"], match["name"])
                 self._send(
                     200,
                     "image/png" if target.suffix == ".png" else "image/jpeg",

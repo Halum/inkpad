@@ -16,7 +16,11 @@ ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 def test_list_is_empty_at_first(app: App) -> None:
     reply = app.client.get("/api/sheets")
     assert reply.status == 200
-    assert reply.json == {"sheets": [], "order": {"main": [], "folders": {}}}
+    assert reply.json == {
+        "sheets": [],
+        "order": {"main": [], "folders": {}},
+        "public": {"folders": [], "sheets": []},
+    }
 
 
 def test_create_blank_sheet(app: App) -> None:
@@ -40,6 +44,7 @@ def test_create_blank_sheet(app: App) -> None:
             "updated": sheet["updated"],
             "pageCount": 1,
             "folder": None,
+            "public": False,
         }
     ]
 

@@ -51,12 +51,14 @@ class Sheet(TypedDict):
     updated: str
     pages: list[Page]
     folder: NotRequired[str | None]  # id in folders.json; absent or None means no folder
+    public: NotRequired[bool]  # the admin's switch (agent ADR 0034); absent means not public
 
 
 class Folder(TypedDict):
     id: str
     name: str
     created: str
+    public: NotRequired[bool]  # the admin's switch: every sheet in it is public (agent ADR 0034)
 
 
 class AudioSpot(TypedDict):
@@ -166,6 +168,10 @@ class ConflictError(StoreError):
 
 
 class InvalidError(StoreError):
+    pass
+
+
+class ForbiddenError(StoreError):
     pass
 
 
@@ -335,6 +341,7 @@ class Store:
         return {
             **sheet,
             "folder": folder,
+            "public": sheet.get("public") is True,
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
             "position": self._load_position(sheet),
@@ -595,6 +602,114 @@ class Store:
                 self._forget_place(sheet_id)
             return self._full(sheet)
 
+    # -- public sheets and folders (agent ADR 0034) ---------------------------
+
+    def set_public(self, sheet_id: str, public: object) -> SheetView:
+        """Switch a sheet's own public flag; a move is not an edit, so `updated` stays."""
+        if not isinstance(public, bool):
+            raise InvalidError("public must be true or false")
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            sheet["public"] = public
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def set_folder_public(self, folder_id: str, public: object) -> Folder:
+        if not isinstance(public, bool):
+            raise InvalidError("public must be true or false")
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            folder["public"] = public
+            self._write_folders(folders)
+            return folder
+
+    def _public_folders(self) -> list[Folder]:
+        try:
+            return [f for f in self._read_folders() if f.get("public") is True]
+        except CorruptError:
+            return []
+
+    def _public_sheet(self, sheet_id: str) -> Sheet:
+        """A sheet that is public now: flagged itself or in a public folder; else not found."""
+        sheet = self._read_sheet(sheet_id)
+        shared = {f["id"] for f in self._public_folders()}
+        if sheet.get("public") is not True and sheet.get("folder") not in shared:
+            raise NotFoundError("not found")
+        return sheet
+
+    def public_list(self) -> Json:
+        """The Public section: public folders with their sheets, public sheets outside them."""
+        with self._lock:
+            folders = self._public_folders()
+            shared = {f["id"] for f in folders}
+            inside: dict[str, list[Json]] = {f["id"]: [] for f in folders}
+            alone: list[Json] = []
+            for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
+                if not ID_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    sheet = self._read_sheet(entry.name)
+                except StoreError:
+                    continue
+                row = {
+                    "id": sheet["id"],
+                    "name": sheet["name"],
+                    "created": sheet["created"],
+                    "updated": sheet["updated"],
+                    "pageCount": len(sheet["pages"]),
+                }
+                folder = sheet.get("folder")
+                if isinstance(folder, str) and folder in shared:
+                    inside[folder].append(row)
+                elif sheet.get("public") is True:
+                    alone.append(row)
+
+        def newest(rows: list[Json]) -> list[Json]:
+            return sorted(rows, key=lambda r: str(r["updated"]), reverse=True)
+
+        return {
+            "folders": [
+                {"id": f["id"], "name": f["name"], "sheets": newest(inside[f["id"]])}
+                for f in sorted(folders, key=lambda f: f["created"], reverse=True)
+            ],
+            "sheets": newest(alone),
+        }
+
+    def public_view(self, sheet_id: str) -> Json:
+        """A public sheet as a member sees it: pages, backgrounds and audio, nothing written."""
+        with self._lock:
+            sheet = self._public_sheet(sheet_id)
+            return {
+                "id": sheet["id"],
+                "name": sheet["name"],
+                "created": sheet["created"],
+                "updated": sheet["updated"],
+                "pages": [{"id": p["id"], "background": p["background"]} for p in sheet["pages"]],
+                "folder": None,
+                "public": True,
+                "readOnly": True,
+                "marks": {},
+                "audio": self._load_audio(sheet),
+                "position": None,
+            }
+
+    def is_public(self, sheet_id: str) -> bool:
+        with self._lock:
+            try:
+                self._public_sheet(sheet_id)
+            except StoreError:
+                return False
+            return True
+
+    def public_file(self, sheet_id: str, filename: str) -> Path:
+        """A public sheet's background or audio file."""
+        with self._lock:
+            self._public_sheet(sheet_id)
+        if filename.startswith("audio-"):
+            return self.audio_path(sheet_id, filename)
+        return self.background_path(sheet_id, filename)
+
     # -- order.json (agent ADR 0028) ----------------------------------------
 
     def _read_order(self) -> tuple[list[str], dict[str, list[str]]]:
@@ -697,6 +812,7 @@ class Store:
                         "updated": sheet["updated"],
                         "pageCount": len(sheet["pages"]),
                         "folder": self._folder_of(sheet, known),
+                        "public": sheet.get("public") is True,
                     }
                 )
         rows.sort(key=lambda r: r["id"])
