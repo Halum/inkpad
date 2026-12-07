@@ -54,7 +54,9 @@ WHITE = "rgb(255, 255, 255)"
 
 
 def _row(page: Page, name: str) -> Locator:
-    return page.locator("ul.sheets li").filter(has=page.locator(".name").get_by_text(name, exact=True))
+    return page.locator("ul.sheets li").filter(
+        has=page.locator(".name").get_by_text(name, exact=True)
+    )
 
 
 def _tint(page: Page, name: str) -> str:
@@ -94,7 +96,9 @@ def test_the_admin_switches_sheets_and_folders_public_from_the_list(
     expect(note).to_be_visible()
     expect(note).to_have_attribute("aria-live", "polite")
     box, bar = note.bounding_box(), page.locator("#bar").bounding_box()
-    assert box and bar and box["y"] >= bar["y"] + bar["height"]  # clear of the toolbar
+    assert box is not None
+    assert bar is not None
+    assert box["y"] >= bar["y"] + bar["height"]  # clear of the toolbar
     assert note.evaluate("n => getComputedStyle(n).pointerEvents") == "none"
     expect(note).to_be_hidden(timeout=4500)  # gone after about 3 s
 
@@ -139,12 +143,11 @@ def test_a_failed_public_switch_shows_no_notification(page: Page, app: App) -> N
     app.new_sheet("Fehler")
     page.goto("/")
     page.route("**/public", lambda route: route.fulfill(status=500, body="{}"))
-    alerts: list[str] = []
-    page.on("dialog", lambda dialog: alerts.append(dialog.message))
-    page.get_by_role("button", name="Public Fehler", exact=True).click()
-    page.wait_for_timeout(500)
-    assert alerts and "failed: 500" in alerts[0]  # the existing error path
-    assert page.get_by_text("Fehler is now public").count() == 0  # at once: a retry would outlast the fade
+    with page.expect_event("dialog") as alert:  # the page fixture accepts it
+        page.get_by_role("button", name="Public Fehler", exact=True).click()
+    assert "failed: 500" in alert.value.message  # the existing error path
+    # checked at once: a retrying expect would outlast the fade
+    assert page.get_by_text("Fehler is now public").count() == 0
     expect(page.get_by_role("button", name="Public Fehler", exact=True)).to_have_attribute(
         "aria-pressed", "false"
     )
