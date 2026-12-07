@@ -337,3 +337,34 @@ def test_at_most_10_runs_at_once_on_the_server_then_busy_and_nothing_queued(
     assert app.live.spaces.agent(ben["id"]).state(late) == "idle"  # nothing was queued
     _run(app, ben_device, ben["id"], late)
     assert _stats(app)["Ben"]["lifetime"] == 1
+
+
+def test_a_run_that_cannot_start_fails_and_frees_its_place(start: Callable[..., App]) -> None:
+    app = start(agent_command=QUICK)
+    sheet = app.new_sheet()["id"]
+    folder = app.data / "sheets" / sheet
+    (folder / "requests").mkdir(exist_ok=True)
+    (folder / ".tmp-marks.json").write_text("{}")  # left by an earlier run: set aside first
+    folder.chmod(0o555)  # so setting it aside fails
+    try:
+        reply = app.client.post(f"/api/sheets/{sheet}/ask", {"kind": "check"})
+        assert reply.status == 202, reply.body
+        _wait_idle(app, _admin_id(app), sheet)
+        assert app.agent
+        assert app.agent.state(sheet) == "failed"
+        (result,) = (folder / "requests").glob("*.result.json")
+        assert "could not start" in json.loads(result.read_text())["stderr"]
+    finally:
+        folder.chmod(0o755)
+    _run(app, app.client, _admin_id(app), sheet)  # the sheet and its place are free again
+    assert app.agent.state(sheet) == "idle"
+
+
+def test_api_answers_are_never_kept_by_a_cache(app: App) -> None:
+    added = app.client.post("/api/members", {"name": "Ann"})
+    assert added.headers["cache-control"] == "no-store"
+    rekeyed = app.client.post(f"/api/members/{added.json['id']}/key")
+    assert rekeyed.headers["cache-control"] == "no-store"
+    assert app.client.get("/api/sheets").headers["cache-control"] == "no-store"
+    assert app.anon.get("/api/me").headers["cache-control"] == "no-store"  # 401 too
+    assert app.client.get("/app.js").headers["cache-control"] == "no-cache"

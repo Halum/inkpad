@@ -202,7 +202,7 @@ body.text-mode .page canvas { cursor: text; }
 .members th, .members td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--hair); text-align: left; white-space: nowrap; }
 .members thead th { color: var(--muted); font-weight: 600; }
 .members tbody th { font-weight: 600; }
-.members td.actions { display: flex; gap: var(--s2); }
+.members .row-actions { display: flex; gap: var(--s2); }
 .dialog .actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
 #agent-reply { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 33vh; display: flex; flex-direction: column; padding: var(--s2) calc(var(--s4) + var(--sar)) calc(var(--s2) + var(--sab)) calc(var(--s4) + var(--sal)); background: var(--bar); border-top: 1px solid var(--hair); }
 #agent-reply .head { display: flex; align-items: center; gap: var(--s3); }

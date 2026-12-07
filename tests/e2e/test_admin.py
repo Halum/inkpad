@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from playwright.sync_api import Browser, Page, expect
@@ -208,3 +209,38 @@ def test_axe_finds_no_serious_violations_on_the_members_page(page: Page, app: Ap
     result = page.evaluate("axe.run().then(r => r.violations)")
     bad = [v for v in result if v["impact"] in ("serious", "critical")]
     assert bad == [], json.dumps(bad, indent=1)[:2000]
+
+
+def test_the_refusal_note_stays_through_an_idle_message_until_claude_works(
+    page: Page, app: App
+) -> None:
+    sockets: list[Any] = []
+
+    def through(ws: Any) -> None:
+        server = ws.connect_to_server()
+        server.on_message(ws.send)
+        sockets.append(ws)
+
+    page.route_web_socket(re.compile(r"/ws\?sheet="), through)
+    gate = app.root / "gate"
+    held = []
+    for _ in range(10):
+        sheet = app.new_sheet()["id"]
+        reply = app.client.post(
+            f"/api/sheets/{sheet}/ask", {"kind": "check", "note": f"wait:{gate}"}
+        )
+        assert reply.status == 202
+        held.append(sheet)
+    try:
+        _ask_on_page(page, app.new_sheet()["id"])
+        note = page.get_by_role("alert")
+        expect(note).to_contain_text("Claude is busy")
+        sockets[-1].send(json.dumps({"type": "agent", "state": "idle"}))  # as on every reconnect
+        page.wait_for_timeout(300)
+        expect(note).to_contain_text("Claude is busy")
+        sockets[-1].send(json.dumps({"type": "agent", "state": "working"}))
+        expect(note).to_be_hidden()
+    finally:
+        gate.touch()
+        for sheet in held:
+            _wait_idle(app, app.data.name, sheet)

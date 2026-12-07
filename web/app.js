@@ -175,7 +175,12 @@ const noteDismiss = h("button", { type: "button" }, "Dismiss");
 const FAILED_NOTE = "The request could not be processed. Try again later.";
 const agentNoteText = h("span", {}, FAILED_NOTE);
 const agentNote = h("div", { id: "agent-note", role: "alert", class: "hidden" }, agentNoteText, noteDismiss);
-noteDismiss.addEventListener("click", () => agentNote.classList.add("hidden"));
+/** A 429's reason is up: it stays through an idle message (a reconnect sends one) until the next ask, Dismiss, another screen or a state other than idle. */
+let refusalUp = false;
+noteDismiss.addEventListener("click", () => {
+  refusalUp = false;
+  agentNote.classList.add("hidden");
+});
 /** The agent's last answer, a fixed overlay at the bottom (agent ADR 0025). Text goes in with textContent only. */
 const replyKind = h("span", { class: "kind" });
 const replyText = h("div", { class: "text" });
@@ -227,8 +232,11 @@ function setAgent(state) {
   agentState = state;
   document.body.dataset.agent = state;
   for (const b of askButtons) b.disabled = state === "working";
-  agentNoteText.textContent = FAILED_NOTE;
-  agentNote.classList.toggle("hidden", state !== "failed");
+  if (state !== "idle") refusalUp = false;
+  if (!refusalUp) {
+    agentNoteText.textContent = FAILED_NOTE;
+    agentNote.classList.toggle("hidden", state !== "failed");
+  }
   if (state === "working") hideReply();
 }
 
@@ -287,6 +295,10 @@ async function askClaude(sheetId, pageId) {
   /** @type {Record<string, string>} */
   const body = { kind: choice.kind };
   if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
+  if (refusalUp) {
+    refusalUp = false; // a new ask: the old refusal no longer holds
+    agentNote.classList.add("hidden");
+  }
   if (choice.note) body.note = choice.note;
   try {
     await api("POST", "/api/sheets/" + sheetId + "/ask", body);
@@ -295,6 +307,7 @@ async function askClaude(sheetId, pageId) {
     if (err instanceof ApiError && err.status === 429) {
       agentNoteText.textContent = err.message; // the daily limit or Claude busy: nothing was queued
       agentNote.classList.remove("hidden");
+      refusalUp = true;
       return;
     }
     alert(errorText(err));
@@ -3331,7 +3344,7 @@ async function showMembers(token) {
       if (m.admin) location.replace("/"); // this session ended with the old key: the login page
       else void showMembers(route);
     }));
-    const actions = h("td", { class: "actions" }, replace);
+    const actions = h("div", { class: "row-actions" }, replace);
     if (!m.admin) {
       const remove = h("button", { type: "button", class: "danger", "aria-label": "Remove " + m.name }, "Remove");
       remove.addEventListener("click", guarded(async () => {
@@ -3342,7 +3355,7 @@ async function showMembers(token) {
       actions.append(remove);
     }
     const name = h("th", { scope: "row" }, m.name + (m.admin ? " (admin)" : ""));
-    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime)].map((t) => h("td", {}, t)), actions);
+    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime)].map((t) => h("td", {}, t)), h("td", {}, actions));
   });
   view.replaceChildren(h("div", { class: "members-wrap" }, h("table", { class: "members" }, h("thead", {}, head), h("tbody", {}, ...rows))));
 }
@@ -3351,6 +3364,7 @@ async function showMembers(token) {
 
 function navigate() {
   const token = ++route;
+  refusalUp = false; // a refusal belongs to the sheet it was asked on
   setAgent("idle"); // the next sheet's socket tells its own state
   hideReply();
   closeText(true); // the answer being typed goes to its own sheet first

@@ -308,6 +308,15 @@ class Agent:
         return None
 
     def _start(self, sheet_id: str, request_path: Path, request: Json) -> None:
+        try:
+            self._launch(sheet_id, request_path, request)
+        except Exception as exc:  # nothing runs: the sheet must not stay working
+            self._finish(
+                sheet_id, request_path, None, "", f"could not start: {exc}", kind=request["kind"]
+            )
+
+    def _launch(self, sheet_id: str, request_path: Path, request: Json) -> None:
+        """Start the agent command and its watcher; any failure on the way fails the run."""
         folder = self.store.sheets / sheet_id
         env = dict(os.environ)
         session, resume = self._session(sheet_id)
@@ -319,21 +328,15 @@ class Agent:
         )
         self._set_aside_stale(folder, request_path)
         command = self.command or default_command(session, resume)
-        try:
-            proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
-                [*command, self.prompt(sheet_id, request)],
-                cwd=folder,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        except OSError as exc:
-            self._finish(
-                sheet_id, request_path, None, "", f"could not start: {exc}", kind=request["kind"]
-            )
-            return
+        proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
+            [*command, self.prompt(sheet_id, request)],
+            cwd=folder,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
         with self._lock:
             self._procs[sheet_id] = proc
         threading.Thread(

@@ -412,7 +412,10 @@ def make_handler(
             self.send_header("Content-Length", str(length))
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
-            self.send_header("Cache-Control", "no-cache")
+            # API answers (member keys among them) are never stored; files and pages revalidate.
+            self.send_header(
+                "Cache-Control", "no-store" if self.path.startswith("/api/") else "no-cache"
+            )
             if cookie := getattr(ctx, "cookie", None):
                 self.send_header("Set-Cookie", cookie)
             self.end_headers()
