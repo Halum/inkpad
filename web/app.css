@@ -138,6 +138,8 @@ body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cur
   .sheet .actions { flex: 1 1 0; }
   .sheet .actions button { flex: 1 1 0; }
 }
+.public { max-width: 720px; margin: 0 auto var(--s6); }
+.public h2 { margin: 0 0 var(--s3); font-size: var(--fs-meta); font-weight: 600; color: var(--muted); }
 .empty { max-width: 720px; margin: var(--s6) auto; padding: 0 var(--s2); color: var(--muted); }
 
 .pages { display: grid; gap: var(--s6); justify-items: center; }
