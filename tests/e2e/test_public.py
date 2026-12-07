@@ -3,6 +3,7 @@ read-only view of a public sheet and Copy, on WebKit and Chromium."""
 
 import json
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from playwright.sync_api import Browser, Page, expect
@@ -35,13 +36,13 @@ def member(browser: Browser, app: App) -> Iterator[Page]:
     assert errors == []
 
 
-def _worksheet(app: App, name: str) -> dict[str, object]:
+def _worksheet(app: App, name: str) -> dict[str, Any]:
     """An admin sheet with a background and the admin's own ink on it."""
     app.drop(f"{name}.png", make_png(600, 800))
     rows = app.client.get("/api/sheets").json["sheets"]
     sheet_id = next(r["id"] for r in rows if r["name"] == name)
-    sheet: dict[str, object] = app.client.get(f"/api/sheets/{sheet_id}").json
-    page = sheet["pages"][0]["id"]  # type: ignore[index]
+    sheet: dict[str, Any] = app.client.get(f"/api/sheets/{sheet_id}").json
+    page = sheet["pages"][0]["id"]
     app.page_path(sheet_id, page, ".ink.json").write_text(
         json.dumps({"strokes": [STROKE], "erased": [], "ops": [], "rev": 1})
     )
