@@ -3,7 +3,8 @@
 The data root holds members.json (one entry per member: id, name, admin flag, key hash) and
 sessions.json (the hash of each login's token with its member and expiry). The server and the
 terminal command both write them, so every writer takes an exclusive lock on members.lock and
-rereads the file before changing it. Each member's data lives in spaces/<member id>.
+rereads the file before changing it. Each member's data lives in spaces/<member id>, served by
+that member's own Store and Agent (agent ADR 0033).
 """
 
 import argparse
@@ -23,8 +24,12 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
+from inkpad.agent import Agent
 from inkpad.store import (
+    UPDATE_SCAN_SECONDS,
     Json,
+    NotFoundError,
+    Store,
     UnauthorizedError,
     _atomic_write,
     _dump,
@@ -45,6 +50,7 @@ FIRST_KEY = "first-admin-key.txt"
 SPACES = "spaces"
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
+NAME_MAX = 40
 PRIVATE = 0o600  # the registry and the sessions hold only hashes, still for the server's user only
 
 
@@ -153,22 +159,175 @@ def admin_space(root: Path) -> Path:
     return root / SPACES / str(admin["id"])
 
 
-def replace_key(root: Path, member_id: str | None = None) -> str:
-    """A new key for the member (the admin by default); its old key and every session end."""
+def _find(members: list[Json], who: str | None) -> Json:
+    """A member by id or by name (any case); the admin when who is None."""
+    wanted = who.strip().casefold() if who else None
+    for member in members:
+        if wanted is None:
+            if member.get("admin"):
+                return member
+        elif wanted in (str(member["id"]), str(member["name"]).casefold()):
+            return member
+    raise LookupError(f"no member {who!r}")
+
+
+def _drop_sessions(root: Path, member_id: str) -> None:
+    """End every login of the member; open sockets close at their next check (0.5 s)."""
+    sessions = {h: s for h, s in _sessions(root).items() if s.get("member") != member_id}
+    _write_sessions(root, sessions)
+
+
+def add_member(root: Path, name: str) -> str:
+    """A new member with an empty space; returns the key, shown once."""
+    root = root.resolve()
+    clean = " ".join(name.split())
+    if not clean or len(clean) > NAME_MAX:
+        raise ValueError(f"a name is 1 to {NAME_MAX} characters")
+    with _locked(root):
+        members = _members(root)
+        if any(str(m["name"]).casefold() == clean.casefold() for m in members):
+            raise ValueError(f"there is already a member named {clean!r}")
+        key = new_key()
+        member = {"id": _new_id(), "name": clean, "admin": False, "keyHash": _hash(key)}
+        (root / SPACES / str(member["id"]) / "inbox").mkdir(parents=True)  # ready for drops
+        _atomic_write(root / REGISTRY, _dump({"members": [*members, member]}), PRIVATE)
+        return key
+
+
+def replace_key(root: Path, who: str | None = None) -> str:
+    """A new key for the member (by id or name, the admin by default); the old key and every
+    session of that member end."""
     root = root.resolve()
     with _locked(root):
         members = _members(root)
-        member = next(
-            (m for m in members if (m["id"] == member_id if member_id else m.get("admin"))), None
-        )
-        if member is None:
-            raise LookupError("no such member")
+        member = _find(members, who)
         key = new_key()
         member["keyHash"] = _hash(key)
         _atomic_write(root / REGISTRY, _dump({"members": members}), PRIVATE)
-        sessions = {h: s for h, s in _sessions(root).items() if s.get("member") != member["id"]}
-        _write_sessions(root, sessions)
+        _drop_sessions(root, str(member["id"]))
         return key
+
+
+def remove_member(root: Path, who: str) -> Path:
+    """Remove a member (never the admin): sessions end, the space moves to the data root's trash
+    (named by id, never by name). Returns where the space went."""
+    root = root.resolve()
+    with _locked(root):
+        members = _members(root)
+        member = _find(members, who)
+        if member.get("admin"):
+            raise ValueError("the admin cannot be removed")
+        member_id = str(member["id"])
+        _atomic_write(
+            root / REGISTRY,
+            _dump({"members": [m for m in members if m is not member]}),
+            PRIVATE,
+        )
+        _drop_sessions(root, member_id)
+        (root / "trash").mkdir(exist_ok=True)
+        moved = root / "trash" / f"{_trash_stamp()}-space-{member_id}"
+        space = root / SPACES / member_id
+        if space.exists():
+            space.rename(moved)
+        return moved
+
+
+def registry(root: Path) -> list[Json]:
+    """Every member: id, name and admin flag (never the key hash)."""
+    return [
+        {"id": str(m["id"]), "name": str(m["name"]), "admin": bool(m.get("admin"))}
+        for m in _members(root.resolve())
+    ]
+
+
+class Spaces:
+    """One Store and one Agent per member, each rooted at spaces/<member id>; made at start for
+    every member and on first use for one added meanwhile. A removed member's are closed."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        command: list[str] | None = None,
+        timeout: float = 900.0,
+        pdftoppm: str | None = None,
+        pdf_timeout: float = 120.0,
+        update_scan: float = UPDATE_SCAN_SECONDS,
+    ) -> None:
+        self.root = root.resolve()
+        self.command = command
+        self.timeout = timeout
+        self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
+        # (member id, sheet id, state, reply), called with no lock held; the socket sets it
+        self.listener: Callable[[str, str, str, Json | None], None] | None = None
+        self._lock = threading.Lock()
+        self._open: dict[str, tuple[Store, Agent]] = {}
+        self._members: dict[str, Json] = {}
+        self._stamp: tuple[int, int] | None = None
+        with self._lock:
+            for member_id in self._current():
+                self._make(member_id)
+
+    def store(self, member_id: str) -> Store:
+        return self._get(member_id)[0]
+
+    def agent(self, member_id: str) -> Agent:
+        return self._get(member_id)[1]
+
+    def member(self, member_id: str) -> Json:
+        """The member's name and admin flag."""
+        with self._lock:
+            found = self._current().get(member_id)
+        if found is None:
+            raise NotFoundError("not found")
+        return {"name": found["name"], "admin": found["admin"]}
+
+    def close(self) -> None:
+        with self._lock:
+            opened, self._open = list(self._open.values()), {}
+        for store, _ in opened:
+            store.close()
+
+    def _get(self, member_id: str) -> tuple[Store, Agent]:
+        with self._lock:
+            known = self._current()
+            if member_id not in known:
+                raise UnauthorizedError("no such member")  # removed meanwhile
+            return self._open.get(member_id) or self._make(member_id)
+
+    def _make(self, member_id: str) -> tuple[Store, Agent]:
+        """Open a member's space; self._lock is held."""
+        store = Store(
+            self.root / SPACES / member_id,
+            debug=self.root / "debug",
+            pdftoppm=self.pdftoppm,
+            pdf_timeout=self.pdf_timeout,
+            update_scan=self.update_scan,
+        )
+        agent = Agent(store, self.command, timeout=self.timeout)
+        agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
+        self._open[member_id] = (store, agent)
+        return store, agent
+
+    def _announce(self, member_id: str, sheet: str, state: str, reply: Json | None) -> None:
+        if self.listener:
+            self.listener(member_id, sheet, state, reply)
+
+    def _current(self) -> dict[str, Json]:
+        """The registry, reread when it changed; a removed member's store is closed (in the
+        background: closing waits for a render in progress). self._lock is held."""
+        try:
+            st = (self.root / REGISTRY).stat()
+            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_ino)
+        except FileNotFoundError:
+            stamp = None
+        if stamp != self._stamp:
+            self._members = {m["id"]: m for m in registry(self.root)}
+            self._stamp = stamp
+            for gone in set(self._open) - set(self._members):
+                store, _ = self._open.pop(gone)
+                threading.Thread(target=store.close, daemon=True).start()
+        return self._members
 
 
 class Members:
@@ -240,13 +399,15 @@ class Members:
             self._save(sessions)
         return Session(str(entry["member"]), refreshed=True)
 
-    def valid(self, token: str | None) -> bool:
-        """Whether a session is still live, without moving its expiry (the socket's check)."""
+    def member(self, token: str | None) -> str | None:
+        """The member of a live session, without moving its expiry (the socket's check)."""
         if not token:
-            return False
+            return None
         with self._lock:
             entry = self._current().get(_hash(token))
-        return entry is not None and float(entry["expires"]) > self.clock()
+        if entry is None or float(entry["expires"]) <= self.clock():
+            return None
+        return str(entry["member"])
 
     def logout(self, token: str | None) -> None:
         if not token:
@@ -282,17 +443,41 @@ class Members:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m inkpad.members")
-    parser.add_argument("command", choices=["replace-admin-key"])
+    parser = argparse.ArgumentParser(
+        prog="python -m inkpad.members",
+        description="Add, list, rekey or remove members; works while the server runs.",
+    )
+    parser.add_argument(
+        "command", choices=["add", "list", "replace-key", "remove", "replace-admin-key"]
+    )
+    parser.add_argument("who", nargs="?", help="a name (add) or a member's name or id")
     parser.add_argument("--data", default=os.environ.get("INKPAD_DATA", "./data"))
     args = parser.parse_args(argv)
     root = Path(args.data)
     if not (root / REGISTRY).exists():
         print(f"no {REGISTRY} in {root.resolve()}: start the server once first", file=sys.stderr)
         return 1
-    key = replace_key(root)
-    print("The admin's new key (shown once; every admin device is logged out):")
-    print(key)
+    if args.command in ("add", "replace-key", "remove") and not args.who:
+        print(f"{args.command} needs a member name", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "list":
+            for m in registry(root):
+                print(m["id"], m["name"], "(admin)" if m["admin"] else "")
+        elif args.command == "add":
+            key = add_member(root, args.who)
+            print(f"{' '.join(args.who.split())}'s key (shown once; hand it over in person):")
+            print(key)
+        elif args.command == "remove":
+            moved = remove_member(root, args.who)
+            print(f"Removed; every device of theirs is logged out and the space is in {moved}")
+        else:
+            key = replace_key(root, args.who if args.command == "replace-key" else None)
+            print("The new key (shown once; every device of that member is logged out):")
+            print(key)
+    except (LookupError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
     return 0
 
 

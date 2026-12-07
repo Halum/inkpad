@@ -508,8 +508,10 @@ class Store:
 
     # -- debug log ----------------------------------------------------------
 
-    def save_debug_log(self, body: object) -> dict[str, str]:
-        """Write the page's input log to data/debug/<UTC stamp>.json; keep the newest 50."""
+    def save_debug_log(self, body: object, *, browser: bool = True) -> dict[str, str]:
+        """Write the page's input log to data/debug/<UTC stamp>.json; keep the newest 50.
+        Without browser the browser string (ua) is left out: a member's save holds nothing
+        personal."""
         if not isinstance(body, dict):
             raise InvalidError("body must be a JSON object")
         if (
@@ -521,6 +523,8 @@ class Store:
         flags = body.get("flags", [])
         if not isinstance(body.get("started", ""), str) or not _valid_flags(flags):
             raise InvalidError("started must be a string and flags a list of at most 50 flags")
+        if not browser:
+            body = {k: v for k, v in body.items() if k != "ua"}
         keep = DEBUG_FLAGS_KEEP if flags else DEBUG_KEEP
         folder = self.debug / "flags" if flags else self.debug
         with self._lock:

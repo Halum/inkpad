@@ -17,9 +17,8 @@ import pytest
 
 from inkpad.agent import Agent
 from inkpad.live import LiveServer
-from inkpad.members import COOKIE, Members, admin_space, setup
+from inkpad.members import COOKIE, Members, Spaces, admin_space, setup
 from inkpad.server import allowed_host_names, make_server
-from inkpad.store import Store
 
 ROOT_DIR = Path(__file__).parent.parent
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -182,19 +181,19 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         if key := setup(root):
             keys[root] = key
         members = Members(root, fail_delay=login_fail_delay, clock=clock)
-        store = Store(admin_space(root), debug=root / "debug", **store_options)
-        agent = Agent(store, agent_command, timeout=agent_timeout)
+        spaces = Spaces(root, command=agent_command, timeout=agent_timeout, **store_options)
+        admin = admin_space(root).name
+        store, agent = spaces.store(admin), spaces.agent(admin)
         names = allowed_host_names(allowed_hosts or [])
-        live = LiveServer(store, "127.0.0.1", 0, names, members=members, agent=agent)
+        live = LiveServer(spaces, "127.0.0.1", 0, names, members=members)
         server = make_server(
-            store,
+            spaces,
             "127.0.0.1",
             0,
             WEB,
             allowed_hosts=allowed_hosts or [],
             ws_port=live.port,
             members=members,
-            agent=agent,
         )
         threading.Thread(target=live.serve_forever, daemon=True).start()
         threading.Thread(
@@ -222,7 +221,7 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         live.shutdown()
         server.shutdown()
         server.server_close()
-        live.store.close()
+        live.spaces.close()
 
 
 @pytest.fixture

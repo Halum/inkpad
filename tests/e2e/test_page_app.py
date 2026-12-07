@@ -146,7 +146,7 @@ def test_strokes_written_while_the_socket_is_down_are_sent_when_it_is_back(
     page.wait_for_timeout(500)
     assert ink.strokes(sheet) == []
     again = LiveServer(
-        app.live.store,
+        app.live.spaces,
         "127.0.0.1",
         app.ws_port,
         app.live.allowed,

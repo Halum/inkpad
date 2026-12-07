@@ -323,7 +323,7 @@ def test_an_add_on_a_deleted_sheet_is_kept_in_its_trash_folder(app: App) -> None
     assert app.live is not None
     app.client.delete(f"/api/sheets/{sheet['id']}")
     # The socket of a deleted sheet is closed, so this is the race: an op already on its way.
-    sid = app.live.store.apply_op(
+    sid = app.live.spaces.store(app.data.name).apply_op(
         sheet["id"], {"type": "restore", "op": new_id(), "page": page, "stroke": s}, lambda op: None
     )
     assert len(sid) == 12
