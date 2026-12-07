@@ -21,10 +21,12 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
-from inkpad.agent import Agent
+from inkpad.agent import Agent, LimitError
 from inkpad.store import (
     UPDATE_SCAN_SECONDS,
     Json,
@@ -55,6 +57,15 @@ NAME_MAX = 40
 ID_NAME = re.compile("[0-9a-f]{12}")
 DEBUG = "debug"  # debug logs: data/debug/<member id>/ and its flags/, pruned per member
 PRIVATE = 0o600  # the registry and the sessions hold only hashes, still for the server's user only
+BERLIN = ZoneInfo("Europe/Berlin")  # Ask Claude's day (spec #87): it resets at Berlin midnight
+DAILY_RUNS = 50  # Ask Claude runs per Berlin day of a member who is not the admin
+RUNS_AT_ONCE = 10  # Ask Claude runs going on at once on the whole server
+WEEK = 7  # Berlin days the registry keeps run counts for: today and the six before
+DAILY_REFUSAL = (
+    f"You have used your {DAILY_RUNS} Ask Claude runs for today. They start again at midnight,"
+    " Berlin time."
+)
+BUSY_REFUSAL = f"Claude is busy: {RUNS_AT_ONCE} runs are going on right now. Try again in a minute."
 
 
 class Session(NamedTuple):
@@ -102,6 +113,55 @@ def _sessions(root: Path) -> dict[str, Json]:
 
 def _write_sessions(root: Path, sessions: dict[str, Json]) -> None:
     _atomic_write(root / SESSIONS, _dump({"sessions": sessions}), PRIVATE)
+
+
+def _iso(now: float) -> str:
+    return datetime.fromtimestamp(now, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _week(now: float) -> list[str]:
+    """The Berlin days counted as the last 7, today first, as YYYY-MM-DD."""
+    today = datetime.fromtimestamp(now, BERLIN).date()
+    return [(today - timedelta(days=back)).isoformat() for back in range(WEEK)]
+
+
+def _stamp(root: Path, member_id: str, now: float, *, ask: bool = False) -> None:
+    """Record a visit, or an Ask Claude run, in the member's trace stats; the lock is held. The
+    stats are only these (spec #87): last visit, last Ask Claude, runs per Berlin day (the last 7
+    days) and lifetime runs."""
+    members = _members(root)
+    member = next((m for m in members if m["id"] == member_id), None)
+    if member is None:
+        return  # removed meanwhile
+    if ask:
+        week = _week(now)
+        runs = {day: int(n) for day, n in dict(member.get("runs", {})).items() if day in week}
+        runs[week[0]] = runs.get(week[0], 0) + 1
+        member.update(lastAsk=_iso(now), runs=runs, lifetime=int(member.get("lifetime", 0)) + 1)
+    else:
+        member["lastVisit"] = _iso(now)
+    _atomic_write(root / REGISTRY, _dump({"members": members}), PRIVATE)
+
+
+def stats(root: Path, now: float) -> list[Json]:
+    """Every member with the trace stats the admin page shows (never the key hash)."""
+    week = _week(now)
+    found = []
+    for m in _members(root.resolve()):
+        runs = dict(m.get("runs", {}))
+        found.append(
+            {
+                "id": str(m["id"]),
+                "name": str(m["name"]),
+                "admin": bool(m.get("admin")),
+                "lastVisit": m.get("lastVisit"),
+                "lastAsk": m.get("lastAsk"),
+                "today": int(runs.get(week[0], 0)),
+                "week": sum(int(runs.get(day, 0)) for day in week),
+                "lifetime": int(m.get("lifetime", 0)),
+            }
+        )
+    return found
 
 
 def claude_projects(environ: Mapping[str, str]) -> Path:
@@ -182,8 +242,13 @@ def _drop_sessions(root: Path, member_id: str) -> None:
 
 def add_member(root: Path, name: str) -> str:
     """A new member with an empty space; returns the key, shown once."""
+    return str(new_member(root, name)["key"])
+
+
+def new_member(root: Path, name: object) -> Json:
+    """A new member with an empty space: its id, name and key (the key is shown once)."""
     root = root.resolve()
-    clean = " ".join(name.split())
+    clean = " ".join(name.split()) if isinstance(name, str) else ""
     if not clean or len(clean) > NAME_MAX:
         raise ValueError(f"a name is 1 to {NAME_MAX} characters")
     if ID_NAME.fullmatch(clean.casefold()):
@@ -196,7 +261,7 @@ def add_member(root: Path, name: str) -> str:
         member = {"id": _new_id(), "name": clean, "admin": False, "keyHash": _hash(key)}
         (root / SPACES / str(member["id"]) / "inbox").mkdir(parents=True)  # ready for drops
         _atomic_write(root / REGISTRY, _dump({"members": [*members, member]}), PRIVATE)
-        return key
+        return {"id": member["id"], "name": clean, "key": key}
 
 
 def replace_key(root: Path, who: str | None = None) -> str:
@@ -269,8 +334,11 @@ class Spaces:
         pdftoppm: str | None = None,
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.root = root.resolve()
+        self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
+        self._asking = threading.Lock()  # one limit check and start at a time
         self.command = command
         self.timeout = timeout
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
@@ -292,6 +360,26 @@ class Spaces:
 
     def agent(self, member_id: str) -> Agent:
         return self._get(member_id)[1]
+
+    def ask(self, member_id: str, sheet_id: str, body: object) -> str:
+        """Start an Ask Claude run within the limits (spec #87): at most RUNS_AT_ONCE runs on the
+        server and DAILY_RUNS per Berlin day for a member who is not the admin. Past either the
+        ask is refused at once (LimitError) and nothing is queued; a started run is counted."""
+        agent = self.agent(member_id)
+        with self._asking:
+            with self._lock:
+                agents = [a for _, a in self._open.values()]
+            if sum(a.running() for a in agents) >= RUNS_AT_ONCE:
+                raise LimitError(BUSY_REFUSAL)
+            now = self.clock()
+            if not self.profile(member_id)["admin"]:
+                entry = next((m for m in _members(self.root) if m["id"] == member_id), {})
+                if int(dict(entry.get("runs", {})).get(_week(now)[0], 0)) >= DAILY_RUNS:
+                    raise LimitError(DAILY_REFUSAL)
+            state = agent.ask(sheet_id, body)
+            with _locked(self.root):
+                _stamp(self.root, member_id, now, ask=True)
+        return state
 
     # -- the admin's public sheets, as other members see them (agent ADR 0034) -------------
 
@@ -477,6 +565,7 @@ class Members:
                     "touched": now,
                 }
                 self._save(sessions)
+                _stamp(self.root, str(member["id"]), now)
                 if member.get("admin"):
                     (self.root / FIRST_KEY).unlink(missing_ok=True)
                 return token
@@ -501,6 +590,7 @@ class Members:
                 return None  # ended meanwhile (key replaced, logged out)
             sessions[digest].update(expires=now + SESSION_SECONDS, touched=now)
             self._save(sessions)
+            _stamp(self.root, str(entry["member"]), now)  # the last visit, at most once an hour
         return Session(str(entry["member"]), refreshed=True)
 
     def member_of(self, token: str | None) -> str | None:

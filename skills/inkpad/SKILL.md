@@ -42,6 +42,10 @@ cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, 
 cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space to data/trash
 ```
 
+The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
+
+Ask Claude limits (agent ADR 0035): a member who is not the admin gets 50 runs per Berlin day, and at most 10 runs go on at once on the server; past either, the ask answers 429 with the reason and starts nothing. A user who says Ask Claude refused is told which limit it was; nothing needs fixing on the server.
+
 To put a PDF or image into one member's list, only when the user names that member: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 
 Public sheets (agent ADR 0034): to share one of the admin's sheets or folders with every member, switch it public as the admin: `curl -s -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"public":true}' $API/api/sheets/<id>/public` (or `/api/folders/<id>/public`; `false` switches it off at once). Members see it read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy; a copy keeps `instructions.md` with its page ids mapped, so checking a member's copy works like any sheet in their space. Copies stay when the original goes private.
