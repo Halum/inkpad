@@ -3,10 +3,11 @@ read-only view of a public sheet and Copy, on WebKit and Chromium."""
 
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from inkpad.members import add_member
 from tests.conftest import App, make_png
@@ -49,26 +50,107 @@ def _worksheet(app: App, name: str) -> dict[str, Any]:
     return sheet
 
 
-def test_the_admin_switches_sheets_and_folders_public_from_the_list(page: Page, app: App) -> None:
+WHITE = "rgb(255, 255, 255)"
+
+
+def _row(page: Page, name: str) -> Locator:
+    return page.locator("ul.sheets li").filter(
+        has=page.locator(".name").get_by_text(name, exact=True)
+    )
+
+
+def _tint(page: Page, name: str) -> str:
+    color: str = _row(page, name).evaluate("li => getComputedStyle(li).backgroundColor")
+    return color
+
+
+def _filled(page: Page, label: str) -> str:
+    color: str = page.get_by_role("button", name=label, exact=True).evaluate(
+        "b => getComputedStyle(b).backgroundColor"
+    )
+    return color
+
+
+def test_the_admin_switches_sheets_and_folders_public_from_the_list(
+    page: Page, app: App, tmp_path: Path
+) -> None:
     sheet = app.new_sheet("Übung")
     folder = app.client.post("/api/folders", {"name": "Lektion"}).json
     inside = app.new_sheet("Drinnen")
     app.client.put(f"/api/sheets/{inside['id']}/folder", {"folder": folder["id"]})
+    app.client.post("/api/folders", {"name": "Privat"})
     page.goto("/")
-    switch = page.get_by_role("button", name="Public Übung")
+    switch = page.get_by_role("button", name="Public Übung", exact=True)
     expect(switch).to_have_attribute("aria-pressed", "false")
+    assert _tint(page, "Übung") == WHITE
+    plain = _filled(page, "Public Übung")
+
     switch.click()
-    expect(page.get_by_role("button", name="Public Übung")).to_have_attribute(
+    expect(page.get_by_role("button", name="Public Übung", exact=True)).to_have_attribute(
         "aria-pressed", "true"
     )
     assert app.client.get(f"/api/sheets/{sheet['id']}").json["public"] is True
-    page.get_by_role("button", name="Public folder Lektion").click()
-    expect(page.get_by_role("button", name="Public folder Lektion")).to_have_attribute(
+    assert _tint(page, "Übung") != WHITE  # the whole row is tinted
+    assert _filled(page, "Public Übung") not in (plain, WHITE)  # the switch is filled
+    note = page.get_by_text("Übung is now public", exact=True)
+    expect(note).to_be_visible()
+    expect(note).to_have_attribute("aria-live", "polite")
+    box, bar = note.bounding_box(), page.locator("#bar").bounding_box()
+    assert box is not None
+    assert bar is not None
+    assert box["y"] >= bar["y"] + bar["height"]  # clear of the toolbar
+    assert note.evaluate("n => getComputedStyle(n).pointerEvents") == "none"
+    expect(note).to_be_hidden(timeout=4500)  # gone after about 3 s
+
+    page.get_by_role("button", name="Public folder Lektion", exact=True).click()
+    expect(page.get_by_role("button", name="Public folder Lektion", exact=True)).to_have_attribute(
         "aria-pressed", "true"
     )
+    expect(page.get_by_text("Lektion is now public", exact=True)).to_be_visible()
+    assert _tint(page, "Lektion") != WHITE
+    assert _tint(page, "Privat") == WHITE
+    page.screenshot(path=str(tmp_path / "public-cues-list.png"))
+
+    page.reload()  # the cues come from the server's flags
+    expect(page.get_by_role("button", name="Public Übung", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    assert _tint(page, "Übung") != WHITE
+    assert _tint(page, "Lektion") != WHITE
     page.get_by_role("link", name="Lektion").click()
     expect(page.get_by_text("Drinnen")).to_be_visible()
     expect(page.get_by_role("button", name="Public Drinnen")).to_have_count(0)  # the folder decides
+    assert _tint(page, "Drinnen") != WHITE  # public through its folder
+
+    page.go_back()
+    page.get_by_role("button", name="Public Übung", exact=True).click()
+    expect(page.get_by_role("button", name="Public Übung", exact=True)).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    expect(page.get_by_text("Übung is private again", exact=True)).to_be_visible()
+    assert _tint(page, "Übung") == WHITE
+    page.mouse.move(1, 1100)  # off the switch, so its hover colour does not count
+    assert _filled(page, "Public Übung") == plain
+    page.get_by_role("button", name="Public folder Lektion", exact=True).click()
+    expect(page.get_by_role("button", name="Public folder Lektion", exact=True)).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    expect(page.get_by_text("Lektion is private again", exact=True)).to_be_visible()
+    assert _tint(page, "Lektion") == WHITE
+
+
+def test_a_failed_public_switch_shows_no_notification(page: Page, app: App) -> None:
+    app.new_sheet("Fehler")
+    page.goto("/")
+    page.route("**/public", lambda route: route.fulfill(status=500, body="{}"))
+    with page.expect_event("dialog") as alert:  # the page fixture accepts it
+        page.get_by_role("button", name="Public Fehler", exact=True).click()
+    assert "failed: 500" in alert.value.message  # the existing error path
+    # checked at once: a retrying expect would outlast the fade
+    assert page.get_by_text("Fehler is now public").count() == 0
+    expect(page.get_by_role("button", name="Public Fehler", exact=True)).to_have_attribute(
+        "aria-pressed", "false"
+    )
 
 
 def test_a_member_opens_a_public_sheet_read_only_and_copies_it(member: Page, app: App) -> None:
