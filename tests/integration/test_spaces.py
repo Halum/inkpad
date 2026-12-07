@@ -20,7 +20,7 @@ from tests.conftest import App, Client, make_png
 KEY_RE = re.compile(r"\b[a-km-np-z2-9]{24}\b")
 FAKE = [sys.executable, str(Path(__file__).parent.parent / "fixtures" / "fake_agent.py")]
 MISSING = "0123456789ab"  # a sheet, page or folder id nobody has
-STROKE = {"id": "5" * 12, "color": "black", "width": 3, "points": [[100, 100, 0.5], [300, 120, 0.5]]}
+STROKE = {"id": "5" * 12, "color": "black", "width": 3, "points": [[100, 100, 0.5], [300, 120, 1]]}
 
 
 def _command(app: App, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
