@@ -15,9 +15,8 @@ from typing import Any
 
 import pytest
 
-from inkpad.members import COOKIE, Members, admin_space, setup
+from inkpad.members import COOKIE, Members, Spaces, admin_space, setup
 from inkpad.server import make_server
-from inkpad.store import Store
 from tests.conftest import WEB, App, Client
 
 SHEET = "0123456789ab"
@@ -29,6 +28,7 @@ MISSING = object()
 @pytest.fixture
 def serve(tmp_path: Path) -> Iterator[Callable[..., App]]:
     servers = []
+    spaces: list[Spaces] = []
     keys: list[str] = []
 
     def _serve(app_dir: Path = WEB, **options: Any) -> App:
@@ -36,7 +36,8 @@ def serve(tmp_path: Path) -> Iterator[Callable[..., App]]:
         keys.extend(filter(None, [setup(root)]))
         members = Members(root)
         data = admin_space(root)
-        server = make_server(Store(data), "127.0.0.1", 0, app_dir, members=members, **options)
+        spaces.append(Spaces(root))
+        server = make_server(spaces[-1], "127.0.0.1", 0, app_dir, members=members, **options)
         threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         ).start()
@@ -50,6 +51,8 @@ def serve(tmp_path: Path) -> Iterator[Callable[..., App]]:
     for server in servers:
         server.shutdown()
         server.server_close()
+    for opened in spaces:
+        opened.close()
 
 
 # -- 1. Host header (DNS rebinding) ---------------------------------------------------------

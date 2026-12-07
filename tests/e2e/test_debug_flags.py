@@ -66,7 +66,7 @@ def app(start: Callable[..., App]) -> App:
 
 
 def flag_files(app: App) -> list[Any]:
-    folder = app.root / "debug" / "flags"
+    folder = app.debug / "flags"
     return sorted(folder.glob("*.json")) if folder.exists() else []
 
 
@@ -159,7 +159,7 @@ def test_a_flag_uploads_its_window_after_10_seconds(page: Page, app: App, ink: I
     assert saved["viewport"] == {"w": 820, "h": 1180}
     assert all(flag["t"] - 30000 <= e["t"] <= flag["t"] + 10000 for e in saved["log"])
     expect(page.locator("#debug")).to_contain_text("Flag 1 saved")
-    assert list((app.root / "debug").glob("*.json")) == []  # nothing in the plain folder
+    assert list((app.debug).glob("*.json")) == []  # nothing in the plain folder
 
 
 def test_three_waiting_flags_leave_in_one_file_when_the_page_goes_away(

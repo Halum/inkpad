@@ -45,3 +45,7 @@ On, the pages (`.page` and its canvas) get `touch-action: none`; the toolbar, di
 ## Amendment: switches act only while debug is on (issue 71)
 
 On 2026-12-05 script scroll stayed on after debug was turned off and made normal scrolling jittery. The palm guard and script scroll switches now take effect only while debug is on (panel or quiet view). With debug off the page uses the defaults, palm guard on and script scroll off (no `script-scroll` class, native pan and pinch), whatever `inkpad.palmGuard` and `inkpad.scriptScroll` hold. The stored values are kept: turning debug on restores the last A/B setting, shown on the switches. The Debug button applies the defaults or the stored values at once, without a reload. This replaces "working whether debug is on or off" in the script scroll amendment. No other `inkpad.` key is debug-only: `penMode`, `scratchOut` and `penSize` are user settings and stay.
+
+## Amendment: one debug folder per member (issue #89)
+
+With members, every member's device can save debug logs. A shared folder pruned to the newest 50 would let one member's saves push out everyone else's, the admin's included (review of #89). Debug logs stay one global folder outside the spaces, but each member saves into `data/debug/<member id>/` and its `flags/`, and the 50 and 200 caps apply per member. Logs saved before this, in `data/debug/` and `data/debug/flags/`, move into the admin's folder when the server starts. A member's save leaves out the browser string (`ua`), which is now optional (agent ADR 0033).

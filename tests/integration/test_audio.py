@@ -179,7 +179,7 @@ def test_audio_is_read_from_disk_at_request_time(app: App) -> None:
 def test_socket_pages_message_has_no_audio_field(app: App) -> None:
     sid, _ = sheet_with_audio(app)
     assert app.live is not None
-    assert all("audio" not in p for p in app.live.store.page_list(sid))
+    assert all("audio" not in p for p in app.live.spaces.store(app.data.name).page_list(sid))
 
 
 def test_full_file_is_200_with_type_and_accept_ranges(app: App) -> None:

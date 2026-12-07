@@ -262,7 +262,7 @@ class Store:
         debug: Path | None = None,
     ) -> None:
         self.data = data.resolve()
-        self.debug = debug.resolve() if debug else self.data / "debug"  # global, not per space
+        self.debug = debug.resolve() if debug else self.data / "debug"  # data/debug/<member id>
         self.sheets = self.data / "sheets"
         self.trash = self.data / "trash"
         self.inbox = self.data / "inbox"
@@ -509,12 +509,13 @@ class Store:
     # -- debug log ----------------------------------------------------------
 
     def save_debug_log(self, body: object) -> dict[str, str]:
-        """Write the page's input log to data/debug/<UTC stamp>.json; keep the newest 50."""
+        """Write the page's input log to <debug>/<UTC stamp>.json; keep the newest 50. The
+        browser string (ua) is optional: the server leaves it out of a member's save."""
         if not isinstance(body, dict):
             raise InvalidError("body must be a JSON object")
         if (
             not isinstance(body.get("log"), list)
-            or not isinstance(body.get("ua"), str)
+            or not isinstance(body.get("ua", ""), str)
             or not isinstance(body.get("viewport"), dict)
         ):
             raise InvalidError("log, ua and viewport are required")

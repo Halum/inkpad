@@ -250,7 +250,7 @@ def test_the_first_start_moves_the_data_into_the_admin_space(
         assert (space / name).exists(), name
     for name in ("sheets", "folders.json", "order.json", "inbox", "agent-tokens.json"):
         assert not (root / name).exists(), name
-    assert (root / "debug" / "20260101T000000000000Z.json").is_file()
+    assert (app.debug / "20260101T000000000000Z.json").is_file()  # into the admin's own folder
     assert [s["name"] for s in app.client.get("/api/sheets").json["sheets"]] == ["Old"]
     assert [f["name"] for f in app.client.get("/api/folders").json["folders"]] == ["Set"]
     moved = claude / "projects" / re.sub("[^A-Za-z0-9]", "-", str(space / "sheets" / sheet_id))

@@ -258,7 +258,7 @@ def test_a_write_for_a_replaced_page_ends_in_late_ops(start: Any) -> None:
     }
     op = {"type": "add", "op": "abcdefabcdef", "page": ids[1], "stroke": stroke}
     assert app.live is not None
-    app.live.store.apply_op(sheet["id"], op, lambda _m: None)
+    app.live.spaces.store(app.data.name).apply_op(sheet["id"], op, lambda _m: None)
     (page_dir,) = [p for p in (app.data / "trash").iterdir() if p.name.endswith(ids[1])]
     late = json.loads((page_dir / "late-ops.json").read_text())
     assert late[0]["stroke"]["id"] == "0123456789ab"
