@@ -22,6 +22,7 @@ from inkpad.store import (
     Json,
     NotFoundError,
     Store,
+    StoreError,
     _atomic_write,
     _dump,
     _now,
@@ -97,6 +98,10 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
     ]
 
 
+class LimitError(StoreError):
+    """An ask past one of Ask Claude's limits: refused at once (429), never queued."""
+
+
 class Agent:
     """The per-sheet lock and the status each sheet's devices are told; the login session
     (checked by the server before any route) is what lets a device ask."""
@@ -126,6 +131,11 @@ class Agent:
             running = list(self._procs.values())
         for proc in running:
             proc.kill()
+
+    def running(self) -> int:
+        """How many of this space's sheets have a run going on."""
+        with self._lock:
+            return sum(state == "working" for state in self._states.values())
 
     def state(self, sheet_id: str) -> str:
         with self._lock:
