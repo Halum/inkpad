@@ -7,6 +7,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 ## Features
 
 - Sheets of A4 pages, blank or made from a PDF or image dropped into the inbox (`data/spaces/<admin id>/inbox/`)
+- Friends as members: each gets their own key and their own space (sheets, folders, trash, inbox, live sync, Ask Claude), which nobody else sees, the admin included; the list shows who is logged in
 - Locked behind a member key: a stranger who reaches the server sees only a login page; each device types the key once and stays logged in for 90 days after its last use, and Log out (in the list's bar) clears the device
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
@@ -61,7 +62,7 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 
 ## Log in
 
-On the first start the server makes you the admin member and writes your key, 24 characters, to `data/first-admin-key.txt` (readable only by the server's user; the log only names the file). Open the site and type the key; the file is deleted at that first login. Each device asks once and then stays logged in. Lost the key, or want every device logged out? On the server run `.venv/bin/python -m inkpad.members replace-admin-key` (it works while the server runs) and it prints a new key once. Upgrading from a release without login: the first start moves your sheets, folders, order, trash and inbox into the admin's space under `data/spaces/`, so take a tarball of `data/` first.
+On the first start the server makes you the admin member and writes your key, 24 characters, to `data/first-admin-key.txt` (readable only by the server's user; the log only names the file). Open the site and type the key; the file is deleted at that first login. Each device asks once and then stays logged in. Lost the key, or want every device logged out? On the server run `.venv/bin/python -m inkpad.members replace-admin-key` (it works while the server runs) and it prints a new key once. To add a friend run `.venv/bin/python -m inkpad.members add <name>`: it prints their key once. `replace-key <name>` gives them a new key and logs their devices out; `remove <name>` logs them out and moves their space to `data/trash/`; `list` shows who is a member. Upgrading from a release without login: the first start moves your sheets, folders, order, trash and inbox into the admin's space under `data/spaces/`, so take a tarball of `data/` first.
 
 ## Open it on the iPad
 

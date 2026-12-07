@@ -14,12 +14,12 @@ Fill in two values for your install before using the steps below:
 
 Two more come from the install:
 
-- `$SPACE`: the admin's space, `"$INK/data/spaces/<admin id>"`, where the admin's sheets, inbox and trash live (`ls "$INK/data/spaces"` shows the one folder; the admin's id is the entry with `"admin": true` in `$INK/data/members.json`). Double-quote it too.
+- `$SPACE`: the admin's space, `"$INK/data/spaces/<admin id>"`, where the admin's sheets, inbox and trash live (`cd "$INK" && .venv/bin/python -m inkpad.members list` prints each member's id and name, the admin marked). Double-quote it too. Every step below works in the admin's space. Stay out of other members' spaces: read, write, import or check there only when the user names that member, and then use that member's folder as `$SPACE`.
 - `$JAR`: a cookie file for curl, for example `/tmp/inkpad-cookies` (`chmod 600` it).
 
 ## Log in (every API call needs it)
 
-The whole site is behind a member key; the admin is the only member for now. Log in once and send the cookie with every call below (`-b "$JAR"` on each `curl`; without it the server answers 401):
+The whole site is behind a member key; each member sees only their own space, so log in with the key of the member whose sheets you work on (the admin's, unless the user names a member and gives you theirs). Log in once and send the cookie with every call below (`-b "$JAR"` on each `curl`; without it the server answers 401):
 
 ```bash
 curl -s -c "$JAR" -X POST -H 'Content-Type: application/json' -d '{"key":"<member key>"}' $API/api/login
@@ -32,6 +32,17 @@ Replace the admin key (lost, or to log every admin device out) on the server mac
 ```bash
 cd "$INK" && .venv/bin/python -m inkpad.members replace-admin-key
 ```
+
+Members (on the server machine, also while it runs; print a key only for the user to hand over, never store it):
+
+```bash
+cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once
+cd "$INK" && .venv/bin/python -m inkpad.members list               # id and name of every member
+cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, their devices logged out
+cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space to data/trash
+```
+
+To put a PDF or image into one member's list, only when the user names that member: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 
 On the very first start the server writes the admin key to `$INK/data/first-admin-key.txt` (deleted at the first admin login); tell the user where it is rather than reading it out.
 
