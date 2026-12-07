@@ -1,20 +1,16 @@
-"""Ask Claude: the agent key, device tokens, and one background run per sheet.
+"""Ask Claude: one background run per sheet, for a logged-in device.
 
 A request is a file under the sheet's requests/ folder; the POST handler starts the agent command
 as a background subprocess in the sheet folder and a watcher thread records how it ended.
 """
 
 import contextlib
-import hashlib
-import hmac
 import json
 import logging
 import os
-import secrets
 import shlex
 import subprocess
 import threading
-import time
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -22,12 +18,10 @@ from pathlib import Path
 
 from inkpad.store import (
     ConflictError,
-    DisabledError,
     InvalidError,
     Json,
     NotFoundError,
     Store,
-    UnauthorizedError,
     _atomic_write,
     _dump,
     _now,
@@ -48,11 +42,7 @@ TYPED_LINE = (
     " from the file and use the PNG to see where it stands."
 )
 
-KEY_NAME = "INKPAD_AGENT_KEY"
-TOKEN_SECONDS = 3 * 24 * 3600
 NOTE_MAX = 1000
-MAX_DELAY = 5.0  # longest wait imposed on an unlock attempt after wrong keys
-MIN_KEY = 16  # shorter keys are refused: guessing is only slowed, not stopped
 STDERR_KEPT = 4000
 REPLY_KEPT = 2000  # characters of the agent's stdout kept as the reply
 REFUSAL_KEPT = 500  # characters of a refusal reason put in the reply and the next prompt
@@ -60,24 +50,6 @@ KINDS = ("check", "make", "update")
 SESSION_FILE = "agent-session.json"
 MARKS_TMP = ".tmp-marks.json"  # what the agent writes; the server renames it after a good run
 CHANGES_TMP = ".tmp-changes.json"
-
-
-def read_key(environ: Mapping[str, str], env_file: Path) -> str | None:
-    """The agent key: the environment wins, else a KEY=value line of the .env file."""
-    if key := environ.get(KEY_NAME):
-        return key
-    try:
-        lines = env_file.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
-    for line in lines:
-        name, sep, value = line.strip().partition("=")
-        if sep and name.strip() == KEY_NAME:
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            return value or None
-    return None
 
 
 def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
@@ -126,44 +98,24 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
 
 
 class Agent:
-    """Device tokens, the per-sheet lock and the status each sheet's devices are told."""
+    """The per-sheet lock and the status each sheet's devices are told; the login session
+    (checked by the server before any route) is what lets a device ask."""
 
     def __init__(
         self,
         store: Store,
-        key: str | None,
         command: list[str] | None = None,
         *,
-        fail_delay: float = 0.25,
         timeout: float = 900.0,
-        clock: Callable[[], float] = time.time,
     ) -> None:
         self.store = store
-        self.key = key if key and len(key) >= MIN_KEY else None
-        self.key_too_short = bool(key) and self.key is None  # for the start-up message
         self.command = command  # None: the default claude command, with this sheet's session
-        self.fail_delay = fail_delay  # first wait after a wrong key; it doubles per failure
         self.timeout = timeout
-        self.clock = clock
         # (sheet id, state, reply or None), called with no lock held
         self.listener: Callable[[str, str, Json | None], None] | None = None
         self._lock = threading.Lock()
         self._states: dict[str, str] = {}
         self._replies: dict[str, Json] = {}  # last reply of a sheet: { text, kind, finished }
-        self._unlocking = threading.Lock()  # one unlock attempt at a time, delay included
-        self._failures = 0  # wrong keys in a row, from any address
-        self._tokens_path = store.data / "agent-tokens.json"
-        self._tokens: dict[str, float] = {}  # sha256 of a token -> expiry (epoch seconds)
-        if self.key:
-            try:
-                raw = json.loads(self._tokens_path.read_text())
-                self._tokens = {str(k): float(v) for k, v in raw.items()}
-            except (OSError, ValueError, AttributeError, TypeError):
-                self._tokens = {}  # none or damaged: every device asks for the key again
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.key)
 
     def state(self, sheet_id: str) -> str:
         with self._lock:
@@ -177,60 +129,10 @@ class Agent:
                 self._replies.pop(sheet_id, None)
             return self._states.get(sheet_id, "idle"), self._replies.get(sheet_id)
 
-    # -- access ----------------------------------------------------------------------------
-
-    def _need_key(self) -> str:
-        if not self.key:
-            raise DisabledError("no agent key is set")
-        return self.key
-
-    def unlock(self, key: object) -> str:
-        """A new device token for the right key; wrong keys are answered ever more slowly.
-
-        Attempts queue behind one lock held across the wait, so sending many at once guesses no
-        faster than one at a time. The count is global, not per address: behind a proxy every
-        client looks the same anyway (agent ADR 0018).
-        """
-        secret = self._need_key()
-        with self._unlocking:
-            if self._failures:
-                time.sleep(min(self.fail_delay * 2 ** min(self._failures - 1, 6), MAX_DELAY))
-            right = isinstance(key, str) and hmac.compare_digest(key.encode(), secret.encode())
-            if not right:
-                self._failures += 1
-                raise UnauthorizedError("wrong key")
-            self._failures = 0
-            with self._lock:
-                token = secrets.token_hex(32)
-                self._tokens[_hash(token)] = self.clock() + TOKEN_SECONDS
-                self._save_tokens()
-            return token
-
-    def _check_token(self, token: str | None) -> None:
-        """Accept a live token and slide its expiry three days from now."""
-        now = self.clock()
-        with self._lock:
-            digest = _hash(token or "")
-            expiry = self._tokens.get(digest)
-            if expiry is None or expiry <= now:
-                if expiry is not None:
-                    del self._tokens[digest]
-                    self._save_tokens()
-                raise UnauthorizedError("unlock with the agent key")
-            self._tokens[digest] = now + TOKEN_SECONDS
-            self._save_tokens()
-
-    def _save_tokens(self) -> None:
-        now = self.clock()
-        self._tokens = {h: e for h, e in self._tokens.items() if e > now}
-        _atomic_write(self._tokens_path, _dump(self._tokens))
-
     # -- requests --------------------------------------------------------------------------
 
-    def ask(self, sheet_id: str, token: str | None, body: object) -> str:
+    def ask(self, sheet_id: str, body: object) -> str:
         """Record the request and start the agent on it; the sheet must not be running one."""
-        self._need_key()
-        self._check_token(token)
         if not isinstance(body, dict):
             raise InvalidError("body must be a JSON object")
         request = self._parse(sheet_id, body)
@@ -387,7 +289,7 @@ class Agent:
 
     def _start(self, sheet_id: str, request_path: Path, request: Json) -> None:
         folder = self.store.sheets / sheet_id
-        env = {k: v for k, v in os.environ.items() if k != KEY_NAME}  # the agent never sees it
+        env = dict(os.environ)
         session, resume = self._session(sheet_id)
         env.update(
             INKPAD_SHEET=sheet_id,
@@ -550,7 +452,3 @@ class Agent:
     def _announce(self, sheet_id: str, state: str, reply: Json | None) -> None:
         if self.listener:
             self.listener(sheet_id, state, reply)
-
-
-def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()

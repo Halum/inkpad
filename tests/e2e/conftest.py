@@ -9,8 +9,9 @@ from typing import Any
 
 import pytest
 from PIL import Image
-from playwright.sync_api import Browser, Page, Playwright, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
+from inkpad.members import COOKIE
 from tests.conftest import App
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +78,21 @@ CANVAS_INK_JS = """
 """
 
 
+def log_in(context: BrowserContext, app: App) -> None:
+    """Give a browser context the admin's session cookie, as a logged-in device has."""
+    context.add_cookies(
+        [
+            {
+                "name": COOKIE,
+                "value": app.token,
+                "url": f"http://127.0.0.1:{app.port}",
+                "httpOnly": True,
+                "sameSite": "Strict",
+            }
+        ]
+    )
+
+
 @pytest.fixture(scope="session")
 def playwright_session() -> Iterator[Playwright]:
     with sync_playwright() as p:
@@ -97,6 +113,7 @@ def page(browser: Browser, app: App) -> Iterator[Page]:
         has_touch=True,
         base_url=f"http://127.0.0.1:{app.port}",
     )
+    log_in(context, app)
     page = context.new_page()
     page.on("dialog", lambda dialog: dialog.accept(getattr(page, "prompt_answer", None)))
     errors: list[str] = []
@@ -177,6 +194,7 @@ def other(browser: Browser, app: App) -> Iterator[Ink]:
         has_touch=True,
         base_url=f"http://127.0.0.1:{app.port}",
     )
+    log_in(context, app)
     page = context.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))

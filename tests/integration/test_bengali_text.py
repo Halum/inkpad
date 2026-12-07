@@ -77,7 +77,7 @@ def test_the_bengali_font_is_served_as_font_ttf(app: App) -> None:
 
 
 def test_the_agent_prompt_says_bengali_draws(start: Callable[..., App]) -> None:
-    app = start(agent_key="k" * 16)
+    app = start()
     assert app.agent
     sheet = app.new_sheet()
     for kind in ("check", "make", "update"):

@@ -12,22 +12,45 @@ Fill in two values for your install before using the steps below:
 - `$INK`: the Ink Pad folder on the server machine (its `data/` holds everything). Double-quote it in commands.
 - `$API`: the base URL the app is served at, for example `https://ink.example.com` or `http://localhost:8000`. Mutating requests need `-H 'Content-Type: application/json'` (else 415), and the host must be one the server answers to (`INKPAD_ALLOWED_HOSTS`, else 421).
 
+Two more come from the install:
+
+- `$SPACE`: the admin's space, `"$INK/data/spaces/<admin id>"`, where the admin's sheets, inbox and trash live (`ls "$INK/data/spaces"` shows the one folder; the admin's id is the entry with `"admin": true` in `$INK/data/members.json`). Double-quote it too.
+- `$JAR`: a cookie file for curl, for example `/tmp/inkpad-cookies` (`chmod 600` it).
+
+## Log in (every API call needs it)
+
+The whole site is behind a member key; the admin is the only member for now. Log in once and send the cookie with every call below (`-b "$JAR"` on each `curl`; without it the server answers 401):
+
+```bash
+curl -s -c "$JAR" -X POST -H 'Content-Type: application/json' -d '{"key":"<member key>"}' $API/api/login
+```
+
+Ask the user for the key and do not save it anywhere; the cookie jar holds only the session. Files under `$SPACE` need no login when you work on the server machine. A wrong key answers 401 after a quarter of a second.
+
+Replace the admin key (lost, or to log every admin device out) on the server machine, also while the server runs; it prints the new key once, for the user, and ends every admin session:
+
+```bash
+cd "$INK" && .venv/bin/python -m inkpad.members replace-admin-key
+```
+
+On the very first start the server writes the admin key to `$INK/data/first-admin-key.txt` (deleted at the first admin login); tell the user where it is rather than reading it out.
+
 If the data folder is synced to another machine, act on the server machine: that is where the files are current, and the server is their only writer.
 
 ## Find a sheet
 
-`curl -s $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount } ] }`. `curl -s $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
+`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount } ] }`. `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
 
 ## Read a page (check work)
 
 1. Page N is `pages[N-1].id`.
-2. Freshness: the server redraws `$INK/data/sheets/<sheetId>/<pageId>.png` after every stroke and stamps it with the ink's `rev`. Compare on the server machine:
+2. Freshness: the server redraws `$SPACE/sheets/<sheetId>/<pageId>.png` after every stroke and stamps it with the ink's `rev`. Compare on the server machine:
 
    ```bash
-   cd "$INK" && .venv/bin/python - <sheetId> <pageId> <<'EOF'
+   cd "$SPACE" && "$INK/.venv/bin/python" - <sheetId> <pageId> <<'EOF'
    import json, sys
    from PIL import Image
-   d = f"data/sheets/{sys.argv[1]}/{sys.argv[2]}"
+   d = f"sheets/{sys.argv[1]}/{sys.argv[2]}"
    try: ink = json.load(open(d + ".ink.json"))["rev"]
    except FileNotFoundError: ink = 0
    try: png = Image.open(d + ".png").info.get("inkpad-rev")
@@ -36,14 +59,14 @@ If the data folder is synced to another machine, act on the server machine: that
    EOF
    ```
 
-   Stale: wait a second and check again. A page that never had ink has no PNG until something asks for its ink: `curl -s $API/api/sheets/<id>/pages/<pageId>/ink` queues the drawing.
+   Stale: wait a second and check again. A page that never had ink has no PNG until something asks for its ink: `curl -s -b "$JAR" $API/api/sheets/<id>/pages/<pageId>/ink` queues the drawing.
 3. Read the PNG. It is the background plus the handwriting, never marks. Pixels equal page units: 1240 x 1754 (A4 at 150 dpi), origin top left, so a position you see in the PNG is the position you write a mark at.
 
 Strokes as data: `GET $API/api/sheets/<id>/pages/<pageId>/ink` returns `{ strokes: [ { id, color, width, points: [[x, y, pressure]] } ], erased, rev }`.
 
 ## Write marks (corrections)
 
-Marks are per sheet: one `$INK/data/sheets/<sheetId>/marks.json` for all its pages. Each write replaces the whole file, so carry over marks you want to keep (the current ones come back from `GET $API/api/sheets/<id>` as `marks`).
+Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages. Each write replaces the whole file, so carry over marks you want to keep (the current ones come back from `GET $API/api/sheets/<id>` as `marks`).
 
 ```json
 { "pages": { "<pageId>": [
@@ -54,13 +77,13 @@ Marks are per sheet: one `$INK/data/sheets/<sheetId>/marks.json` for all its pag
 
 - A circle, underline, tick or strike is a `stroke` (2 or more points, width 1..20). A label anchors at its baseline-left, at most 200 characters, size above 0; Bengali draws in its own script (Noto Sans Bengali), so write it as Bengali, never in Latin letters.
 - Write atomically: put the file in the sheet folder under a name starting with `.tmp-`, then rename it over `marks.json`.
-- Done when `curl -s $API/api/sheets/<id>` returns your marks under `marks`. Invalid items are dropped one by one, so compare counts.
+- Done when `curl -s -b "$JAR" $API/api/sheets/<id>` returns your marks under `marks`. Invalid items are dropped one by one, so compare counts.
 - The app draws marks in bright red (#ff1744); the writer's own red pen is darker (#c00000), so both stay readable.
 
 ## Put something on the iPad (new sheet)
 
-- Blank sheet: `curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"<name>"}' $API/api/sheets`.
-- From a PDF or image (.pdf, .png, .jpg, .jpeg): copy it into `$INK/data/inbox/` under a name starting with a dot, then rename it to `<Sheet name>.pdf`; the file name becomes the sheet name. Import runs on the next sheet list load and skips files younger than 2 s: wait 3 s, then `curl -s $API/api/sheets` and find the new sheet. A failed import moves to `data/inbox/failed/` and the server log says why. A PDF becomes one page per PDF page (at most 200); A4 portrait fits best.
+- Blank sheet: `curl -s -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"<name>"}' $API/api/sheets`.
+- From a PDF or image (.pdf, .png, .jpg, .jpeg): copy it into `$SPACE/inbox/` under a name starting with a dot, then rename it to `<Sheet name>.pdf`; the file name becomes the sheet name. Import runs on the next sheet list load and skips files younger than 2 s: wait 3 s, then `curl -s -b "$JAR" $API/api/sheets` and find the new sheet. A failed import moves to `$SPACE/inbox/failed/` and the server log says why. A PDF becomes one page per PDF page (at most 200); A4 portrait fits best.
 - Making a worksheet: render it as an A4 portrait PDF with room to write, then import it as above.
 
 ## Add audio to a page (listening practice)
@@ -68,20 +91,20 @@ Marks are per sheet: one `$INK/data/sheets/<sheetId>/marks.json` for all its pag
 Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 px wide, one row of 44 px buttons: play/pause, back and forward 5 s, stop, time; an optional label above it) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
 
 1. Pick an item id: 12 lowercase hex (`openssl rand -hex 6`).
-2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$INK/data/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
-3. Write the whole `$INK/data/sheets/<sheetId>/audio.json` (carry over existing items: the current ones come back from `GET $API/api/sheets/<id>` as `audio`), as a `.tmp-` file renamed over `audio.json`, like marks:
+2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
+3. Write the whole `$SPACE/sheets/<sheetId>/audio.json` (carry over existing items: the current ones come back from `GET $API/api/sheets/<id>` as `audio`), as a `.tmp-` file renamed over `audio.json`, like marks:
    `{ "items": [ { "id": "<itemId>", "page": "<pageId>", "x": 80, "y": 300, "label": "Listening 1" } ] }` (label optional, 1 to 60 characters on one line).
-4. Done when `curl -s $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
+4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
 
-To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `data/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
+To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `$SPACE/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
 
 ## Update a sheet in place (add, replace, delete pages)
 
 To change some pages of a sheet without losing its id, folder, list place or position, drop an update folder into the inbox instead of re-importing. Full rules: the repo's `docs/data-layout.md` (inbox update folders) and agent ADR 0031.
 
-1. Make a folder `update-<sheetId>-<tag>` (tag: letters, digits, dashes; drops run in name order) holding `update.json` and the files it names (.pdf, .png, .jpg, .jpeg, plain file names, at most 50 MB each). Build it as a dot-folder in `$INK/data/inbox/`, then rename it into place.
+1. Make a folder `update-<sheetId>-<tag>` (tag: letters, digits, dashes; drops run in name order) holding `update.json` and the files it names (.pdf, .png, .jpg, .jpeg, plain file names, at most 50 MB each). Build it as a dot-folder in `$SPACE/inbox/`, then rename it into place.
 2. `update.json` is `{ "ops": [ ... ] }`, at most 50 ops, applied in order: `{ "op": "add", "after"?: "<pageId>", "file": "n.png", "pdfPage"?: 2 }` (new page with that picture or PDF page, after that page or at the end), `{ "op": "replace", "page": "<pageId>", "file": "n.png" }` (new background, new page id; the old page's ink, marks and audio go to the trash), `{ "op": "delete", "page": "<pageId>" }` (the last page stays).
-3. Within 2 s plus a few seconds the server applies it by itself (no list load needed) and open devices swap only the touched pages. Done when `curl -s $API/api/sheets/<id>` shows the new page list. A bad drop changes nothing and lands in `data/inbox/failed/` as a folder with `reason.txt`.
+3. Within 2 s plus a few seconds the server applies it by itself (no list load needed) and open devices swap only the touched pages. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` shows the new page list. A bad drop changes nothing and lands in `$SPACE/inbox/failed/` as a folder with `reason.txt`.
 4. After a replace, page ids change: a later drop must use the new ids (read them back first), the replaced page's marks vanish until the next check, and `instructions.md` may name old pages, so update it in the same session.
 
 ## Change sheets and pages
@@ -93,6 +116,6 @@ To change some pages of a sheet without losing its id, folder, list place or pos
 | Delete a page | `DELETE /api/sheets/<id>/pages/<pageId>` (a sheet keeps at least one page) |
 | Delete a sheet | `DELETE /api/sheets/<id>` |
 
-Ask the user before any delete. Deleting moves to `data/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `data/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
+Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
 
 Ink belongs to the writer and changes only through the app: leave `*.ink.json` and page PNGs as the server writes them.

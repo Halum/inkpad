@@ -1,11 +1,13 @@
 """Thin HTTP adapter over the store, plus static files for the page app."""
 
 import hashlib
+import http.cookies
 import ipaddress
 import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import socket
 import threading
@@ -17,10 +19,10 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from inkpad.agent import Agent
+from inkpad.members import COOKIE, SESSION_SECONDS, Members
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
-    DisabledError,
     InvalidError,
     NotFoundError,
     Store,
@@ -48,6 +50,11 @@ RANGE_RE = re.compile(
     r"bytes=(\d{0,15})-(\d{0,15})"
 )  # one range; anything else gets the whole file
 AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
+LOGIN_PAGE = "login.html"
+# What the login page needs, served without a session; every other path needs one.
+OPEN_FILES = {"/login.js", "/app.css", "/favicon.ico", "/manifest.webmanifest"}
+OPEN_PREFIXES = ("/icons/",)
+LOCKED_PREFIXES = ("/api/", "/files/", "/fonts/")  # answer 401 JSON, never the login page
 CHUNK = 64 * 1024
 
 Handler = Callable[[re.Match[str], object], tuple[int, object]]
@@ -78,6 +85,11 @@ def allowed_host_names(extra: Iterable[str] = ()) -> frozenset[str]:
     return frozenset(names)
 
 
+def listed_names(extra: Iterable[str]) -> frozenset[str]:
+    """The names of INKPAD_ALLOWED_HOSTS: reached over HTTPS through a proxy."""
+    return frozenset(h.strip().lower().rstrip(".") for h in extra if h.strip())
+
+
 def host_allowed(value: str, allowed: frozenset[str]) -> bool:
     host = host_only(value)
     if host is None:
@@ -91,6 +103,26 @@ def host_allowed(value: str, allowed: frozenset[str]) -> bool:
     return True
 
 
+def session_token(cookie_header: str | None) -> str | None:
+    """The login session token in a Cookie header, if there is one."""
+    if not cookie_header:
+        return None
+    jar = http.cookies.SimpleCookie()
+    try:
+        jar.load(cookie_header)
+    except http.cookies.CookieError:
+        return None
+    morsel = jar.get(COOKIE)
+    return morsel.value if morsel else None
+
+
+def session_cookie(token: str, max_age: int, secure: bool) -> str:
+    """HttpOnly, SameSite=Strict, Path=/, no Domain; Secure when served over HTTPS (a listed
+    name, reached through the proxy). Max-Age keeps it across app restarts."""
+    cookie = f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+    return cookie + ("; Secure" if secure else "")
+
+
 def make_handler(
     store: Store,
     app_dir: Path,
@@ -98,31 +130,25 @@ def make_handler(
     request_timeout: float,
     ws_port: int = 0,
     *,
+    members: Members,
+    listed: frozenset[str] = frozenset(),
     agent: Agent | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     root = app_dir.resolve()
-    agent = agent or Agent(store, None)  # no key: the agent endpoints answer 503
-    keyed = agent.enabled  # a server with a key says so in every reply (see _send)
-    ctx = threading.local()  # the request being handled by this thread: its headers
+    agent = agent or Agent(store)
+    ctx = threading.local()  # the request handled by this thread: headers, session, cookie
 
     def route(method: str, pattern: str, fn: Handler, wants_body: bool = False) -> Route:
         return (method, re.compile(pattern), fn, wants_body)
 
     routes: list[Route] = [
         route("GET", "/api/config", lambda m, b: (200, {"wsPort": ws_port})),
-        route(
-            "POST",
-            "/api/agent/unlock",
-            lambda m, b: (200, {"token": agent.unlock(_obj(b).get("key"))}),
-            wants_body=True,
-        ),
+        route("POST", "/api/login", lambda m, b: (200, _logged_in(b)), wants_body=True),
+        route("POST", "/api/logout", lambda m, b: (200, _logged_out())),
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/ask",
-            lambda m, b: (
-                202,
-                {"state": agent.ask(m["sheet"], ctx.headers.get("X-Inkpad-Agent-Token"), b)},
-            ),
+            lambda m, b: (202, {"state": agent.ask(m["sheet"], b)}),
             wants_body=True,
         ),
         route(
@@ -211,6 +237,19 @@ def make_handler(
         route("-", f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})/png", lambda m, b: (405, {})),
     ]
 
+    def _secure() -> bool:
+        return host_only(ctx.headers.get("Host") or "") in listed
+
+    def _logged_in(body: object) -> dict[str, bool]:
+        token = members.login(_obj(body).get("key"))
+        ctx.cookie = session_cookie(token, SESSION_SECONDS, _secure())
+        return {"ok": True}
+
+    def _logged_out() -> dict[str, bool]:
+        members.logout(ctx.token)
+        ctx.cookie = session_cookie("", 0, _secure())
+        return {"ok": True}
+
     def _folder_field(body: object) -> object:
         fields = _obj(body)
         if "folder" not in fields:
@@ -281,8 +320,8 @@ def make_handler(
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.send_header("Cache-Control", "no-cache")
-            if keyed:  # the page lays out its Ask Claude controls from its first reply
-                self.send_header("X-Inkpad-Agent", "on")
+            if cookie := getattr(ctx, "cookie", None):
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
 
         def _send(self, status: int, ctype: str, data: bytes) -> None:
@@ -300,6 +339,17 @@ def make_handler(
                     self._json(421, {"error": "unexpected Host header"})
                     return
                 path = urlsplit(self.path).path
+                ctx.headers, ctx.cookie = self.headers, None
+                ctx.token = session_token(self.headers.get("Cookie"))
+                session = members.session(ctx.token)
+                if session and session.refreshed:  # the browser keeps it 90 more days
+                    ctx.cookie = session_cookie(ctx.token or "", SESSION_SECONDS, _secure())
+                if session is None and not self._open(method, posixpath.normpath(unquote(path))):
+                    if method == "GET" and not path.startswith(LOCKED_PREFIXES):
+                        self._login_page()
+                    else:
+                        self._json(401, {"error": "log in first"})
+                    return
                 if path.startswith("/api/"):
                     self._api(method, path)
                 elif path.startswith("/files/") and method == "GET":
@@ -317,6 +367,17 @@ def make_handler(
             except Exception:
                 log.exception("unhandled error")
                 self._json(500, {"error": "internal error"})
+
+        @staticmethod
+        def _open(method: str, path: str) -> bool:
+            """The login page, the login endpoint and the files the login page loads."""
+            if method == "POST":
+                return path == "/api/login"
+            return method == "GET" and (path in OPEN_FILES or path.startswith(OPEN_PREFIXES))
+
+        def _login_page(self) -> None:
+            body = _stamp_assets((root / LOGIN_PAGE).read_bytes(), root)
+            self._send(200, "text/html; charset=utf-8", body)
 
         def _api(self, method: str, path: str) -> None:
             found = [(r, m) for r in routes if (m := r[1].fullmatch(path))]
@@ -350,7 +411,6 @@ def make_handler(
                 if wants_body and length_header is None:
                     self._json(411, {"error": "Content-Length required"})
                     return
-            ctx.headers = self.headers
             try:
                 body = parse_json(raw) if raw else None
                 status, payload = fn(match, body)
@@ -362,8 +422,6 @@ def make_handler(
                 self._json(400, {"error": str(exc)})
             except UnauthorizedError as exc:
                 self._json(401, {"error": str(exc)})
-            except DisabledError as exc:
-                self._json(503, {"error": str(exc)})
             except StoreError as exc:
                 log.error("store error on %s %s: %s", method, path, exc)  # noqa: TRY400
                 self._json(500, {"error": str(exc)})
@@ -449,7 +507,7 @@ def _stamp_assets(html: bytes, root: Path) -> bytes:
     The proxy in front may tell browsers to keep scripts and styles for hours whatever
     Cache-Control says; index.html is not kept, so a new hash makes a device fetch the new code.
     """
-    for name in ("app.js", "app.css"):
+    for name in ("app.js", "app.css", "login.js"):
         path = root / name
         if path.is_file():
             stamp = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
@@ -468,9 +526,17 @@ def make_server(
     allowed_hosts: Iterable[str] = (),
     timeout: float = 30.0,
     ws_port: int = 0,
+    members: Members,
     agent: Agent | None = None,
 ) -> ThreadingHTTPServer:
     handler = make_handler(
-        store, app_dir, allowed_host_names(allowed_hosts), timeout, ws_port, agent=agent
+        store,
+        app_dir,
+        allowed_host_names(allowed_hosts),
+        timeout,
+        ws_port,
+        members=members,
+        listed=listed_names(allowed_hosts),
+        agent=agent,
     )
     return ThreadingHTTPServer((host, port), handler)

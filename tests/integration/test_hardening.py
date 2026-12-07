@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from inkpad.members import COOKIE, Members, admin_space, setup
 from inkpad.server import make_server
 from inkpad.store import Store
 from tests.conftest import WEB, App, Client
@@ -28,16 +29,22 @@ MISSING = object()
 @pytest.fixture
 def serve(tmp_path: Path) -> Iterator[Callable[..., App]]:
     servers = []
+    keys: list[str] = []
 
     def _serve(app_dir: Path = WEB, **options: Any) -> App:
-        data = tmp_path / "data"
-        server = make_server(Store(data), "127.0.0.1", 0, app_dir, **options)
+        root = tmp_path / "data"
+        keys.extend(filter(None, [setup(root)]))
+        members = Members(root)
+        data = admin_space(root)
+        server = make_server(Store(data), "127.0.0.1", 0, app_dir, members=members, **options)
         threading.Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
         ).start()
         servers.append(server)
         port = server.server_address[1]
-        return App(Client(port), data, port, 0)  # no live server here
+        cookie = f"{COOKIE}={members.login(keys[0])}"
+        # no live server here
+        return App(Client(port, cookie), data, port, 0, root=root, key=keys[0], cookie=cookie)
 
     yield _serve
     for server in servers:
@@ -345,7 +352,9 @@ def test_client_disconnect_mid_response_is_not_an_error(
     app = serve(site)
     with socket.create_connection(("127.0.0.1", app.port)) as raw:
         raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-        raw.sendall(b"GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        raw.sendall(
+            f"GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {app.cookie}\r\n\r\n".encode()
+        )
         raw.recv(1024)  # the server is now writing
         raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close = RST
     time.sleep(0.5)

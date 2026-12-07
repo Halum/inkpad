@@ -304,7 +304,7 @@ def test_the_font_is_served_as_font_ttf_from_the_one_source_file(app: App) -> No
 def test_the_agent_prompt_says_typed_answers_are_exact_in_ink_json(
     start: Callable[..., App],
 ) -> None:
-    app = start(agent_key="k" * 16)
+    app = start()
     assert app.agent
     sheet = app.new_sheet()
     for request in ({"kind": "check"}, {"kind": "check", "page": sheet["pages"][0]["id"]}):
