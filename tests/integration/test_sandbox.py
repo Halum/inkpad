@@ -1,0 +1,229 @@
+"""Ask Claude's bubblewrap wall (agent ADR 0036): what a run can reach and what it is given."""
+
+import itertools
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from inkpad.agent import sandbox
+from inkpad.members import _project_dir, add_member, registry, remove_member
+from tests.conftest import ROOT_DIR, App
+
+PYTHON = os.path.realpath(sys.executable)  # a shebang cannot hold the venv path's spaces
+FAKE_BWRAP = f"""#!{PYTHON}
+import json, os, sys
+from pathlib import Path
+Path("wall.json").write_text(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}))
+"""
+
+
+def _bwrap_runs() -> bool:
+    found = shutil.which("bwrap")
+    if not found:
+        return False
+    probe = subprocess.run([found, "--ro-bind", "/", "/", "true"], capture_output=True, check=False)
+    return probe.returncode == 0
+
+
+def _tool(folder: Path, name: str, text: str) -> Path:
+    path = folder / name
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def _wait_not_working(app: App, sheet_id: str) -> str:
+    assert app.agent
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        if (state := app.agent.state(sheet_id)) != "working":
+            return state
+        time.sleep(0.02)
+    pytest.fail("the run did not end")
+
+
+def test_the_default_run_is_claude_inside_bubblewrap_with_only_its_login_in_the_environment(
+    start: Callable[..., App], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _tool(tools, "bwrap", FAKE_BWRAP)
+    claude = _tool(tools, "claude-1.0", "fake claude")
+    (tools / "claude").symlink_to(claude)  # the installer's link: the real file is bound
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.setenv("INKPAD_SERVER_ONLY", "never in a run")
+    env_file = tmp_path / ".env"
+    env_file.write_text("OTHER=1\nCLAUDE_CODE_OAUTH_TOKEN=tok-123\n")
+    app = start(env_file=env_file)
+    sheet = app.new_sheet()
+    assert app.client.post(f"/api/sheets/{sheet['id']}/ask", {"kind": "check"}).status == 202
+    assert _wait_not_working(app, sheet["id"]) == "idle"
+    folder = (app.data / "sheets" / sheet["id"]).resolve()
+    wall = json.loads((folder / "wall.json").read_text())
+    argv, env = wall["argv"], wall["env"]
+    config = str(app.root / "claude" / app.data.name)
+    pairs = list(zip(argv, argv[1:], argv[2:], strict=False))
+    assert ("--bind", str(folder), str(folder)) in pairs
+    assert ("--bind", config, config) in pairs
+    assert ("--ro-bind", str(claude.resolve()), str(claude.resolve())) in pairs
+    for flag in ("--unshare-all", "--share-net", "--die-with-parent", "--new-session"):
+        assert flag in argv
+    assert ("--tmpfs", "/tmp") in list(itertools.pairwise(argv))  # noqa: S108 - a fresh one
+    assert argv[argv.index("--chdir") + 1] == str(folder)
+    run = argv[argv.index("--") + 1 :]
+    assert run[:2] == [str(claude.resolve()), "-p"]
+    assert "--restricted" in run
+    assert run[run.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit"
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "tok-123"  # noqa: S105 - a stand-in
+    assert env["CLAUDE_CONFIG_DIR"] == config
+    assert env["HOME"] == config
+    assert "INKPAD_SERVER_ONLY" not in env
+    assert "OTHER" not in env
+    assert env["INKPAD_SHEET"] == sheet["id"]
+    assert "tok-123" not in json.dumps(argv)
+
+
+def test_without_bubblewrap_the_run_fails_and_claude_never_starts(
+    start: Callable[..., App],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _tool(tools, "claude", f"#!{PYTHON}\nopen('ran', 'w').close()\n")
+    monkeypatch.setenv("PATH", str(tools))
+    app = start()
+    sheet = app.new_sheet()
+    assert app.client.post(f"/api/sheets/{sheet['id']}/ask", {"kind": "check"}).status == 202
+    assert _wait_not_working(app, sheet["id"]) == "failed"
+    folder = app.data / "sheets" / sheet["id"]
+    assert not (folder / "ran").exists()
+    (result,) = (folder / "requests").glob("*.result.json")
+    assert "bubblewrap" in json.loads(result.read_text())["stderr"]
+    assert any("bubblewrap" in r.getMessage() for r in caplog.records)
+
+
+def test_a_sheets_claude_transcripts_move_into_its_members_claude_folder(
+    start: Callable[..., App], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home-claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    app = start()
+    sheet = app.new_sheet()
+    folder = (app.data / "sheets" / sheet["id"]).resolve()
+    old = _project_dir(home / "projects", folder)
+    old.mkdir(parents=True)
+    (old / "session.jsonl").write_text("{}")
+    again = start(app.root)  # the next start of the server
+    moved = _project_dir(again.root / "claude" / app.data.name / "projects", folder)
+    assert (moved / "session.jsonl").read_text() == "{}"
+    assert not old.exists()
+
+
+def test_a_removed_members_claude_folder_goes_to_the_trash_with_their_space(
+    start: Callable[..., App],
+) -> None:
+    app = start()
+    add_member(app.root, "Bo")
+    bo = next(m["id"] for m in registry(app.root) if m["name"] == "Bo")
+    start(app.root)  # opens Bo's space and Claude folder
+    assert (app.root / "claude" / bo).is_dir()
+    remove_member(app.root, "Bo")
+    assert not (app.root / "claude" / bo).exists()
+    assert len(list((app.root / "trash").glob(f"*-claude-{bo}"))) == 1
+
+
+PROBE = """
+import json, os, sys
+reads, writes = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+seen = {}
+for path in reads:
+    try:
+        if os.path.isdir(path):
+            seen[path] = sorted(os.listdir(path))
+        else:
+            open(path, "rb").read(1)
+            seen[path] = "read"
+    except OSError:
+        seen[path] = "refused"
+for path in writes:
+    try:
+        open(path, "w").write("x")
+        seen[path] = "written"
+    except OSError:
+        seen[path] = "refused"
+print(json.dumps(seen))
+"""
+
+
+@pytest.mark.skipif(
+    not _bwrap_runs(),
+    reason="bubblewrap cannot run here (macOS, or user namespaces blocked): run on the server",
+)
+def test_a_walled_run_reaches_only_its_sheet_folder_and_its_claude_folder(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    sheet = root / "spaces" / "a" / "sheets" / "s1"
+    other_sheet = root / "spaces" / "a" / "sheets" / "s2"
+    other_space = root / "spaces" / "b" / "sheets" / "s3"
+    config = root / "claude" / "a"
+    for folder in (sheet, other_sheet, other_space, config):
+        folder.mkdir(parents=True)
+    for folder in (sheet, other_sheet, other_space):
+        (folder / "sheet.json").write_text("{}")
+    (root / "members.json").write_text("{}")
+    env_file = ROOT_DIR / ".env"
+    secrets = [
+        str(other_sheet / "sheet.json"),
+        str(other_space / "sheet.json"),
+        str(root / "members.json"),
+        str(Path.home()),
+        str(ROOT_DIR),
+        str(env_file),
+        "/etc/passwd",
+        "/etc/hostname",
+        "/root",
+    ]
+    blocked = [
+        str(other_sheet / "x"),
+        str(other_space / "x"),
+        str(root / "x"),
+        str(Path.home() / "inkpad-wall-probe"),
+        "/etc/inkpad-wall-probe",
+    ]
+    allowed_reads = [str(sheet / "sheet.json"), "/etc/resolv.conf"]
+    listings = [str(root), str(root / "spaces"), str(sheet.parent)]
+    allowed_writes = [str(sheet / "x"), str(config / "x"), "/tmp/x"]  # noqa: S108
+    command = sandbox(
+        [
+            PYTHON,
+            "-I",
+            "-c",
+            PROBE,
+            json.dumps(secrets + allowed_reads + listings),
+            json.dumps(blocked + allowed_writes),
+        ],
+        sheet,
+        config,
+    )
+    done = subprocess.run(command, capture_output=True, text=True, check=False, env={}, timeout=30)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    assert {p: seen[p] for p in secrets} == dict.fromkeys(secrets, "refused")
+    # The run's /tmp is its own: a write on the way to a folder bound below it stays in there.
+    outside_tmp = [p for p in blocked if not p.startswith("/tmp/")]  # noqa: S108
+    assert {p: seen[p] for p in outside_tmp} == dict.fromkeys(outside_tmp, "refused")
+    assert {p: seen[p] for p in allowed_reads} == dict.fromkeys(allowed_reads, "read")
+    assert {p: seen[p] for p in allowed_writes} == dict.fromkeys(allowed_writes, "written")
+    # Bubblewrap makes the folders on the way to a bound one, empty: nothing else is in them.
+    assert [seen[p] for p in listings] == [["claude", "spaces"], ["a"], ["s1"]]
+    for path in blocked:
+        assert not Path(path).exists()
+    assert (sheet / "x").read_text() == "x"

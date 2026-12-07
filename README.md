@@ -39,6 +39,7 @@ The server is Python (standard library plus `websockets` and `Pillow`); the page
 
 - Python 3.12 or newer
 - `pdftoppm` from poppler, for PDF imports (`brew install poppler` or `apt install poppler-utils`)
+- For Ask Claude: Linux with bubblewrap (`apt install bubblewrap`) and Claude Code; every run is walled in so it sees only its sheet, and without bubblewrap runs fail rather than run unwalled. Log the server in once: run `claude setup-token` as the server's user and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in the `.env` of the server's folder ([docs/deploy.md](docs/deploy.md))
 - For development only: Node.js at the version in `.nvmrc` (TypeScript check; `./verify` switches to it through nvm when one is installed) and Playwright browsers
 
 ## Run it
@@ -60,7 +61,7 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_DATA` | `./data` | data folder |
 | `INKPAD_HOST` | 0.0.0.0 | address to bind |
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
-| `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The server's `claude` must stay signed in; for a long-lived server run `claude setup-token` |
+| `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The default runs inside bubblewrap and logs in with `CLAUDE_CODE_OAUTH_TOKEN` from `.env` (from `claude setup-token`); a custom command is not walled |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
 
 ## Log in

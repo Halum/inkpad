@@ -23,6 +23,7 @@ spaces = Spaces(  # one store and one agent per member (agent ADR 0033)
     data,
     command=command_from_env(os.environ),
     timeout=float(os.environ.get("INKPAD_AGENT_TIMEOUT", "900")),
+    env_file=Path(".env"),  # Ask Claude's login token (agent ADR 0036)
 )
 live = LiveServer(spaces, host, ws_port, allowed_host_names(extra), http_port=port, members=members)
 server = make_server(spaces, host, port, allowed_hosts=extra, ws_port=live.port, members=members)
