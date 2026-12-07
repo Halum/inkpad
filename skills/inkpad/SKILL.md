@@ -52,7 +52,7 @@ If the data folder is synced to another machine, act on the server machine: that
 
 ## Find a sheet
 
-`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount } ] }`. `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
+`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount, folder, public } ], order, public: { folders, sheets } }` (`public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit.
 
 ## Read a page (check work)
 
