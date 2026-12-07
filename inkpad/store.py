@@ -3,6 +3,7 @@
 Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast
@@ -171,10 +172,6 @@ class InvalidError(StoreError):
     pass
 
 
-class ForbiddenError(StoreError):
-    pass
-
-
 class UnauthorizedError(StoreError):
     """No live login session, or a wrong member key."""
 
@@ -250,6 +247,12 @@ def _clean_name(name: object) -> str:
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= NAME_MAX:
         raise InvalidError(f"name must be 1..{NAME_MAX} characters")
     return name.strip()
+
+
+def _public_flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidError("public must be true or false")
+    return value
 
 
 def _check_id(ident: str) -> None:
@@ -605,24 +608,29 @@ class Store:
     # -- public sheets and folders (agent ADR 0034) ---------------------------
 
     def set_public(self, sheet_id: str, public: object) -> SheetView:
-        """Switch a sheet's own public flag; a move is not an edit, so `updated` stays."""
-        if not isinstance(public, bool):
-            raise InvalidError("public must be true or false")
+        """Switch a sheet's own public flag; sharing is not an edit, so `updated` stays."""
+        flag = _public_flag(public)
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            sheet["public"] = public
+            sheet["public"] = flag
             self._write_sheet(sheet)
             return self._full(sheet)
 
     def set_folder_public(self, folder_id: str, public: object) -> Folder:
-        if not isinstance(public, bool):
-            raise InvalidError("public must be true or false")
+        flag = _public_flag(public)
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
-            folder["public"] = public
+            folder["public"] = flag
             self._write_folders(folders)
             return folder
+
+    def _each_sheet(self) -> Iterator[Sheet]:
+        """Every readable sheet in id order; damaged ones are skipped (and logged on read)."""
+        for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
+            if ID_RE.fullmatch(entry.name):
+                with contextlib.suppress(StoreError):
+                    yield self._read_sheet(entry.name)
 
     def _public_folders(self) -> list[Folder]:
         try:
@@ -642,16 +650,9 @@ class Store:
         """The Public section: public folders with their sheets, public sheets outside them."""
         with self._lock:
             folders = self._public_folders()
-            shared = {f["id"] for f in folders}
             inside: dict[str, list[Json]] = {f["id"]: [] for f in folders}
             alone: list[Json] = []
-            for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
-                if not ID_RE.fullmatch(entry.name):
-                    continue
-                try:
-                    sheet = self._read_sheet(entry.name)
-                except StoreError:
-                    continue
+            for sheet in self._each_sheet():
                 row = {
                     "id": sheet["id"],
                     "name": sheet["name"],
@@ -660,7 +661,7 @@ class Store:
                     "pageCount": len(sheet["pages"]),
                 }
                 folder = sheet.get("folder")
-                if isinstance(folder, str) and folder in shared:
+                if isinstance(folder, str) and folder in inside:
                     inside[folder].append(row)
                 elif sheet.get("public") is True:
                     alone.append(row)
@@ -697,32 +698,35 @@ class Store:
     def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
         backgrounds, audio items and files, instructions.md with page ids mapped; nothing
-        written on it (ink, marks, requests, session, position) and no source file."""
+        written on it (ink, marks, requests, session, position) and no source file. Only the
+        reading of sheet.json, audio.json and instructions.md holds this store's lock: the files
+        are copied after it, so a copy never stalls the admin's saves; a file gone meanwhile
+        (the page was replaced or deleted) fails the copy with OSError."""
+        with self._lock:
+            sheet = self._public_sheet(sheet_id)
+            origin = self.sheets / sheet_id
+            ids = {p["id"]: _new_id() for p in sheet["pages"]}
+            items = self._load_audio(sheet)
+            answers = origin / "instructions.md"
+            text = answers.read_text("utf-8") if answers.is_file() else None
+        files: list[tuple[str, str]] = [(item["file"], item["file"]) for item in items]
+        pages: list[Page] = []
+        for page in sheet["pages"]:
+            new_page, background = ids[page["id"]], page["background"]
+            if background is not None:
+                files.append((background, f"bg-{new_page}{Path(background).suffix}"))
+                background = files[-1][1]
+            pages.append({"id": new_page, "background": background})
         new_id = _new_id()
         building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
         building.mkdir()
         try:
-            with self._lock:
-                sheet = self._public_sheet(sheet_id)
-                origin = self.sheets / sheet_id
-                ids = {p["id"]: _new_id() for p in sheet["pages"]}
-                pages: list[Page] = []
-                for page in sheet["pages"]:
-                    background = page["background"]
-                    if background is not None:
-                        name = f"bg-{ids[page['id']]}{Path(background).suffix}"
-                        shutil.copyfile(origin / background, building / name)
-                        background = name
-                    pages.append({"id": ids[page["id"]], "background": background})
-                items = self._load_audio(sheet)
-                for item in items:
-                    shutil.copyfile(origin / item["file"], building / item["file"])
-                instructions = origin / "instructions.md"
-                if instructions.is_file():
-                    text = instructions.read_text("utf-8")
-                    for old, new in ids.items():
-                        text = text.replace(old, new)
-                    _atomic_write(building / "instructions.md", text.encode("utf-8"))
+            for source, name in files:
+                shutil.copyfile(origin / source, building / name)
+            if text is not None:
+                for old, new in ids.items():
+                    text = text.replace(old, new)
+                _atomic_write(building / "instructions.md", text.encode("utf-8"))
             spots = [
                 {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
                 for item in items
@@ -739,27 +743,23 @@ class Store:
                 "folder": folder,
             }
             _atomic_write(building / "sheet.json", _dump(copy))
-            with target._lock:
-                building.rename(target.sheets / new_id)
-                _fsync_dir(target.sheets)
-                return target._full(copy)
+            return target.adopt(building, copy)
         except Exception:
             shutil.rmtree(building, ignore_errors=True)
             raise
+
+    def adopt(self, building: Path, sheet: Sheet) -> SheetView:
+        """Move a sheet folder built in this store's sheets/ (a `.tmp-` folder) into place."""
+        with self._lock:
+            building.rename(self.sheets / sheet["id"])
+            _fsync_dir(self.sheets)
+            return self._full(sheet)
 
     def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
         """A public folder's name and its sheet ids (all public, being in it)."""
         with self._lock:
             folder = self._find_folder(self._public_folders(), folder_id)
-            inside = []
-            for entry in sorted(self.sheets.iterdir(), key=lambda e: e.name):
-                if not ID_RE.fullmatch(entry.name):
-                    continue
-                try:
-                    if self._read_sheet(entry.name).get("folder") == folder_id:
-                        inside.append(entry.name)
-                except StoreError:
-                    continue
+            inside = [s["id"] for s in self._each_sheet() if s.get("folder") == folder_id]
             return folder["name"], inside
 
     def is_public(self, sheet_id: str) -> bool:
@@ -774,9 +774,7 @@ class Store:
         """A public sheet's background or audio file."""
         with self._lock:
             self._public_sheet(sheet_id)
-        if filename.startswith("audio-"):
-            return self.audio_path(sheet_id, filename)
-        return self.background_path(sheet_id, filename)
+        return self.media_path(sheet_id, filename)
 
     # -- order.json (agent ADR 0028) ----------------------------------------
 
@@ -865,13 +863,7 @@ class Store:
             self._import_inbox()
             known = self._known_folders()
             rows: list[Json] = []
-            for folder in self.sheets.iterdir():
-                if not ID_RE.fullmatch(folder.name):
-                    continue
-                try:
-                    sheet = self._read_sheet(folder.name)
-                except StoreError:  # damaged sheets are skipped, and logged by _read_sheet
-                    continue
+            for sheet in self._each_sheet():
                 rows.append(
                     {
                         "id": sheet["id"],
@@ -1193,6 +1185,12 @@ class Store:
         if not BG_RE.fullmatch(filename) or not path.is_file():
             raise NotFoundError("not found")
         return path
+
+    def media_path(self, sheet_id: str, filename: str) -> Path:
+        """A sheet's background or audio file, by its name."""
+        if filename.startswith("audio-"):
+            return self.audio_path(sheet_id, filename)
+        return self.background_path(sheet_id, filename)
 
     def audio_path(self, sheet_id: str, filename: str) -> Path:
         _check_id(sheet_id)

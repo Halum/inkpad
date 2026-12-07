@@ -136,3 +136,19 @@ def test_axe_finds_no_serious_violations_in_the_public_views(member: Page, app: 
         result = member.evaluate("axe.run().then(r => r.violations)")
         bad = [v for v in result if v["impact"] in ("serious", "critical")]
         assert bad == [], json.dumps(bad, indent=1)[:2000]
+
+
+def test_an_open_public_sheet_goes_back_to_the_list_once_it_is_no_longer_public(
+    member: Page, app: App
+) -> None:
+    sheet = _worksheet(app, "Zurückgezogen")
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    member.goto(f"/#/sheet/{sheet['id']}")
+    expect(member.get_by_role("button", name="Copy to my sheets")).to_be_visible()
+    member.evaluate("window.dispatchEvent(new Event('focus'))")  # still public: it stays
+    member.wait_for_timeout(300)
+    expect(member.get_by_role("button", name="Copy to my sheets")).to_be_visible()
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": False})
+    member.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # back to the tab
+    expect(member.get_by_role("button", name="New sheet")).to_be_visible()
+    expect(member.get_by_role("heading", name="Zurückgezogen")).to_have_count(0)

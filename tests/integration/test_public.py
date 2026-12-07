@@ -112,7 +112,10 @@ def test_only_the_admin_may_switch_public_and_the_body_is_checked(
         f"/api/sheets/{own['id']}/public",
         f"/api/folders/{own_folder['id']}/public",
     ):
-        assert ann.put(path, {"public": True}).status == 403
+        got = ann.put(path, {"public": True})
+        missing = ann.put(re.sub("[0-9a-f]{12}", MISSING, path), {"public": True})
+        assert (got.status, got.body) == (missing.status, missing.body)
+        assert got.status == 404
     assert _public(ann) == {"folders": [], "sheets": []}
     for bad in ({}, {"public": 1}, {"public": "yes"}, None):
         assert app.client.put(f"/api/sheets/{sheet['id']}/public", bad).status == 400
@@ -204,6 +207,8 @@ def test_every_other_route_on_a_public_sheet_answers_404_like_a_missing_one(
         ("GET", "/api/sheets/{sheet}/pages/{page}/ink", None),
         ("PUT", "/api/sheets/{sheet}/position", {"page": "{page}", "y": 0}),
         ("PUT", "/api/sheets/{sheet}/folder", {"folder": None}),
+        ("PUT", "/api/sheets/{sheet}/public", {"public": False}),
+        ("PUT", "/api/folders/{folder}/public", {"public": False}),
         ("POST", "/api/sheets/{sheet}/ask", {"kind": "check"}),
         ("PATCH", "/api/folders/{folder}", {"name": "mine now"}),
         ("PUT", "/api/order", {"list": "{folder}", "ids": []}),
@@ -359,3 +364,22 @@ def test_copying_a_public_folder_makes_a_same_named_folder_of_copies(
     assert {r["folder"] for r in rows} == {made["id"]}
     assert {r["id"] for r in rows} == {s["id"] for s in reply.json["sheets"]}
     assert not {r["id"] for r in rows} & {s["id"] for s in sheets}
+
+
+def test_a_damaged_public_sheet_answers_404_like_a_missing_one(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    sheet = _admin_sheet_with_everything(app)
+    background = sheet["pages"][0]["background"]
+    (app.data / "sheets" / sheet["id"] / "sheet.json").write_text("{damaged")
+    for path, missing in (
+        (f"/api/sheets/{sheet['id']}", f"/api/sheets/{MISSING}"),
+        (f"/files/{sheet['id']}/{background}", f"/files/{MISSING}/{background}"),
+    ):
+        got, want = ann.get(path), ann.get(missing)
+        assert (got.status, got.body) == (want.status, want.body)
+        assert got.status == 404
+    got = ann.post(f"/api/sheets/{sheet['id']}/copy", {})
+    want = ann.post(f"/api/sheets/{MISSING}/copy", {})
+    assert (got.status, got.body) == (want.status, want.body)

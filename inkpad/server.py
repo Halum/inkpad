@@ -22,7 +22,6 @@ from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
-    ForbiddenError,
     InvalidError,
     NotFoundError,
     Store,
@@ -206,7 +205,7 @@ def make_handler(
             f"/api/sheets/(?P<sheet>{ID})/public",
             lambda m, b: (
                 200,
-                spaces.admin_store(ctx.member).set_public(m["sheet"], _obj(b).get("public")),
+                spaces.store_if_admin(ctx.member).set_public(m["sheet"], _obj(b).get("public")),
             ),
             wants_body=True,
         ),
@@ -225,7 +224,7 @@ def make_handler(
             f"/api/folders/(?P<folder>{ID})/public",
             lambda m, b: (
                 200,
-                spaces.admin_store(ctx.member).set_folder_public(
+                spaces.store_if_admin(ctx.member).set_folder_public(
                     m["folder"], _obj(b).get("public")
                 ),
             ),
@@ -461,8 +460,6 @@ def make_handler(
                 self._json(404, {"error": str(exc)})
             except ConflictError as exc:
                 self._json(409, {"error": str(exc)})
-            except ForbiddenError as exc:
-                self._json(403, {"error": str(exc)})
             except InvalidError as exc:
                 self._json(400, {"error": str(exc)})
             except UnauthorizedError as exc:

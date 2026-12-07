@@ -2687,6 +2687,19 @@ function showPublicSheet(s, name) {
   view.replaceChildren(s.list);
   s.observer = watchPages(s);
   for (const p of s.pages) addPageEl(s, p, s.list);
+  // No socket tells this device when the admin switches the sheet off: ask again whenever it comes back into view.
+  const recheck = () => {
+    if (document.visibilityState !== "visible" || current !== s) return;
+    api("GET", "/api/sheets/" + s.id).catch((err) => {
+      if (err instanceof ApiError && err.status === 404 && current === s) location.hash = "#/";
+    });
+  };
+  document.addEventListener("visibilitychange", recheck);
+  window.addEventListener("focus", recheck);
+  s.leave = () => {
+    document.removeEventListener("visibilitychange", recheck);
+    window.removeEventListener("focus", recheck);
+  };
 }
 
 /**
