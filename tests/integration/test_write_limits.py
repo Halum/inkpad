@@ -179,7 +179,9 @@ def test_the_members_page_shows_each_space_and_its_cap(capped: tuple[App, Client
     assert ann.post(f"/api/sheets/{shared['id']}/copy", {}).status == 201
     rows = {m["name"]: m for m in app.client.get("/api/members").json["members"]}
     assert rows["Ann"]["spaceLimit"] == MB
-    assert 5000 < rows["Ann"]["space"] < 20000
+    assert rows["Ann"]["space"] > 5000  # the copied audio counts
+    # the disk her space takes, as du sees it on this filesystem, whatever its block size
+    assert abs(rows["Ann"]["space"] - _disk(_space(app, "Ann"))) <= 64 * 1024
     assert rows["Admin"]["spaceLimit"] is None
     assert rows["Admin"]["space"] > 5000
 
