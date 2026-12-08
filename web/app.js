@@ -3322,7 +3322,7 @@ function showKey(title, key) {
 /** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, space: number, spaceLimit: number | null }} MemberRow */
 
 const MB = 1024 * 1024;
-/** A space's size, against its cap when it has one (agent ADR 0038). @param {MemberRow} m */
+/** A space's size, against its cap when it has one (agent ADR 0039). @param {MemberRow} m */
 const spaceText = (m) => (m.space / MB).toFixed(1) + " MB" + (m.spaceLimit === null ? "" : " of " + Math.round(m.spaceLimit / MB) + " MB");
 
 /** @param {string | null} stamp */

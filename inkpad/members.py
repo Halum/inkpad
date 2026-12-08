@@ -35,6 +35,7 @@ from inkpad.store import (
     Json,
     Limits,
     NotFoundError,
+    NotRegularError,
     QuotaError,
     Store,
     StoreError,
@@ -333,7 +334,7 @@ def registry(root: Path) -> list[Json]:
 
 def limits_from_env(environ: Mapping[str, str]) -> Limits:
     """The caps on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB, _SHEETS,
-    _FOLDERS and _PAGES (agent ADR 0038)."""
+    _FOLDERS and _PAGES (agent ADR 0039)."""
     default = Limits()
     return Limits(
         **{
@@ -359,7 +360,7 @@ def _hidden[T](
 
 # A copy hides only what can go wrong on the admin's side: a write error in the member's own
 # space (a full disk, a permission) is a server error, never a missing sheet (issue #97).
-SOURCE_GONE = (NotFoundError, CorruptError, FileNotFoundError)
+SOURCE_GONE = (NotFoundError, CorruptError, FileNotFoundError, NotRegularError)
 
 
 class Spaces:
@@ -382,7 +383,7 @@ class Spaces:
         limits: Limits = Limits(),  # noqa: B008  # an immutable tuple
     ) -> None:
         self.root = root.resolve()
-        self.limits = limits  # the caps on every space but the admin's (agent ADR 0038)
+        self.limits = limits  # the caps on every space but the admin's (agent ADR 0039)
         self.env_file = env_file  # the server's .env, where Ask Claude's login token is
         self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
         self._asking = threading.Lock()  # one limit check and start at a time

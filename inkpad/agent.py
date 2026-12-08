@@ -10,6 +10,7 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -31,6 +32,9 @@ from inkpad.store import (
     _atomic_write,
     _dump,
     _now,
+    _trash_stamp,
+    read_regular,
+    regular,
 )
 
 log = logging.getLogger("inkpad")
@@ -224,11 +228,10 @@ class Agent:
         request = self._parse(sheet_id, body)
         folder = self.store.sheets / sheet_id
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        path = folder / "requests" / f"{stamp}.json"
         with self._lock:
             if self._states.get(sheet_id) == "working":
                 raise ConflictError("Claude is already working on this sheet")
-            path.parent.mkdir(exist_ok=True)
+            path = self._requests(folder) / f"{stamp}.json"
             _atomic_write(path, _dump({**request, "created": _now()}))
             self._states[sheet_id] = "working"
             self._replies.pop(sheet_id, None)
@@ -269,7 +272,7 @@ class Agent:
         ]
         if note := request.get("note"):
             lines.append(f"Note from the writer: {note}")
-        if (self.store.sheets / sheet_id / "instructions.md").is_file():
+        if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
         lines += [
             ANSWER_LINE,
@@ -307,7 +310,7 @@ class Agent:
         ]
         if note := request.get("note"):
             lines.append(f"Note from the writer: {note}")
-        if (self.store.sheets / sheet_id / "instructions.md").is_file():
+        if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
         if refusal := self._last_refusal(sheet_id):
             lines.append(
@@ -362,9 +365,9 @@ class Agent:
         folder = self.store.sheets / sheet_id / "requests"
         for index, path in enumerate(sorted(folder.glob("*Z.json"), reverse=True)):
             try:
-                if json.loads(path.read_text()).get("kind") == "check":
+                if json.loads(read_regular(path)).get("kind") == "check":
                     continue
-                result = json.loads(path.with_suffix(".result.json").read_text())
+                result = json.loads(read_regular(path.with_suffix(".result.json")))
             except (OSError, ValueError, AttributeError):
                 if index == 0:
                     continue  # the request being started has no result yet
@@ -471,7 +474,7 @@ class Agent:
         """The sheet's Claude session id and whether it already exists (then runs resume it)."""
         path = self.store.sheets / sheet_id / SESSION_FILE
         try:
-            return str(uuid.UUID(json.loads(path.read_text())["id"])), True
+            return str(uuid.UUID(json.loads(read_regular(path))["id"])), True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return str(uuid.uuid4()), False  # saved only after a run that ended well
@@ -570,6 +573,7 @@ class Agent:
         if not ok:
             log.error("agent run failed on sheet %s: exit %s, stderr: %s", sheet_id, code, stderr)
         try:
+            self._requests(request_path.parent.parent)  # a run may have swapped it for a link
             _atomic_write(request_path.with_suffix(".result.json"), _dump(result))
         except OSError:
             log.exception("could not record the result of %s", request_path)  # sheet deleted?
@@ -585,18 +589,42 @@ class Agent:
         """After a run that ended well: marks.json from its temp marks, then, for a make or update,
         its changes (kept as a record); a check's changes file is ignored."""
         folder = self.store.sheets / sheet_id
-        with contextlib.suppress(FileNotFoundError):  # marks are checked when read, as always
-            (folder / MARKS_TMP).replace(folder / "marks.json")
+        with contextlib.suppress(FileNotFoundError):  # gone with a deleted sheet
+            self._requests(folder)  # a run may have swapped it for a link: records go in a real one
+        marks = folder / MARKS_TMP
+        if os.path.lexists(marks):  # marks are checked when read, as always
+            if not regular(marks):  # moved aside unread (agent ADR 0038)
+                marks.replace(request_path.with_suffix(f".refused{MARKS_TMP}"))
+                raise InvalidError("the marks file is not a regular file")
+            marks.replace(folder / "marks.json")
         changes = folder / CHANGES_TMP
         try:
-            raw = changes.read_bytes()
+            raw: bytes | None = read_regular(changes)
         except FileNotFoundError:
             return
+        except OSError:  # a link, FIFO or socket: refused unread
+            raw = None
         try:
-            if json.loads(request_path.read_text()).get("kind") != "check":
+            if json.loads(read_regular(request_path)).get("kind") != "check":
+                if raw is None:
+                    raise InvalidError("the changes file is not a regular file")
                 self.store.apply_changes(sheet_id, raw)
         finally:  # applied or refused, the file is a record next to the request, never re-read
             changes.replace(request_path.with_suffix(".changes.json"))
+
+    def _requests(self, folder: Path) -> Path:
+        """The sheet's requests/ folder, made a real one: any other entry there (a link or FIFO a
+        run left) moves to the trash as it is, unfollowed (agent ADR 0038)."""
+        path = folder / "requests"
+        try:
+            if stat.S_ISDIR(os.lstat(path).st_mode):
+                return path
+            path.rename(self.store.trash / f"{_trash_stamp()}-{folder.name}-requests")
+            log.warning("moved %s to the trash: not a folder", path)
+        except FileNotFoundError:
+            pass
+        path.mkdir()
+        return path
 
     def _announce(self, sheet_id: str, state: str, reply: Json | None) -> None:
         if self.listener:
