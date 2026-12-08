@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -98,7 +98,7 @@ def layout_color(value: object) -> str | None:
     return None if dist <= MARKS_RED_NEAR else color
 
 
-def fit_background(size: tuple[int, int], background: Path | None) -> Image.Image:
+def fit_background(size: tuple[int, int], background: Path | BinaryIO | None) -> Image.Image:
     """The page's background contained and centred on white (white when there is none)."""
     w, h = size
     page = Image.new("RGB", size, "white")
@@ -150,7 +150,7 @@ def recolor(page: Image.Image, boxes: Sequence[Sequence[float]], src: str, dst: 
 
 
 def draw_page(
-    size: tuple[int, int], background: Path | None, strokes: Sequence[Any]
+    size: tuple[int, int], background: Path | BinaryIO | None, strokes: Sequence[Any]
 ) -> Image.Image:
     """The page as an RGB image; stored points are clamped to the op ranges, never trusted."""
     w, h = size

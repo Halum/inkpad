@@ -4,6 +4,7 @@ Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -22,7 +24,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast
+from typing import Any, BinaryIO, Literal, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, PngImagePlugin
 
@@ -202,6 +204,62 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
     _fsync_dir(path.parent)
 
 
+class NotRegularError(OSError):
+    """An entry in a sheet folder that is not a regular file: a link, FIFO, socket or device."""
+
+
+_refused: dict[str, tuple[int, int]] = {}  # path -> (inode, mtime) of the entry last logged
+
+
+def _refuse(path: Path, st: os.stat_result) -> NotRegularError:
+    """The error for a non-regular entry, logged once per entry (agent ADR 0038)."""
+    if _refused.get(str(path)) != (st.st_ino, st.st_mtime_ns):
+        _refused[str(path)] = (st.st_ino, st.st_mtime_ns)
+        log.warning("refusing %s: not a regular file", path)
+    return NotRegularError(f"{path.name} is not a regular file")
+
+
+def regular(path: Path) -> bool:
+    """True when path is itself a regular file: not a link to one, a FIFO, socket or device."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        _refuse(path, st)
+        return False
+    return True
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """Open a regular file to read, never through a link and never blocking on a FIFO (agent ADR
+    0038). A missing file raises FileNotFoundError, anything else NotRegularError."""
+    st = os.lstat(path)  # a device or FIFO is never opened at all
+    if not stat.S_ISREG(st.st_mode):
+        raise _refuse(path, st)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # swapped for a link since the lstat
+            raise _refuse(path, os.lstat(path)) from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):  # swapped since the lstat
+            raise _refuse(path, st)
+        os.set_blocking(fd, True)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_regular(path: Path) -> bytes:
+    """The bytes of a regular file, read as open_regular opens it."""
+    with open_regular(path) as handle:
+        return handle.read()
+
+
 def _fsync_dir(folder: Path) -> None:
     """Make a create, rename or delete inside folder durable."""
     fd = os.open(folder, os.O_RDONLY)
@@ -284,7 +342,7 @@ class Store:
         self._lock = threading.Lock()
         self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
         for tmp in list(self.data.rglob(".tmp-*")):
-            if tmp.is_dir():
+            if tmp.is_dir() and not tmp.is_symlink():
                 shutil.rmtree(tmp, ignore_errors=True)
             else:
                 tmp.unlink(missing_ok=True)
@@ -322,7 +380,7 @@ class Store:
     def _read_sheet(self, sheet_id: str) -> Sheet:
         path = self._sheet_dir(sheet_id) / "sheet.json"
         try:
-            sheet = json.loads(path.read_text("utf-8"))
+            sheet = json.loads(read_regular(path).decode("utf-8"))
         except FileNotFoundError as exc:
             raise NotFoundError("not found") from exc
         except (OSError, ValueError) as exc:
@@ -354,7 +412,7 @@ class Store:
         """position.json as { page, y }; none when missing, malformed or its page is gone."""
         path = self.sheets / sheet["id"] / "position.json"
         try:
-            data = parse_json(path.read_bytes())
+            data = parse_json(read_regular(path))
         except FileNotFoundError:
             return None
         except (OSError, InvalidError) as exc:
@@ -384,7 +442,7 @@ class Store:
         """The item's audio file name (audio-<itemId>.mp3 or .m4a) if it is on disk."""
         for ext in AUDIO_EXTS:
             name = f"audio-{item_id}.{ext}"
-            if (folder / name).is_file():
+            if regular(folder / name):
                 return name
         return None
 
@@ -393,7 +451,7 @@ class Store:
         folder = self.sheets / sheet["id"]
         path = folder / "audio.json"
         try:
-            data = parse_json(path.read_bytes())
+            data = parse_json(read_regular(path))
         except FileNotFoundError:
             return []
         except (OSError, InvalidError) as exc:
@@ -468,7 +526,7 @@ class Store:
         """Claude's marks.json, validated item by item; any damage means fewer or no marks."""
         path = self.sheets / sheet["id"] / "marks.json"
         try:
-            data = parse_json(path.read_bytes())
+            data = parse_json(read_regular(path))
         except FileNotFoundError:
             return {}
         except (OSError, InvalidError) as exc:
@@ -490,7 +548,7 @@ class Store:
     def _warn_malformed(self, path: Path, why: str) -> None:
         """Log a malformed marks or audio file once per version; the live push rereads it."""
         try:
-            mtime = path.stat().st_mtime_ns
+            mtime = os.lstat(path).st_mtime_ns
         except OSError:
             mtime = -1
         if self._bad_marks.get(path) != mtime:
@@ -708,7 +766,10 @@ class Store:
             ids = {p["id"]: _new_id() for p in sheet["pages"]}
             items = self._load_audio(sheet)
             answers = origin / "instructions.md"
-            text = answers.read_text("utf-8") if answers.is_file() else None
+            try:
+                text: str | None = read_regular(answers).decode("utf-8")
+            except (FileNotFoundError, NotRegularError):  # a link or FIFO is never carried over
+                text = None
         files: list[tuple[str, str]] = [(item["file"], item["file"]) for item in items]
         pages: list[Page] = []
         for page in sheet["pages"]:
@@ -722,7 +783,8 @@ class Store:
         building.mkdir()
         try:
             for source, name in files:
-                shutil.copyfile(origin / source, building / name)
+                with open_regular(origin / source) as src, (building / name).open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
             if text is not None:
                 for old, new in ids.items():
                     text = text.replace(old, new)
@@ -950,7 +1012,7 @@ class Store:
             names.append(page["background"])
         names.extend(i["file"] for i in self._load_audio(sheet) if i["page"] == page_id)
         for name in names:
-            if (folder / name).exists():
+            if os.path.lexists(folder / name):  # a link moves as itself, never followed
                 (folder / name).replace(dest / name)
         del sheet["pages"][index]
         sheet["updated"] = _now()
@@ -990,10 +1052,13 @@ class Store:
         def current(page_id: str) -> Image.Image | None:
             if page_id not in working:
                 name = self._find_page(sheet, page_id)[1]["background"]
-                path = self._sheet_dir(sheet["id"]) / name if name else None
-                if path is None or not path.is_file():
+                if not name:
                     return None
-                working[page_id] = fit_background(size, path)
+                try:
+                    with open_regular(self._sheet_dir(sheet["id"]) / name) as handle:
+                        working[page_id] = fit_background(size, handle)
+                except (FileNotFoundError, NotRegularError):
+                    return None
             return working[page_id]
 
         drawn = []
@@ -1030,11 +1095,10 @@ class Store:
         sheet_id, folder = sheet["id"], self._sheet_dir(sheet["id"])
         name = f"bg-{_new_id()}.png"
         old = page["background"]
-        if isinstance(old, str) and BG_RE.fullmatch(old) and (folder / old).is_file():
+        if isinstance(old, str) and BG_RE.fullmatch(old) and os.path.lexists(folder / old):
             dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page['id']}-background"
             dest.mkdir()
-            shutil.copy2(folder / old, dest / old)
-            (folder / old).unlink()
+            (folder / old).replace(dest / old)  # moved as it is: a link is never followed
         _atomic_write(folder / name, png)
         page["background"] = name
         sheet["updated"] = _now()
@@ -1048,7 +1112,7 @@ class Store:
         """The page's ink, under the lock; old strokes get ids (file rewritten)."""
         path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
         try:
-            raw = json.loads(path.read_text("utf-8"))
+            raw = json.loads(read_regular(path).decode("utf-8"))
             ink = _validate_ink(raw)  # same rules as on write, ranges excepted
         except FileNotFoundError:
             return {"strokes": [], "erased": [], "ops": [], "rev": 0}
@@ -1104,7 +1168,8 @@ class Store:
 
     def _png_rev(self, sheet_id: str, page_id: str) -> str | None:
         try:
-            with Image.open(self.sheets / sheet_id / f"{page_id}.png") as im:
+            path = self.sheets / sheet_id / f"{page_id}.png"
+            with open_regular(path) as handle, Image.open(handle) as im:
                 rev = im.info.get(REV_KEY)
         except (OSError, ValueError, SyntaxError):
             return None  # missing or unreadable: stale
@@ -1146,11 +1211,15 @@ class Store:
                 bg = page["background"]
                 background = self.sheets / sheet_id / bg if bg else None
             try:  # outside the lock: ops keep flowing while a page is drawn
-                image = draw_page((PAGE_W, PAGE_H), background, ink["strokes"])
+                opened = open_regular(background) if background else contextlib.nullcontext()
+                with opened as bg_file:
+                    image = draw_page((PAGE_W, PAGE_H), bg_file, ink["strokes"])
                 info = PngImagePlugin.PngInfo()
                 info.add_text(REV_KEY, str(ink["rev"]))
                 out = io.BytesIO()
                 image.save(out, "PNG", pnginfo=info)
+            except NotRegularError:
+                continue  # logged once by open_regular; the old PNG stays
             except Exception:
                 log.exception("render failed for page %s/%s; the old PNG stays", sheet_id, page_id)
                 continue
@@ -1170,8 +1239,11 @@ class Store:
             raise NotFoundError("not found")
         path = folders[-1] / "late-ops.json"
         try:
-            late = json.loads(path.read_text("utf-8"))
+            late = json.loads(read_regular(path).decode("utf-8"))
         except FileNotFoundError:
+            late = []
+        except NotRegularError:  # carried into the trash with its sheet: set aside unread
+            path.replace(path.with_name(f"{_trash_stamp()}.refused.late-ops.json"))
             late = []
         except (OSError, ValueError) as exc:
             raise CorruptError("late-ops.json is damaged") from exc
@@ -1182,7 +1254,7 @@ class Store:
     def background_path(self, sheet_id: str, filename: str) -> Path:
         _check_id(sheet_id)
         path = self.sheets / sheet_id / filename
-        if not BG_RE.fullmatch(filename) or not path.is_file():
+        if not BG_RE.fullmatch(filename) or not regular(path):
             raise NotFoundError("not found")
         return path
 
@@ -1195,7 +1267,7 @@ class Store:
     def audio_path(self, sheet_id: str, filename: str) -> Path:
         _check_id(sheet_id)
         path = self.sheets / sheet_id / filename
-        if not AUDIO_RE.fullmatch(filename) or not path.is_file():
+        if not AUDIO_RE.fullmatch(filename) or not regular(path):
             raise NotFoundError("not found")
         return path
 
@@ -1387,8 +1459,8 @@ class Store:
         """A saved position on a replaced page follows to the new page, same y."""
         path = self.sheets / sheet_id / "position.json"
         try:
-            data = parse_json(path.read_bytes())
-        except (OSError, InvalidError):
+            data = parse_json(read_regular(path))
+        except (OSError, InvalidError):  # missing, damaged, or not a regular file
             return
         if isinstance(data, dict) and data.get("page") == old:
             _atomic_write(path, _dump({**data, "page": new}))

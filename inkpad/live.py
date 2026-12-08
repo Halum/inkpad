@@ -3,6 +3,7 @@
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -210,7 +211,7 @@ class LiveServer:
     @staticmethod
     def _stamp(store: Store, sheet_id: str, name: str = "marks.json") -> Stamp:
         try:
-            st = (store.sheets / sheet_id / name).stat()
+            st = os.lstat(store.sheets / sheet_id / name)  # a link's target is never looked at
         except FileNotFoundError:
             return None
         return (st.st_mtime_ns, st.st_ino)
