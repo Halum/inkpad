@@ -8,7 +8,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 
 - Sheets of A4 pages, blank or made from a PDF or image dropped into the inbox (`data/spaces/<admin id>/inbox/`)
 - Friends as members: each gets their own key and their own space (sheets, folders, trash, inbox, live sync, Ask Claude), which nobody else sees, the admin included; the list shows who is logged in
-- Members page for the admin (tap your own name in the list): who uses it (last visit, last Ask Claude, runs today, in the last 7 days and in all), add a member (the key shows once), replace a lost key and remove a member. Nothing personal is kept: no IP, browser or device
+- Members page for the admin (tap your own name in the list): who uses it (last visit, last Ask Claude, runs today, in the last 7 days and in all, and how full each space is), add a member (the key shows once), replace a lost key and remove a member. Nothing personal is kept: no IP, browser or device
 - Ask Claude is rationed: 50 runs per Berlin day for each member except the admin, and at most 10 runs at once on the server; past either the page says why and when to try again
 - Locked behind a member key: a stranger who reaches the server sees only a login page; each device types the key once and stays logged in for 90 days after its last use, and Log out (in the list's bar) clears the device
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
@@ -63,6 +63,12 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
 | `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The default runs inside bubblewrap and logs in with `CLAUDE_CODE_OAUTH_TOKEN` from `.env` (from `claude setup-token`); a custom command is not walled |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
+| `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
+| `INKPAD_MEMBER_SHEETS` | 300 | most sheets in a member's space |
+| `INKPAD_MEMBER_FOLDERS` | 100 | most folders in a member's space |
+| `INKPAD_MEMBER_PAGES` | 100 | most pages a member can give a sheet |
+
+Past a cap, the member's New sheet, New folder, Add page, Copy and Ask Claude say why and make nothing, and new ink waits on the device; deleting frees a sheet or folder place, but the space's size only shrinks when its trash is emptied on the server.
 
 ## Log in
 
