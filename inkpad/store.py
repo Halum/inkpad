@@ -197,6 +197,11 @@ class Limits(NamedTuple):
 
 MB = 1024 * 1024
 SPACE_RECOUNT = 1.0  # seconds a space's measured size is trusted before it is walked again
+NEAR_FULL = 0.9  # past this share of the size cap an ink op measures the space again
+
+
+def _many(n: int, thing: str) -> str:
+    return f"{n} {thing}" + ("" if n == 1 else "s")
 
 
 def _count_ids(folder: Path) -> int:
@@ -205,11 +210,13 @@ def _count_ids(folder: Path) -> int:
 
 
 def _folder_bytes(folder: Path) -> int:
+    """The disk a folder takes: the allocated blocks of everything under it, folders included,
+    so a flood of tiny files (a sheet made and deleted, again and again) counts what it fills."""
     total = 0
-    for top, _, files in os.walk(folder):
-        for name in files:
+    for top, dirs, files in os.walk(folder):
+        for name in (*dirs, *files):
             with contextlib.suppress(OSError):  # gone meanwhile
-                total += (Path(top) / name).lstat().st_size
+                total += (Path(top) / name).lstat().st_blocks * 512
     return total
 
 
@@ -594,7 +601,7 @@ class Store:
 
     def create_sheet(self, name: object = None) -> SheetView:
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
-        with self._lock:
+        with self.filling, self._lock:  # never beside a copy that has checked the same room
             self._room(sheets=1)
             sheet_id = _new_id()
             now = _now()
@@ -636,17 +643,24 @@ class Store:
             return
         if sheets and _count_ids(self.sheets) + sheets > limits.sheets:
             raise QuotaError(
-                f"Your space can hold {limits.sheets} sheets. Delete a sheet to make room."
+                f"Your space can hold {_many(limits.sheets, 'sheet')}. Delete a sheet to make room."
             )
         if folders and len(self._read_folders()) + folders > limits.folders:
             raise QuotaError(
-                f"Your space can hold {limits.folders} folders. Delete a folder to make room."
+                f"Your space can hold {_many(limits.folders, 'folder')}."
+                " Delete a folder to make room."
             )
-        if self.used(fresh=fresh) + max(size, 1) > limits.space_mb * MB:
+        cap = limits.space_mb * MB
+        used = self.used(fresh=fresh)
+        if not fresh and used + size > cap * NEAR_FULL:  # near the cap: measure again
+            used = self.used(fresh=True)
+        if used + max(size, 1) > cap:
             raise QuotaError(
                 f"Your space is full: it can hold {limits.space_mb} MB, the trash included."
                 " Ask the admin to make room."
             )
+        if self._size is not None:  # counted until the next measure
+            self._size = (self._size[0], self._size[1] + size)
 
     # -- debug log ----------------------------------------------------------
 
@@ -1039,7 +1053,7 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             if self.limits and len(sheet["pages"]) >= self.limits.pages:
-                raise QuotaError(f"A sheet can have {self.limits.pages} pages.")
+                raise QuotaError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
             self._room()
             self._insert_page(sheet, after)
             return self._full(sheet)
@@ -1111,6 +1125,7 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
+            self._room_for_changes(sheet, ops)
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             drawn = self._draw_changes(sheet, ops)
@@ -1125,6 +1140,20 @@ class Store:
                     case _:
                         self._remove_page(sheet, op["page"])
             return len(ops)
+
+    def _room_for_changes(self, sheet: Sheet, ops: list[Json]) -> None:
+        """A run's changes keep to the space's caps too: past one the whole file is refused."""
+        if self.limits is None:
+            return
+        grows = sum(op["op"] == "add_page" for op in ops) - sum(
+            op["op"] == "delete_page" for op in ops
+        )
+        if len(sheet["pages"]) + grows > self.limits.pages:
+            raise InvalidError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
+        try:
+            self._room()
+        except QuotaError as exc:
+            raise InvalidError(str(exc)) from exc
 
     def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[bytes]:
         """The new background PNG of every op that makes one (empty bytes for the others)."""
@@ -1228,14 +1257,14 @@ class Store:
             except NotFoundError:
                 if op["type"] == "erase":
                     raise
-                self._room(fresh=False)
+                self._room(size=len(_dump(op)), fresh=False)
                 self._keep_late(sheet_id, op)  # offline ink for a deleted page: never the void
                 return op_id
             ink = self._read_ink(sheet_id, page_id)
             if op_id in ink["ops"]:
                 return op_id  # a resend after a lost ack
             if op["type"] != "erase":
-                self._room(fresh=False)
+                self._room(size=len(_dump(op)), fresh=False)
             changed = _apply(ink, op)
             ink["ops"] = [*ink["ops"], op_id][-MAX_REMEMBERED:]
             if changed:

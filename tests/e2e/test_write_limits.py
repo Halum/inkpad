@@ -37,7 +37,7 @@ def test_a_member_at_the_sheet_cap_is_told_why_no_sheet_was_made(member: Page) -
     member.get_by_role("link", name="Sheets").click()
     with member.expect_event("dialog") as said:
         member.get_by_role("button", name="New sheet").click()
-    assert said.value.message == "Your space can hold 1 sheets. Delete a sheet to make room."
+    assert said.value.message == "Your space can hold 1 sheet. Delete a sheet to make room."
     said.value.accept()
     expect(member).not_to_have_url(re.compile("#/sheet/"))
     expect(member.locator("ul.sheets li")).to_have_count(1)

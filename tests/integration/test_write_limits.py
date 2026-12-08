@@ -4,6 +4,7 @@
 import json
 import os
 import stat
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from tests.integration.test_spaces import (
     _sheet,
     _space,
     _until,
+    _wait,
 )
 
 MB = 1024 * 1024
@@ -77,10 +79,10 @@ def test_a_member_past_the_sheet_cap_is_refused_and_deleting_a_sheet_makes_room(
 def test_a_member_past_the_folder_cap_is_refused(capped: tuple[App, Client]) -> None:
     app, ann = capped
     assert ann.post("/api/folders", {"name": "One"}).status == 201
-    _refused(ann.post("/api/folders", {"name": "Two"}), "1 folders")
+    _refused(ann.post("/api/folders", {"name": "Two"}), "1 folder.")
     shared = app.client.post("/api/folders", {"name": "Set"}).json
     app.client.put(f"/api/folders/{shared['id']}/public", {"public": True})
-    _refused(ann.post(f"/api/folders/{shared['id']}/copy", {}), "1 folders")
+    _refused(ann.post(f"/api/folders/{shared['id']}/copy", {}), "1 folder.")
     assert [f["name"] for f in ann.get("/api/folders").json["folders"]] == ["One"]
     for name in ("A", "B"):
         assert app.client.post("/api/folders", {"name": name}).status == 201
@@ -191,3 +193,63 @@ def test_the_caps_are_settings_with_defaults() -> None:
         "INKPAD_MEMBER_PAGES": "10",
     }
     assert limits_from_env(env) == Limits(space_mb=50, sheets=20, folders=5, pages=10)
+
+
+def _disk(path: Path) -> int:
+    """What a folder takes on disk, by du (blocks, folders included), in bytes."""
+    out = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, check=True)
+    return int(out.stdout.split()[0]) * 1024
+
+
+def test_new_and_deleted_sheets_cannot_fill_the_disk_through_the_trash(
+    capped: tuple[App, Client],
+) -> None:
+    app, ann = capped
+    for _ in range(400):  # each round leaves a small sheet folder in the trash
+        made = ann.post("/api/sheets", {"name": "Again"})
+        if made.status == 413:
+            break
+        assert ann.delete(f"/api/sheets/{made.json['id']}").status == 200
+    _refused(made, "full")
+    assert _disk(_space(app, "Ann")) <= MB + 64 * 1024
+
+
+def test_an_ink_flood_stops_near_the_size_cap(capped: tuple[App, Client]) -> None:
+    app, ann = capped
+    _fill_trash(app, MB - 300_000)  # before the sheet, so the space's last measure holds it
+    sheet = _sheet(ann)
+    page = sheet["pages"][0]["id"]
+    points = [[100 + i % 1000, 100 + i // 4, 0.5] for i in range(4000)]
+    refused = 0
+    with _connect(app, ann, sheet["id"]) as ws:
+        _until(ws, "count")
+        for n in range(40):
+            stroke = {"id": f"{n:012x}", "color": "black", "width": 3, "points": points}
+            ws.send(
+                json.dumps({"type": "add", "op": f"{n + 1:012x}", "page": page, "stroke": stroke})
+            )
+            reply = json.loads(ws.recv(timeout=5))
+            while reply["type"] not in ("ack", "error"):
+                reply = json.loads(ws.recv(timeout=5))
+            refused += reply["type"] == "error"
+    assert refused > 0
+    assert _disk(_space(app, "Ann")) <= MB * 1.15
+
+
+def test_ask_claude_changes_cannot_pass_the_page_cap(
+    capped: tuple[App, Client], tmp_path: Path
+) -> None:
+    app, ann = capped
+    sheet = _sheet(ann)
+    changes = tmp_path / "changes.json"
+    changes.write_text(json.dumps({"ops": [{"op": "add_page"}] * 3}))
+    reply = ann.post(
+        f"/api/sheets/{sheet['id']}/ask", {"kind": "make", "note": f"changes:{changes}"}
+    )
+    assert reply.status == 202, reply.body
+    folder = _space(app, "Ann") / "sheets" / sheet["id"] / "requests"
+    _wait(lambda: any(folder.glob("*.result.json")))
+    result = json.loads(next(folder.glob("*.result.json")).read_text())
+    assert result["state"] == "failed"
+    assert len(ann.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 1
+    assert "A sheet can have 3 pages." in result["reply"]
