@@ -39,7 +39,7 @@ The server is Python (standard library plus `websockets` and `Pillow`); the page
 
 - Python 3.12 or newer
 - `pdftoppm` from poppler, for PDF imports (`brew install poppler` or `apt install poppler-utils`)
-- For Ask Claude: Linux with bubblewrap (`apt install bubblewrap`) and Claude Code; every run is walled in so it sees only its sheet, and without bubblewrap runs fail rather than run unwalled. Log the server in once: run `claude setup-token` as the server's user and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in the `.env` of the server's folder ([docs/deploy.md](docs/deploy.md))
+- For Ask Claude: Linux with bubblewrap (`apt install bubblewrap`) and Claude Code; every run is walled in so it sees only its sheet and reaches only Anthropic's API, and without bubblewrap runs fail rather than run unwalled. Log the server in once: run `claude setup-token` as the server's user and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in the `.env` of the server's folder ([docs/deploy.md](docs/deploy.md))
 - For development only: Node.js at the version in `.nvmrc` (TypeScript check; `./verify` switches to it through nvm when one is installed) and Playwright browsers
 
 ## Run it
