@@ -4,6 +4,7 @@ Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -236,7 +237,12 @@ def open_regular(path: Path) -> BinaryIO:
     st = os.lstat(path)  # a device or FIFO is never opened at all
     if not stat.S_ISREG(st.st_mode):
         raise _refuse(path, st)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # swapped for a link since the lstat
+            raise _refuse(path, os.lstat(path)) from exc
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):  # swapped since the lstat
@@ -1233,8 +1239,11 @@ class Store:
             raise NotFoundError("not found")
         path = folders[-1] / "late-ops.json"
         try:
-            late = json.loads(path.read_text("utf-8"))
+            late = json.loads(read_regular(path).decode("utf-8"))
         except FileNotFoundError:
+            late = []
+        except NotRegularError:  # carried into the trash with its sheet: set aside unread
+            path.replace(path.with_name(f"{_trash_stamp()}.refused.late-ops.json"))
             late = []
         except (OSError, ValueError) as exc:
             raise CorruptError("late-ops.json is damaged") from exc
@@ -1450,8 +1459,8 @@ class Store:
         """A saved position on a replaced page follows to the new page, same y."""
         path = self.sheets / sheet_id / "position.json"
         try:
-            data = parse_json(path.read_bytes())
-        except (OSError, InvalidError):
+            data = parse_json(read_regular(path))
+        except (OSError, InvalidError):  # missing, damaged, or not a regular file
             return
         if isinstance(data, dict) and data.get("page") == old:
             _atomic_write(path, _dump({**data, "page": new}))

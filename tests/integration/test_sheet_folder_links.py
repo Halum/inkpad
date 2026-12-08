@@ -19,6 +19,8 @@ from websockets.typing import Origin
 from inkpad import members
 from tests.conftest import App, Client, make_png
 from tests.integration.test_agent import FAKE, _ask, _wait_not_working
+from tests.integration.test_inbox_update import drop_update, page_ids, wait_for
+from tests.integration.test_ops import new_id, stroke
 from tests.integration.test_public import _add, _login
 
 KINDS = ["link", "member", "fifo", "socket"]  # link: to a file outside; member: into Ann's space
@@ -82,7 +84,7 @@ def scene(
         "outside": outside,
         "ann_folder": app.root / "spaces" / str(member["id"]) / "sheets" / ann_sheet["id"],
     }
-    for fifo in folder.rglob("*"):  # a reader stuck on a FIFO (red run) gets its end of file
+    for fifo in app.data.rglob("*"):  # a reader stuck on a FIFO (red run) gets its end of file
         if fifo.is_fifo():
             with contextlib.suppress(OSError):
                 os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
@@ -375,3 +377,43 @@ def test_replacing_a_linked_background_moves_the_link_to_the_trash_unread(
     for path in (app.data / "trash").rglob("*"):
         if path.is_file() and not path.is_symlink():
             assert PLANTED.encode() not in path.read_bytes(), path
+
+
+def _late_op(scene: dict[str, Any]) -> None:
+    """An offline device's add for the sheet, arriving after the sheet was deleted."""
+    app: App = scene["app"]
+    assert app.live
+    store = app.live.spaces.store(app.data.name)
+    op = {"type": "add", "op": new_id(), "page": scene["page"], "stroke": stroke()}
+    store.apply_op(scene["sheet"], op, lambda _: None)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_planted_late_ops_file_in_a_deleted_sheet_never_blocks_or_loses_a_late_op(
+    scene: dict[str, Any], kind: str
+) -> None:
+    app: App = scene["app"]
+    _plant(scene, kind, "late-ops.json", "marks.json")
+    assert app.client.delete(f"/api/sheets/{scene['sheet']}").status == 200
+    quick(lambda: _late_op(scene))
+    (trash,) = (app.data / "trash").glob(f"*-{scene['sheet']}")
+    kept = trash / "late-ops.json"
+    assert not kept.is_symlink()
+    late = json.loads(kept.read_text())
+    assert [op["type"] for op in late] == ["add"]  # a fresh list: the planted entry is unread
+    assert list(trash.glob("*.refused.late-ops.json"))  # moved aside, not deleted
+    assert quick(lambda: app.client.get("/api/sheets")).status == 200
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_planted_position_file_never_blocks_an_inbox_replace(
+    scene: dict[str, Any], kind: str
+) -> None:
+    app: App = scene["app"]
+    sheet, first = scene["sheet"], scene["page"]
+    _plant(scene, kind, "position.json")
+    drop_update(
+        app, sheet, [{"op": "replace", "page": first, "file": "n.png"}], {"n.png": make_png(30, 30)}
+    )
+    assert wait_for(lambda: first not in page_ids(app, sheet), 8)
+    assert quick(lambda: app.client.get("/api/sheets")).status == 200
