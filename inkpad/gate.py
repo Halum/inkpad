@@ -6,7 +6,9 @@ import contextlib
 import ipaddress
 import logging
 import socket
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from inkpad.relay import splice
@@ -15,17 +17,22 @@ log = logging.getLogger("inkpad")
 
 ALLOWED = frozenset({"api.anthropic.com"})
 HEAD_MAX = 8192
+HEAD_SECONDS = 10.0  # the whole CONNECT head, however slowly it comes
+CONNECTIONS = 16  # at once per gate: the server's own sockets must not run out
 
 
 class Gate:
-    """Listens on a unix socket at path until closed; one thread per connection."""
+    """Listens on a unix socket in a fresh temp folder of its own until closed; one thread per
+    connection."""
 
-    def __init__(self, path: Path, allowed: frozenset[str] = ALLOWED) -> None:
-        self.path = path
+    def __init__(self, allowed: frozenset[str] = ALLOWED) -> None:
+        # A short temp folder: a unix socket path is at most about 100 bytes.
+        self.path = Path(tempfile.mkdtemp(prefix="inkpad-gate-")) / "s"
         self.allowed = allowed
         self._closed = False
+        self._places = threading.BoundedSemaphore(CONNECTIONS)
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server.bind(str(path))
+        self._server.bind(str(self.path))
         self._server.listen()
         self._server.settimeout(0.5)  # closing does not wake a blocked accept on Linux
         threading.Thread(target=self._serve, daemon=True).start()
@@ -35,6 +42,7 @@ class Gate:
         self._server.close()
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
+        self.path.parent.rmdir()
 
     def _serve(self) -> None:
         while not self._closed:
@@ -44,21 +52,35 @@ class Gate:
                 continue
             except OSError:
                 return
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            if not self._places.acquire(blocking=False):
+                conn.close()  # full: dropped at once, never queued
+                continue
+            threading.Thread(target=self._held, args=(conn,), daemon=True).start()
+
+    def _held(self, conn: socket.socket) -> None:
+        try:
+            self._handle(conn)
+        finally:
+            self._places.release()
 
     def _handle(self, conn: socket.socket) -> None:
-        conn.settimeout(30)
         head = b""
+        deadline = time.monotonic() + HEAD_SECONDS
         try:
             while b"\r\n\r\n" not in head and len(head) < HEAD_MAX:
+                if (left := deadline - time.monotonic()) <= 0:
+                    break
+                conn.settimeout(left)
                 if not (chunk := conn.recv(1024)):
                     break
                 head += chunk
+        except TimeoutError:
+            pass  # refused below, like any head that did not end
         except OSError:
             conn.close()
             return
         line = head.split(b"\r\n", 1)[0].decode("latin-1")
-        target = self._open(line)
+        target = self._open(line) if b"\r\n\r\n" in head else None
         if target is None:
             log.warning("wall gate refused %r", line[:200])
             with contextlib.suppress(OSError):

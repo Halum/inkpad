@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Mapping
@@ -157,10 +156,8 @@ def sandbox(command: list[str], folder: Path, config: Path, gate: Path) -> list[
 
 
 def _shut(gate: Gate | None) -> None:
-    """Close a run's gate and remove its folder."""
     if gate:
         gate.close()
-        gate.path.parent.rmdir()
 
 
 class LimitError(StoreError):
@@ -400,14 +397,11 @@ class Agent:
         if self.command:
             command, env = self.command, {**os.environ, **run}
         else:  # walled, with nothing of the server's environment but the login (agent ADR 0036)
-            lobby = Path(tempfile.mkdtemp(prefix="inkpad-gate-"))  # short: a socket path's limit
+            gate = Gate()
             try:
-                command = sandbox(
-                    default_command(session, resume), folder, self.config, lobby / "s"
-                )
-                gate = Gate(lobby / "s")
+                command = sandbox(default_command(session, resume), folder, self.config, gate.path)
             except BaseException:
-                lobby.rmdir()
+                gate.close()
                 raise
             env = {"HOME": str(self.config), "CLAUDE_CONFIG_DIR": str(self.config), **run}
             env |= {"LANG": "C.UTF-8", "DISABLE_AUTOUPDATER": "1"}

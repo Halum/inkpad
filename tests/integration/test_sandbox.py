@@ -7,7 +7,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -213,8 +212,7 @@ def test_a_walled_run_reaches_only_its_sheet_folder_and_its_claude_folder(tmp_pa
     allowed_reads = [str(sheet / "sheet.json"), "/etc/resolv.conf"]
     listings = [str(root), str(root / "spaces"), str(sheet.parent)]
     allowed_writes = [str(sheet / "x"), str(config / "x"), "/tmp/x"]  # noqa: S108
-    gate_folder = Path(tempfile.mkdtemp(prefix="gate-"))
-    gate = Gate(gate_folder / "s")
+    gate = Gate()
     command = sandbox(
         [
             PYTHON,
@@ -239,7 +237,6 @@ def test_a_walled_run_reaches_only_its_sheet_folder_and_its_claude_folder(tmp_pa
         )
     finally:
         gate.close()
-        gate_folder.rmdir()
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout)
     assert {p: seen[p] for p in secrets} == dict.fromkeys(secrets, "refused")
@@ -297,8 +294,7 @@ def test_a_walled_run_reaches_the_api_through_the_gate_and_nothing_local(tmp_pat
     sheet, config = tmp_path / "sheet", tmp_path / "claude"
     sheet.mkdir()
     config.mkdir()
-    gate_folder = Path(tempfile.mkdtemp(prefix="gate-"))
-    gate = Gate(gate_folder / "s")
+    gate = Gate()
     with (
         socket.create_server(("127.0.0.1", 0)) as v4,
         socket.create_server(("::1", 0), family=socket.AF_INET6) as v6,
@@ -331,7 +327,6 @@ def test_a_walled_run_reaches_the_api_through_the_gate_and_nothing_local(tmp_pat
             )
         finally:
             gate.close()
-            gate_folder.rmdir()
     assert done.returncode == 0, done.stderr
     seen = json.loads(done.stdout)
     assert {k: v for k, v in seen.items() if not k.startswith("gate ")} == {
