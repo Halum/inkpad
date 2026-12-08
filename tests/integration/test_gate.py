@@ -98,3 +98,26 @@ def test_a_gate_gives_a_slow_head_one_deadline_not_one_per_read(
             assert time.monotonic() - started < 2.5
     finally:
         gate.close()
+
+
+def test_a_gate_logs_its_first_refusal_and_a_count_at_close_not_every_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = Gate()
+    for target in ("127.0.0.1:25", "10.0.0.1:443", "100.64.0.1:443"):
+        assert _ask(gate.path, f"CONNECT {target} HTTP/1.1\r\n\r\n".encode()).startswith(
+            b"HTTP/1.1 403"
+        )
+    gate.close()
+    lines = [r.getMessage() for r in caplog.records if "wall gate" in r.getMessage()]
+    assert lines == [
+        "wall gate refused 'CONNECT 127.0.0.1:25 HTTP/1.1'",
+        "wall gate refused 3 requests in all",
+    ]
+
+
+def test_closing_a_gate_twice_is_harmless() -> None:
+    gate = Gate()
+    gate.close()
+    gate.close()
+    assert not gate.path.parent.exists()

@@ -30,6 +30,8 @@ class Gate:
         self.path = Path(tempfile.mkdtemp(prefix="inkpad-gate-")) / "s"
         self.allowed = allowed
         self._closed = False
+        self._refused = 0  # logged once, then counted: a flooding run must not flood the log
+        self._count = threading.Lock()
         self._places = threading.BoundedSemaphore(CONNECTIONS)
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.bind(str(self.path))
@@ -38,11 +40,16 @@ class Gate:
         threading.Thread(target=self._serve, daemon=True).start()
 
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         self._server.close()
         with contextlib.suppress(FileNotFoundError):
             self.path.unlink()
-        self.path.parent.rmdir()
+        with contextlib.suppress(FileNotFoundError):
+            self.path.parent.rmdir()
+        if self._refused > 1:
+            log.warning("wall gate refused %d requests in all", self._refused)
 
     def _serve(self) -> None:
         while not self._closed:
@@ -82,7 +89,11 @@ class Gate:
         line = head.split(b"\r\n", 1)[0].decode("latin-1")
         target = self._open(line) if b"\r\n\r\n" in head else None
         if target is None:
-            log.warning("wall gate refused %r", line[:200])
+            with self._count:
+                self._refused += 1
+                first = self._refused == 1
+            if first:
+                log.warning("wall gate refused %r", line[:200])
             with contextlib.suppress(OSError):
                 conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             conn.close()
