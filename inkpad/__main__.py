@@ -7,7 +7,7 @@ from pathlib import Path
 
 from inkpad.agent import command_from_env
 from inkpad.live import LiveServer
-from inkpad.members import FIRST_KEY, Members, Spaces, setup
+from inkpad.members import FIRST_KEY, Members, Spaces, limits_from_env, setup
 from inkpad.server import allowed_host_names, make_server
 
 logging.basicConfig(level=logging.INFO)
@@ -24,6 +24,7 @@ spaces = Spaces(  # one store and one agent per member (agent ADR 0033)
     command=command_from_env(os.environ),
     timeout=float(os.environ.get("INKPAD_AGENT_TIMEOUT", "900")),
     env_file=Path(".env"),  # Ask Claude's login token (agent ADR 0036)
+    limits=limits_from_env(os.environ),  # caps on members' spaces (agent ADR 0039)
 )
 live = LiveServer(spaces, host, ws_port, allowed_host_names(extra), http_port=port, members=members)
 server = make_server(spaces, host, port, allowed_hosts=extra, ws_port=live.port, members=members)

@@ -123,9 +123,9 @@ async function api(method, path, body, headers = {}) {
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
   if (reply.status === 401) location.reload(); // the session ended: the server shows the login page
-  if (reply.status === 429) {
-    const why = /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error; // a limit's reason, shown to the writer
-    throw new ApiError(typeof why === "string" ? why : "Try again later.", 429);
+  if (reply.status === 429 || reply.status === 413) {
+    const why = /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error; // a limit's or a cap's reason, shown to the writer
+    throw new ApiError(typeof why === "string" ? why : "Try again later.", reply.status);
   }
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
   return reply.json();
@@ -317,8 +317,8 @@ async function askClaude(sheetId, pageId) {
     await api("POST", "/api/sheets/" + sheetId + "/ask", body);
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) return; // Claude is already on it; the socket says so
-    if (err instanceof ApiError && err.status === 429) {
-      agentNoteText.textContent = err.message; // the daily limit or Claude busy: nothing was queued
+    if (err instanceof ApiError && (err.status === 429 || err.status === 413)) {
+      agentNoteText.textContent = err.message; // the daily limit, Claude busy or a full space: nothing was queued
       agentNote.classList.remove("hidden");
       refusalUp = true;
       return;
@@ -3319,7 +3319,11 @@ function showKey(title, key) {
   });
 }
 
-/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number }} MemberRow */
+/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, space: number, spaceLimit: number | null }} MemberRow */
+
+const MB = 1024 * 1024;
+/** A space's size, against its cap when it has one (agent ADR 0039). @param {MemberRow} m */
+const spaceText = (m) => (m.space / MB).toFixed(1) + " MB" + (m.spaceLimit === null ? "" : " of " + Math.round(m.spaceLimit / MB) + " MB");
 
 /** @param {string | null} stamp */
 const shortWhen = (stamp) => (stamp ? new Date(stamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
@@ -3349,7 +3353,7 @@ async function showMembers(token) {
   }));
   bar.className = "aligned";
   bar.replaceChildren(back, h("h1", {}, "Members"), statusEl, add);
-  const head = h("tr", {}, ...["Name", "Last visit", "Last Ask Claude", "Today", "7 days", "Lifetime", "Actions"].map((t) => h("th", { scope: "col" }, t)));
+  const head = h("tr", {}, ...["Name", "Last visit", "Last Ask Claude", "Today", "7 days", "Lifetime", "Space", "Actions"].map((t) => h("th", { scope: "col" }, t)));
   const rows = members.map((m) => {
     const replace = h("button", { type: "button", "aria-label": "Replace key of " + m.name }, "Replace key");
     replace.addEventListener("click", guarded(async () => {
@@ -3371,7 +3375,7 @@ async function showMembers(token) {
       actions.append(remove);
     }
     const name = h("th", { scope: "row" }, m.name + (m.admin ? " (admin)" : ""));
-    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime)].map((t) => h("td", {}, t)), h("td", {}, actions));
+    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime), spaceText(m)].map((t) => h("td", {}, t)), h("td", {}, actions));
   });
   view.replaceChildren(h("div", { class: "members-wrap" }, h("table", { class: "members" }, h("thead", {}, head), h("tbody", {}, ...rows))));
 }

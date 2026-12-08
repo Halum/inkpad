@@ -24,7 +24,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, NotRequired, TypedDict, TypeGuard, cast
+from typing import Any, BinaryIO, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, PngImagePlugin
 
@@ -182,6 +182,44 @@ class CorruptError(StoreError):
     """A stored file is damaged; surfaced as a loud 500, never papered over."""
 
 
+class QuotaError(StoreError):
+    """A write would pass one of the space's caps (agent ADR 0039); the server answers 413."""
+
+
+class Limits(NamedTuple):
+    """The caps on the space of every member but the admin (agent ADR 0039)."""
+
+    space_mb: int = 500  # everything in the space: sheets, trash and inbox
+    sheets: int = 300
+    folders: int = 100
+    pages: int = 100  # per sheet, for new pages; a copy keeps all of its pages
+
+
+MB = 1024 * 1024
+SPACE_RECOUNT = 1.0  # seconds a space's measured size is trusted before it is walked again
+NEAR_FULL = 0.9  # past this share of the size cap an ink op measures the space again
+
+
+def _many(n: int, thing: str) -> str:
+    return f"{n} {thing}" + ("" if n == 1 else "s")
+
+
+def _count_ids(folder: Path) -> int:
+    """How many sheet folders (named by a 12-hex id) a folder holds."""
+    return sum(1 for entry in folder.iterdir() if ID_RE.fullmatch(entry.name))
+
+
+def _folder_bytes(folder: Path) -> int:
+    """The disk a folder takes: the allocated blocks of everything under it, folders included,
+    so a flood of tiny files (a sheet made and deleted, again and again) counts what it fills."""
+    total = 0
+    for top, dirs, files in os.walk(folder):
+        for name in (*dirs, *files):
+            with contextlib.suppress(OSError):  # gone meanwhile
+                total += (Path(top) / name).lstat().st_blocks * 512
+    return total
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -327,8 +365,12 @@ class Store:
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
         debug: Path | None = None,
+        limits: Limits | None = None,
     ) -> None:
         self.data = data.resolve()
+        self.limits = limits  # None: no caps (the admin's space)
+        self.filling = threading.RLock()  # one copy into this space at a time, its room checked
+        self._size: tuple[float, int] | None = None  # (when measured, bytes) of the space
         self.debug = debug.resolve() if debug else self.data / "debug"  # data/debug/<member id>
         self.sheets = self.data / "sheets"
         self.trash = self.data / "trash"
@@ -559,7 +601,8 @@ class Store:
 
     def create_sheet(self, name: object = None) -> SheetView:
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
-        with self._lock:
+        with self.filling, self._lock:  # never beside a copy that has checked the same room
+            self._room(sheets=1)
             sheet_id = _new_id()
             now = _now()
             sheet: Sheet = {
@@ -573,6 +616,51 @@ class Store:
             _fsync_dir(self.sheets)
             self._write_sheet(sheet)
             return self._full(sheet)
+
+    # -- caps on a member's space (agent ADR 0039) ---------------------------
+
+    def used(self, *, fresh: bool = False) -> int:
+        """Bytes in this space: sheets, trash and inbox, everything under its folder."""
+        # shortcut: walks the whole space, trusted for SPACE_RECOUNT s; fine for spaces of a few
+        # thousand files, keep a running count if spaces grow far past that.
+        now = time.monotonic()
+        if fresh or self._size is None or now - self._size[0] > SPACE_RECOUNT:
+            self._size = (now, _folder_bytes(self.data))
+        return self._size[1]
+
+    def check_room(self, *, sheets: int = 0, folders: int = 0, size: int = 0) -> None:
+        """Refuse (QuotaError) a write of so many new sheets, folders and bytes past the caps."""
+        with self._lock:
+            self._room(sheets=sheets, folders=folders, size=size)
+
+    def _room(
+        self, *, sheets: int = 0, folders: int = 0, size: int = 0, fresh: bool = True
+    ) -> None:
+        """check_room with the lock held; a space without limits takes anything. An ink op, the
+        one frequent write, takes a size up to SPACE_RECOUNT s old (fresh False)."""
+        limits = self.limits
+        if limits is None:
+            return
+        if sheets and _count_ids(self.sheets) + sheets > limits.sheets:
+            raise QuotaError(
+                f"Your space can hold {_many(limits.sheets, 'sheet')}. Delete a sheet to make room."
+            )
+        if folders and len(self._read_folders()) + folders > limits.folders:
+            raise QuotaError(
+                f"Your space can hold {_many(limits.folders, 'folder')}."
+                " Delete a folder to make room."
+            )
+        cap = limits.space_mb * MB
+        used = self.used(fresh=fresh)
+        if not fresh and used + size > cap * NEAR_FULL:  # near the cap: measure again
+            used = self.used(fresh=True)
+        if used + max(size, 1) > cap:
+            raise QuotaError(
+                f"Your space is full: it can hold {limits.space_mb} MB, the trash included."
+                " Ask the admin to make room."
+            )
+        if self._size is not None:  # counted until the next measure
+            self._size = (self._size[0], self._size[1] + size)
 
     # -- debug log ----------------------------------------------------------
 
@@ -609,6 +697,7 @@ class Store:
     def create_folder(self, name: object) -> Folder:
         clean = _clean_name(name)
         with self._lock:
+            self._room(folders=1)
             folders = self._read_folders()
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
             self._write_folders([*folders, folder])
@@ -778,43 +867,47 @@ class Store:
                 files.append((background, f"bg-{new_page}{Path(background).suffix}"))
                 background = files[-1][1]
             pages.append({"id": new_page, "background": background})
-        new_id = _new_id()
-        building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
-        building.mkdir()
-        try:
-            for source, name in files:
-                with open_regular(origin / source) as src, (building / name).open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-            if text is not None:
-                for old, new in ids.items():
-                    text = text.replace(old, new)
-                _atomic_write(building / "instructions.md", text.encode("utf-8"))
-            spots = [
-                {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
-                for item in items
-            ]
-            if spots:
-                _atomic_write(building / "audio.json", _dump({"items": spots}))
-            now = _now()
-            copy: Sheet = {
-                "id": new_id,
-                "name": sheet["name"],
-                "created": now,
-                "updated": now,
-                "pages": pages,
-                "folder": folder,
-            }
-            _atomic_write(building / "sheet.json", _dump(copy))
-            return target.adopt(building, copy)
-        except Exception:
-            shutil.rmtree(building, ignore_errors=True)
-            raise
+        with target.filling:  # copies into one space go one at a time, each checked first
+            size = sum((origin / source).lstat().st_size for source, _ in files)
+            target.check_room(sheets=1, size=size)
+            new_id = _new_id()
+            building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
+            building.mkdir()
+            try:
+                for source, name in files:
+                    with open_regular(origin / source) as src, (building / name).open("xb") as dst:
+                        shutil.copyfileobj(src, dst)
+                if text is not None:
+                    for old, new in ids.items():
+                        text = text.replace(old, new)
+                    _atomic_write(building / "instructions.md", text.encode("utf-8"))
+                spots = [
+                    {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
+                    for item in items
+                ]
+                if spots:
+                    _atomic_write(building / "audio.json", _dump({"items": spots}))
+                now = _now()
+                copy: Sheet = {
+                    "id": new_id,
+                    "name": sheet["name"],
+                    "created": now,
+                    "updated": now,
+                    "pages": pages,
+                    "folder": folder,
+                }
+                _atomic_write(building / "sheet.json", _dump(copy))
+                return target.adopt(building, copy)
+            except Exception:
+                shutil.rmtree(building, ignore_errors=True)
+                raise
 
     def adopt(self, building: Path, sheet: Sheet) -> SheetView:
         """Move a sheet folder built in this store's sheets/ (a `.tmp-` folder) into place."""
         with self._lock:
             building.rename(self.sheets / sheet["id"])
             _fsync_dir(self.sheets)
+            self._size = None  # measured again at the next check
             return self._full(sheet)
 
     def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
@@ -959,6 +1052,9 @@ class Store:
         """Add a blank page right after page `after`, or at the end when `after` is None."""
         with self._lock:
             sheet = self._read_sheet(sheet_id)
+            if self.limits and len(sheet["pages"]) >= self.limits.pages:
+                raise QuotaError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
+            self._room()
             self._insert_page(sheet, after)
             return self._full(sheet)
 
@@ -1029,6 +1125,7 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
+            self._room_for_changes(sheet, ops)
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             drawn = self._draw_changes(sheet, ops)
@@ -1043,6 +1140,20 @@ class Store:
                     case _:
                         self._remove_page(sheet, op["page"])
             return len(ops)
+
+    def _room_for_changes(self, sheet: Sheet, ops: list[Json]) -> None:
+        """A run's changes keep to the space's caps too: past one the whole file is refused."""
+        if self.limits is None:
+            return
+        grows = sum(op["op"] == "add_page" for op in ops) - sum(
+            op["op"] == "delete_page" for op in ops
+        )
+        if len(sheet["pages"]) + grows > self.limits.pages:
+            raise InvalidError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
+        try:
+            self._room()
+        except QuotaError as exc:
+            raise InvalidError(str(exc)) from exc
 
     def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[bytes]:
         """The new background PNG of every op that makes one (empty bytes for the others)."""
@@ -1146,11 +1257,14 @@ class Store:
             except NotFoundError:
                 if op["type"] == "erase":
                     raise
+                self._room(size=len(_dump(op)), fresh=False)
                 self._keep_late(sheet_id, op)  # offline ink for a deleted page: never the void
                 return op_id
             ink = self._read_ink(sheet_id, page_id)
             if op_id in ink["ops"]:
                 return op_id  # a resend after a lost ack
+            if op["type"] != "erase":
+                self._room(size=len(_dump(op)), fresh=False)
             changed = _apply(ink, op)
             ink["ops"] = [*ink["ops"], op_id][-MAX_REMEMBERED:]
             if changed:
