@@ -2,6 +2,7 @@
 
 import json
 import logging
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -217,6 +218,29 @@ def test_a_command_that_cannot_start_fails_the_run(start: Callable[..., App]) ->
     assert _ask(app, sheet["id"]).status == 202
     assert _wait_not_working(app, sheet["id"]) == "failed"
     assert _ask(app, sheet["id"]).status == 202  # and the lock was released
+
+
+def test_a_run_started_while_its_member_is_removed_is_killed(
+    start: Callable[..., App], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = start(agent_command=[sys.executable, "-c", "import time; time.sleep(30)"])
+    sheet = app.new_sheet()
+    assert app.agent
+    real = subprocess.Popen
+    started: list[subprocess.Popen[str]] = []
+
+    def cancel_then_start(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+        assert app.agent
+        app.agent.cancel()  # the member is removed while the run's thread is starting it
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", cancel_then_start)
+    assert _ask(app, sheet["id"]).status == 202
+    end = time.monotonic() + 10
+    while not started and time.monotonic() < end:
+        time.sleep(0.02)
+    assert started[0].wait(timeout=10) == -9
 
 
 def test_a_socket_gets_the_state_on_open_and_every_change(agent_app: App, tmp_path: Path) -> None:
