@@ -7,12 +7,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from inkpad import agent as agent_module
 from inkpad.agent import sandbox
 from inkpad.gate import Gate
 from inkpad.members import _project_dir, add_member, registry, remove_member
@@ -52,6 +54,15 @@ def _wait_not_working(app: App, sheet_id: str) -> str:
             return state
         time.sleep(0.02)
     pytest.fail("the run did not end")
+
+
+def _bind_python(command: list[str]) -> list[str]:
+    """Test only: on a CI runner the test's Python and its libpython live outside SYSTEM
+    (/opt/hostedtoolcache), so a stand-in program written in Python needs them bound."""
+    prefix = os.path.realpath(sys.base_prefix)
+    assert not any(Path(prefix).is_relative_to(p) for p in (Path.home(), ROOT_DIR)), prefix
+    at = command.index("--remount-ro")
+    return [*command[:at], "--ro-bind", prefix, prefix, *command[at:]]
 
 
 def test_the_default_run_is_claude_inside_bubblewrap_with_only_its_login_in_the_environment(
@@ -152,6 +163,40 @@ def test_a_removed_members_claude_folder_goes_to_the_trash_with_their_space(
     assert len(list((app.root / "trash").glob(f"*-claude-{bo}"))) == 1
 
 
+@pytest.mark.skipif(
+    not _bwrap_runs(),
+    reason="bubblewrap cannot run here (macOS, or user namespaces blocked): run on the server",
+)
+def test_a_walled_run_outlives_the_request_thread_that_asked(
+    start: Callable[..., App], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # --die-with-parent kills bwrap when the thread that forked it ends (issue 109): the HTTP
+    # handler thread ends right after the 202, so the run must be started by a thread that stays.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    real = shutil.which("bwrap")
+    assert real
+    (tools / "bwrap").symlink_to(real)
+    fake = f"#!{PYTHON}\nimport time\ntime.sleep(1)\nopen('ran', 'w').write('ok')\n"
+    _tool(tools, "claude", fake)
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.setattr(agent_module, "sandbox", lambda *a: _bind_python(sandbox(*a)))
+    app = start()
+    sheet = app.new_sheet()
+    assert app.agent
+
+    def ask_then_end() -> None:
+        assert app.agent
+        app.agent.ask(sheet["id"], {"kind": "check"})
+        time.sleep(0.5)  # long enough for bubblewrap to arm its death signal, then the thread ends
+
+    asker = threading.Thread(target=ask_then_end)
+    asker.start()
+    asker.join()
+    assert _wait_not_working(app, sheet["id"]) == "idle"
+    assert (app.data / "sheets" / sheet["id"] / "ran").read_text() == "ok"
+
+
 PROBE = """
 import json, os, sys
 reads, writes = json.loads(sys.argv[1]), json.loads(sys.argv[2])
@@ -226,11 +271,7 @@ def test_a_walled_run_reaches_only_its_sheet_folder_and_its_claude_folder(tmp_pa
         config,
         gate.path,
     )
-    # Test only: on a CI runner the probe's Python lives outside SYSTEM (/opt/hostedtoolcache).
-    prefix = os.path.realpath(sys.base_prefix)
-    assert not any(Path(prefix).is_relative_to(p) for p in (Path.home(), ROOT_DIR)), prefix
-    at = command.index("--remount-ro")
-    command[at:at] = ["--ro-bind", prefix, prefix]
+    command = _bind_python(command)
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, check=False, env={}, timeout=30
@@ -317,10 +358,7 @@ def test_a_walled_run_reaches_the_api_through_the_gate_and_nothing_local(tmp_pat
             config,
             gate.path,
         )
-        # Test only, as above: the probe's Python may live outside SYSTEM.
-        prefix = os.path.realpath(sys.base_prefix)
-        at = command.index("--remount-ro")
-        command[at:at] = ["--ro-bind", prefix, prefix]
+        command = _bind_python(command)
         try:
             done = subprocess.run(
                 command, capture_output=True, text=True, check=False, env={}, timeout=60
