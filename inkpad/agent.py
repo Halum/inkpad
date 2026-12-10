@@ -377,15 +377,25 @@ class Agent:
         return None
 
     def _start(self, sheet_id: str, request_path: Path, request: Json) -> None:
+        """Run the agent on its own thread: bubblewrap's --die-with-parent ends the run when the
+        thread that started it ends, so the request thread must not start it (issue 109)."""
+        threading.Thread(
+            target=self._run, args=(sheet_id, request_path, request), daemon=True
+        ).start()
+
+    def _run(self, sheet_id: str, request_path: Path, request: Json) -> None:
         try:
-            self._launch(sheet_id, request_path, request)
+            watch = self._launch(sheet_id, request_path, request)
         except Exception as exc:  # nothing runs: the sheet must not stay working
             self._finish(
                 sheet_id, request_path, None, "", f"could not start: {exc}", kind=request["kind"]
             )
+            return
+        watch()
 
-    def _launch(self, sheet_id: str, request_path: Path, request: Json) -> None:
-        """Start the agent command and its watcher; any failure on the way fails the run."""
+    def _launch(self, sheet_id: str, request_path: Path, request: Json) -> Callable[[], None]:
+        """Start the agent command; any failure on the way fails the run. Returns the watcher,
+        which the thread that started the command must run to the command's end."""
         folder = self.store.sheets / sheet_id
         session, resume = self._session(sheet_id)
         run = {
@@ -432,6 +442,8 @@ class Agent:
                 os.close(fd)
         with self._lock:
             self._procs[sheet_id] = proc
+            if self._cancelled:  # the member was removed while this thread was starting the run
+                proc.kill()
 
         def watch() -> None:
             try:
@@ -446,7 +458,7 @@ class Agent:
             finally:
                 _shut(gate)
 
-        threading.Thread(target=watch, daemon=True).start()
+        return watch
 
     def _token(self) -> str | None:
         """The login token: the server's environment, else its CLAUDE_CODE_OAUTH_TOKEN= line in

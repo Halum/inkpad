@@ -7,6 +7,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -150,6 +151,39 @@ def test_a_removed_members_claude_folder_goes_to_the_trash_with_their_space(
     remove_member(app.root, "Bo")
     assert not (app.root / "claude" / bo).exists()
     assert len(list((app.root / "trash").glob(f"*-claude-{bo}"))) == 1
+
+
+@pytest.mark.skipif(
+    not _bwrap_runs(),
+    reason="bubblewrap cannot run here (macOS, or user namespaces blocked): run on the server",
+)
+def test_a_walled_run_outlives_the_request_thread_that_asked(
+    start: Callable[..., App], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # --die-with-parent kills bwrap when the thread that forked it ends (issue 109): the HTTP
+    # handler thread ends right after the 202, so the run must be started by a thread that stays.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    real = shutil.which("bwrap")
+    assert real
+    (tools / "bwrap").symlink_to(real)
+    fake = f"#!{PYTHON}\nimport time\ntime.sleep(1)\nopen('ran', 'w').write('ok')\n"
+    _tool(tools, "claude", fake)
+    monkeypatch.setenv("PATH", str(tools))
+    app = start()
+    sheet = app.new_sheet()
+    assert app.agent
+
+    def ask_then_end() -> None:
+        assert app.agent
+        app.agent.ask(sheet["id"], {"kind": "check"})
+        time.sleep(0.5)  # long enough for bubblewrap to arm its death signal, then the thread ends
+
+    asker = threading.Thread(target=ask_then_end)
+    asker.start()
+    asker.join()
+    assert _wait_not_working(app, sheet["id"]) == "idle"
+    assert (app.data / "sheets" / sheet["id"] / "ran").read_text() == "ok"
 
 
 PROBE = """
