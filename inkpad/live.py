@@ -3,6 +3,7 @@
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -21,6 +22,7 @@ from inkpad.store import (
     InvalidError,
     Json,
     NotFoundError,
+    QuotaError,
     Store,
     StoreError,
     parse_draw,
@@ -210,7 +212,7 @@ class LiveServer:
     @staticmethod
     def _stamp(store: Store, sheet_id: str, name: str = "marks.json") -> Stamp:
         try:
-            st = (store.sheets / sheet_id / name).stat()
+            st = os.lstat(store.sheets / sheet_id / name)  # a link's target is never looked at
         except FileNotFoundError:
             return None
         return (st.st_mtime_ns, st.st_ino)
@@ -361,6 +363,8 @@ class LiveServer:
             op_id = store.apply_op(sheet_id, msg, lambda op: self._forward(room, op, sub))
         except (InvalidError, NotFoundError) as exc:
             sub.put(json.dumps(_error(msg, str(exc))))
+        except QuotaError as exc:  # the space is full: the device keeps the op until there is room
+            sub.put(json.dumps(_error(msg, str(exc), retry=True)))
         except StoreError:  # not the op's fault: the device keeps it and sends it again
             sub.put(json.dumps(_error(msg, "not saved", retry=True)))
         except Exception:

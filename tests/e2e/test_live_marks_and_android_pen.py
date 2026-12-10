@@ -79,7 +79,11 @@ def test_a_bengali_mark_label_is_drawn_in_the_served_bengali_font(
     fonts = page.evaluate("() => (window.__labels ?? []).filter(([t]) => t === 'খুব ভালো')")
     assert fonts
     assert all("Ink Pad Bengali, sans-serif" in f.replace('"', "") for _, f in fonts), fonts
-    assert page.evaluate("() => document.fonts.check('600 32px \"Ink Pad Bengali\"', 'ক')")
+    # the served font loads after the first draw (the page redraws when it lands, issue 96)
+    ink.wait_for(
+        lambda: page.evaluate("() => document.fonts.check('600 32px \"Ink Pad Bengali\"', 'ক')"),
+        timeout=5,
+    )
 
 
 def test_pen_touches_are_prevented_but_finger_touches_scroll(

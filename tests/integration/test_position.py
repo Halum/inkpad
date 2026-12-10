@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import App
+from tests.conftest import App, wait_past
 
 MISSING = "0123456789ab"
 
@@ -92,7 +92,9 @@ def test_a_write_needs_a_json_content_type(app: App) -> None:
 
 
 def test_saving_a_position_leaves_updated_and_list_order_alone(app: App) -> None:
-    a, b = app.new_sheet("A"), app.new_sheet("B")
+    a = app.new_sheet("A")
+    wait_past(a["updated"])  # a tie on updated and created would fall to the random ids
+    b = app.new_sheet("B")
     before = app.client.get("/api/sheets").json
     assert put_position(app, a["id"], {"page": a["pages"][0]["id"], "y": 0.4}).status == 200
     after = app.client.get("/api/sheets").json

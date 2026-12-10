@@ -22,7 +22,7 @@ SPACE=$(ls -d "$DATA"/spaces/*)
 ID=$(curl -s -b "$JAR" -X POST -H 'Content-Type: application/json' -d '{"name":"Audio"}' "http://127.0.0.1:$PORT/api/sheets" | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')
 PAGE=$(ls "$SPACE/sheets/$ID" | sed -n 's/\.ink\.json$//p;s/\.png$//p' | head -1)
 [ -n "$PAGE" ] || PAGE=$(python3 -c "import json; print(json.load(open('$SPACE/sheets/$ID/sheet.json'))['pages'][0]['id'])")
-cp tests/fixtures/tone.mp3 "$SPACE/sheets/$ID/audio-a00000000001.mp3"
+cp tests/fixtures/silence.mp3 "$SPACE/sheets/$ID/audio-a00000000001.mp3"
 printf '{"items":[{"id":"a00000000001","page":"%s","x":300,"y":400}]}' "$PAGE" > "$SPACE/sheets/$ID/.tmp-audio.json"
 mv "$SPACE/sheets/$ID/.tmp-audio.json" "$SPACE/sheets/$ID/audio.json"
 export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID" TEST_RUNNER_INKPAD_DATA="$DATA" TEST_RUNNER_INKPAD_KEY="$KEY"

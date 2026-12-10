@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import socket
 import sys
 import time
 from pathlib import Path
@@ -38,6 +40,18 @@ if note == "fail" or os.environ.get("INKPAD_FAKE_FAIL"):
 if note == "hang":
     time.sleep(60)
 if note == "quiet":  # a run that writes nothing
+    sys.exit(0)
+if note.startswith("plant:"):  # leaves a link, FIFO or socket in its folder and ends well
+    kind, name, target = note[6:].split(":", 2)
+    if Path(name).is_dir() and not Path(name).is_symlink():
+        shutil.rmtree(name)
+    if kind in ("link", "member"):
+        Path(name).symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(name)
+    else:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(name)
     sys.exit(0)
 for prefix, code in (("changes:", 0), ("failchanges:", 3)):  # make and update: ask for changes
     if note.startswith(prefix):

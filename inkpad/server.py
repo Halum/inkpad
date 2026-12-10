@@ -26,9 +26,11 @@ from inkpad.store import (
     ConflictError,
     InvalidError,
     NotFoundError,
+    QuotaError,
     Store,
     StoreError,
     UnauthorizedError,
+    open_regular,
     parse_json,
 )
 
@@ -278,7 +280,7 @@ def make_handler(
         route(
             "GET",
             "/api/members",
-            lambda m, b: (200, {"members": registry.stats(spaces.root, spaces.clock())}),
+            lambda m, b: (200, {"members": spaces.member_stats()}),
         ),
         route(
             "POST",
@@ -521,6 +523,8 @@ def make_handler(
                 self._json(400, {"error": str(exc)})
             except LimitError as exc:
                 self._json(429, {"error": str(exc)})
+            except QuotaError as exc:
+                self._json(413, {"error": str(exc)})
             except UnauthorizedError as exc:
                 self._json(401, {"error": str(exc)})
             except StoreError as exc:
@@ -538,12 +542,10 @@ def make_handler(
                 if target.name.startswith("audio-"):
                     self._audio(target)
                     return
-                self._send(
-                    200,
-                    "image/png" if target.suffix == ".png" else "image/jpeg",
-                    target.read_bytes(),
-                )
-            except (NotFoundError, FileNotFoundError):
+                with open_regular(target) as handle:  # never a link, FIFO or socket (ADR 0038)
+                    body = handle.read()
+                self._send(200, "image/png" if target.suffix == ".png" else "image/jpeg", body)
+            except (NotFoundError, OSError):
                 self._json(404, {"error": "not found"})
 
         def _head_audio(
@@ -555,7 +557,7 @@ def make_handler(
 
         def _audio(self, target: Path) -> None:
             """Stream a page's audio from disk; iPad Safari needs real 206 answers (ADR 0027)."""
-            with target.open("rb") as handle:
+            with open_regular(target) as handle:
                 size = os.fstat(handle.fileno()).st_size
                 first, last, status = 0, size - 1, 200
                 spec = RANGE_RE.fullmatch(self.headers.get("Range", "").strip())

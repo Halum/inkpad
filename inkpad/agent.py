@@ -9,13 +9,19 @@ import json
 import logging
 import os
 import shlex
+import shutil
+import stat
 import subprocess
+import sys
+import sysconfig
 import threading
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from inkpad import relay
+from inkpad.gate import Gate
 from inkpad.store import (
     ConflictError,
     InvalidError,
@@ -26,6 +32,9 @@ from inkpad.store import (
     _atomic_write,
     _dump,
     _now,
+    _trash_stamp,
+    read_regular,
+    regular,
 )
 
 log = logging.getLogger("inkpad")
@@ -51,6 +60,28 @@ KINDS = ("check", "make", "update")
 SESSION_FILE = "agent-session.json"
 MARKS_TMP = ".tmp-marks.json"  # what the agent writes; the server renames it after a good run
 CHANGES_TMP = ".tmp-changes.json"
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 - a variable's name; from claude setup-token
+# The run reads the token from this pipe, never its environment: /proc/self/environ is readable
+# inside the wall (review round 1).
+TOKEN_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"  # noqa: S105 - a variable's name
+# What a walled run sees of the system (spec #87): shared libraries, DNS and CA certificates,
+# all read-only. Directory links (/lib to usr/lib) stay links; a linked file is bound as its target.
+SYSTEM = (
+    "/usr/lib",
+    "/usr/lib64",
+    "/lib",
+    "/lib64",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/usr/share/ca-certificates",
+)
+
+GATE = "/run/inkpad-gate"  # where the gate's socket is inside the wall
+PYTHON = os.path.realpath(sys.executable)  # runs the relay inside the wall, stdlib only
+RELAY = Path(relay.__file__).read_text()  # given with -c: nothing of the repo is bound
 
 
 def command_from_env(environ: Mapping[str, str]) -> list[str] | None:
@@ -98,6 +129,41 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
     ]
 
 
+def sandbox(command: list[str], folder: Path, config: Path, gate: Path) -> list[str]:
+    """The command walled in by bubblewrap (agent ADR 0036): the sheet folder and the member's
+    Claude folder read-write at their real paths, the program read-only at its real path, the
+    system parts in SYSTEM read-only, a fresh /tmp, nothing else. Its network holds only loopback;
+    the relay inside starts the program with HTTPS_PROXY on the gate's socket (agent ADR 0037)."""
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        raise RuntimeError("bubblewrap (bwrap) is not installed: Ask Claude never runs unwalled")
+    found = shutil.which(command[0])
+    if found is None:
+        raise RuntimeError(f"{command[0]} is not installed")
+    program = os.path.realpath(found)
+    wall = [bwrap, "--unshare-all", "--die-with-parent", "--new-session"]
+    for path in map(Path, SYSTEM):
+        if path.is_symlink() and path.is_dir():
+            wall += ["--symlink", str(path.readlink()), str(path)]
+        elif path.exists():
+            wall += ["--ro-bind", str(path.resolve()), str(path)]
+    wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]  # noqa: S108 - a fresh one
+    wall += ["--ro-bind", program, program]
+    for part in (PYTHON, os.path.realpath(sysconfig.get_path("stdlib"))):  # not a venv's
+        wall += ["--ro-bind", part, part]
+    wall += ["--bind", str(gate), GATE]
+    for rw in (config.resolve(), folder.resolve()):
+        wall += ["--bind", str(rw), str(rw)]
+    wall += ["--remount-ro", "/"]  # the folders bubblewrap made on the way stay read-only
+    relay = [PYTHON, "-I", "-S", "-c", RELAY, GATE]
+    return [*wall, "--chdir", str(folder.resolve()), "--", *relay, program, *command[1:]]
+
+
+def _shut(gate: Gate | None) -> None:
+    if gate:
+        gate.close()
+
+
 class LimitError(StoreError):
     """An ask past one of Ask Claude's limits: refused at once (429), never queued."""
 
@@ -111,10 +177,14 @@ class Agent:
         store: Store,
         command: list[str] | None = None,
         *,
+        config: Path,
         timeout: float = 900.0,
+        env_file: Path | None = None,
     ) -> None:
         self.store = store
-        self.command = command  # None: the default claude command, with this sheet's session
+        self.command = command  # None: the default claude command, walled, with its session
+        self.config = config  # the member's Claude folder: CLAUDE_CONFIG_DIR of a walled run
+        self.env_file = env_file  # the server's .env, read for the login token at each run
         self.timeout = timeout
         # (sheet id, state, reply or None), called with no lock held
         self.listener: Callable[[str, str, Json | None], None] | None = None
@@ -158,11 +228,10 @@ class Agent:
         request = self._parse(sheet_id, body)
         folder = self.store.sheets / sheet_id
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        path = folder / "requests" / f"{stamp}.json"
         with self._lock:
             if self._states.get(sheet_id) == "working":
                 raise ConflictError("Claude is already working on this sheet")
-            path.parent.mkdir(exist_ok=True)
+            path = self._requests(folder) / f"{stamp}.json"
             _atomic_write(path, _dump({**request, "created": _now()}))
             self._states[sheet_id] = "working"
             self._replies.pop(sheet_id, None)
@@ -203,7 +272,7 @@ class Agent:
         ]
         if note := request.get("note"):
             lines.append(f"Note from the writer: {note}")
-        if (self.store.sheets / sheet_id / "instructions.md").is_file():
+        if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
         lines += [
             ANSWER_LINE,
@@ -241,7 +310,7 @@ class Agent:
         ]
         if note := request.get("note"):
             lines.append(f"Note from the writer: {note}")
-        if (self.store.sheets / sheet_id / "instructions.md").is_file():
+        if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
         if refusal := self._last_refusal(sheet_id):
             lines.append(
@@ -296,9 +365,9 @@ class Agent:
         folder = self.store.sheets / sheet_id / "requests"
         for index, path in enumerate(sorted(folder.glob("*Z.json"), reverse=True)):
             try:
-                if json.loads(path.read_text()).get("kind") == "check":
+                if json.loads(read_regular(path)).get("kind") == "check":
                     continue
-                result = json.loads(path.with_suffix(".result.json").read_text())
+                result = json.loads(read_regular(path.with_suffix(".result.json")))
             except (OSError, ValueError, AttributeError):
                 if index == 0:
                     continue  # the request being started has no result yet
@@ -308,43 +377,103 @@ class Agent:
         return None
 
     def _start(self, sheet_id: str, request_path: Path, request: Json) -> None:
+        """Run the agent on its own thread: bubblewrap's --die-with-parent ends the run when the
+        thread that started it ends, so the request thread must not start it (issue 109)."""
+        threading.Thread(
+            target=self._run, args=(sheet_id, request_path, request), daemon=True
+        ).start()
+
+    def _run(self, sheet_id: str, request_path: Path, request: Json) -> None:
         try:
-            self._launch(sheet_id, request_path, request)
+            watch = self._launch(sheet_id, request_path, request)
         except Exception as exc:  # nothing runs: the sheet must not stay working
             self._finish(
                 sheet_id, request_path, None, "", f"could not start: {exc}", kind=request["kind"]
             )
+            return
+        watch()
 
-    def _launch(self, sheet_id: str, request_path: Path, request: Json) -> None:
-        """Start the agent command and its watcher; any failure on the way fails the run."""
+    def _launch(self, sheet_id: str, request_path: Path, request: Json) -> Callable[[], None]:
+        """Start the agent command; any failure on the way fails the run. Returns the watcher,
+        which the thread that started the command must run to the command's end."""
         folder = self.store.sheets / sheet_id
-        env = dict(os.environ)
         session, resume = self._session(sheet_id)
-        env.update(
-            INKPAD_SHEET=sheet_id,
-            INKPAD_REQUEST=str(request_path),
-            INKPAD_SESSION=session,
-            INKPAD_RESUME="1" if resume else "0",
-        )
+        run = {
+            "INKPAD_SHEET": sheet_id,
+            "INKPAD_REQUEST": str(request_path),
+            "INKPAD_SESSION": session,
+            "INKPAD_RESUME": "1" if resume else "0",
+        }
         self._set_aside_stale(folder, request_path)
-        command = self.command or default_command(session, resume)
-        proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's own setting
-            [*command, self.prompt(sheet_id, request)],
-            cwd=folder,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        fds: tuple[int, ...] = ()
+        gate: Gate | None = None
+        if self.command:
+            command, env = self.command, {**os.environ, **run}
+        else:  # walled, with nothing of the server's environment but the login (agent ADR 0036)
+            gate = Gate()
+            try:
+                command = sandbox(default_command(session, resume), folder, self.config, gate.path)
+            except BaseException:
+                gate.close()
+                raise
+            env = {"HOME": str(self.config), "CLAUDE_CONFIG_DIR": str(self.config), **run}
+            env |= {"LANG": "C.UTF-8", "DISABLE_AUTOUPDATER": "1"}
+            if token := self._token():
+                read, write = os.pipe()
+                os.write(write, token.encode())  # a few hundred bytes: fits the pipe
+                os.close(write)
+                env[TOKEN_FD], fds = str(read), (read,)
+        try:
+            proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's setting
+                [*command, self.prompt(sheet_id, request)],
+                cwd=folder,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                pass_fds=fds,
+            )
+        except BaseException:
+            _shut(gate)
+            raise
+        finally:
+            for fd in fds:
+                os.close(fd)
         with self._lock:
             self._procs[sheet_id] = proc
-        threading.Thread(
-            target=self._watch,
-            args=(sheet_id, request_path, proc),
-            kwargs={"kind": request["kind"], "session": session, "resume": resume},
-            daemon=True,
-        ).start()
+            if self._cancelled:  # the member was removed while this thread was starting the run
+                proc.kill()
+
+        def watch() -> None:
+            try:
+                self._watch(
+                    sheet_id,
+                    request_path,
+                    proc,
+                    kind=request["kind"],
+                    session=session,
+                    resume=resume,
+                )
+            finally:
+                _shut(gate)
+
+        return watch
+
+    def _token(self) -> str | None:
+        """The login token: the server's environment, else its CLAUDE_CODE_OAUTH_TOKEN= line in
+        the .env, read at each run so adding it needs no restart. Never logged."""
+        if token := os.environ.get(TOKEN):
+            return token
+        try:
+            lines = self.env_file.read_text().splitlines() if self.env_file else []
+        except OSError:
+            return None
+        for line in lines:
+            name, _, value = line.strip().partition("=")
+            if name == TOKEN and value.strip():
+                return value.strip().strip("\"'")
+        return None
 
     @staticmethod
     def _set_aside_stale(folder: Path, request_path: Path) -> None:
@@ -357,7 +486,7 @@ class Agent:
         """The sheet's Claude session id and whether it already exists (then runs resume it)."""
         path = self.store.sheets / sheet_id / SESSION_FILE
         try:
-            return str(uuid.UUID(json.loads(path.read_text())["id"])), True
+            return str(uuid.UUID(json.loads(read_regular(path))["id"])), True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return str(uuid.uuid4()), False  # saved only after a run that ended well
@@ -456,6 +585,7 @@ class Agent:
         if not ok:
             log.error("agent run failed on sheet %s: exit %s, stderr: %s", sheet_id, code, stderr)
         try:
+            self._requests(request_path.parent.parent)  # a run may have swapped it for a link
             _atomic_write(request_path.with_suffix(".result.json"), _dump(result))
         except OSError:
             log.exception("could not record the result of %s", request_path)  # sheet deleted?
@@ -471,18 +601,42 @@ class Agent:
         """After a run that ended well: marks.json from its temp marks, then, for a make or update,
         its changes (kept as a record); a check's changes file is ignored."""
         folder = self.store.sheets / sheet_id
-        with contextlib.suppress(FileNotFoundError):  # marks are checked when read, as always
-            (folder / MARKS_TMP).replace(folder / "marks.json")
+        with contextlib.suppress(FileNotFoundError):  # gone with a deleted sheet
+            self._requests(folder)  # a run may have swapped it for a link: records go in a real one
+        marks = folder / MARKS_TMP
+        if os.path.lexists(marks):  # marks are checked when read, as always
+            if not regular(marks):  # moved aside unread (agent ADR 0038)
+                marks.replace(request_path.with_suffix(f".refused{MARKS_TMP}"))
+                raise InvalidError("the marks file is not a regular file")
+            marks.replace(folder / "marks.json")
         changes = folder / CHANGES_TMP
         try:
-            raw = changes.read_bytes()
+            raw: bytes | None = read_regular(changes)
         except FileNotFoundError:
             return
+        except OSError:  # a link, FIFO or socket: refused unread
+            raw = None
         try:
-            if json.loads(request_path.read_text()).get("kind") != "check":
+            if json.loads(read_regular(request_path)).get("kind") != "check":
+                if raw is None:
+                    raise InvalidError("the changes file is not a regular file")
                 self.store.apply_changes(sheet_id, raw)
         finally:  # applied or refused, the file is a record next to the request, never re-read
             changes.replace(request_path.with_suffix(".changes.json"))
+
+    def _requests(self, folder: Path) -> Path:
+        """The sheet's requests/ folder, made a real one: any other entry there (a link or FIFO a
+        run left) moves to the trash as it is, unfollowed (agent ADR 0038)."""
+        path = folder / "requests"
+        try:
+            if stat.S_ISDIR(os.lstat(path).st_mode):
+                return path
+            path.rename(self.store.trash / f"{_trash_stamp()}-{folder.name}-requests")
+            log.warning("moved %s to the trash: not a folder", path)
+        except FileNotFoundError:
+            pass
+        path.mkdir()
+        return path
 
     def _announce(self, sheet_id: str, state: str, reply: Json | None) -> None:
         if self.listener:

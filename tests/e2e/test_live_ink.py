@@ -130,6 +130,13 @@ HOLD_INK_REPLY_JS = """
     if (window.__holdInk && get && String(url).endsWith('/ink')) {
       window.__heldInk = (window.__heldInk || 0) + 1;
       await new Promise((done) => setTimeout(done, 1500));
+      const json = reply.json.bind(reply);
+      reply.json = async () => {
+        const body = await json();
+        // a task after the page's own handling of the body, which runs in microtasks
+        setTimeout(() => { window.__inkApplied = (window.__inkApplied || 0) + 1; });
+        return body;
+      };
     }
     return reply;
   };
@@ -150,7 +157,7 @@ def test_an_own_stroke_acked_while_its_page_is_read_again_stays_shown(app: App, 
     ink.draw(STROKE_A)  # sent and acked while the GET reply is held
     ink.wait_strokes(sheet, 1)
     ink.page.wait_for_function("document.querySelector('.page').dataset.ink === 'loaded'")
-    ink.page.wait_for_timeout(1700)  # the held reply has landed
+    ink.wait_for(lambda: ink.page.evaluate("window.__inkApplied || 0") == 1, timeout=5)
     assert ink.page.evaluate(INK_AT_JS, STROKE_A[0]) is True
 
 

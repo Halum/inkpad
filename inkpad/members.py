@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -28,9 +29,14 @@ from zoneinfo import ZoneInfo
 
 from inkpad.agent import Agent, LimitError
 from inkpad.store import (
+    MB,
     UPDATE_SCAN_SECONDS,
+    CorruptError,
     Json,
+    Limits,
     NotFoundError,
+    NotRegularError,
+    QuotaError,
     Store,
     StoreError,
     UnauthorizedError,
@@ -51,6 +57,7 @@ SESSIONS = "sessions.json"
 LOCK = "members.lock"
 FIRST_KEY = "first-admin-key.txt"
 SPACES = "spaces"
+CLAUDE = "claude"  # claude/<member id>: each member's Claude folder, outside every space
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
 NAME_MAX = 40
@@ -216,6 +223,17 @@ def setup(root: Path, environ: Mapping[str, str] = os.environ) -> str | None:
         return key
 
 
+def _move_transcripts(sheets: Path, config: Path, environ: Mapping[str, str] = os.environ) -> None:
+    """Sheets' Claude transcripts still in the server user's own Claude folder move into the
+    member's, where walled runs keep them, so the sheets' sessions keep resuming (ADR 0036)."""
+    old, new = claude_projects(environ), config / "projects"
+    for sheet in sorted(sheets.iterdir()) if sheets.is_dir() else []:
+        here, there = _project_dir(old, sheet), _project_dir(new, sheet)
+        if here.is_dir() and not there.exists():
+            new.mkdir(parents=True, exist_ok=True)
+            shutil.move(here, there)
+
+
 def admin_space(root: Path) -> Path:
     root = root.resolve()
     admin = next(m for m in _members(root) if m.get("admin"))
@@ -279,8 +297,8 @@ def replace_key(root: Path, who: str | None = None) -> str:
 
 
 def remove_member(root: Path, who: str) -> Path:
-    """Remove a member (never the admin): sessions end, the space moves to the data root's trash
-    (named by id, never by name). Returns where the space went."""
+    """Remove a member (never the admin): sessions end, the space and the member's Claude folder
+    move to the data root's trash (named by id, never by name). Returns where the space went."""
     root = root.resolve()
     with _locked(root):
         members = _members(root)
@@ -295,10 +313,14 @@ def remove_member(root: Path, who: str) -> Path:
         )
         _drop_sessions(root, member_id)
         (root / "trash").mkdir(exist_ok=True)
-        moved = root / "trash" / f"{_trash_stamp()}-space-{member_id}"
+        stamp = _trash_stamp()
+        moved = root / "trash" / f"{stamp}-space-{member_id}"
         space = root / SPACES / member_id
         if space.exists():
             space.rename(moved)
+        claude = root / CLAUDE / member_id  # their session transcripts (agent ADR 0036)
+        if claude.exists():
+            claude.rename(root / "trash" / f"{stamp}-claude-{member_id}")
         return moved
 
 
@@ -310,13 +332,35 @@ def registry(root: Path) -> list[Json]:
     ]
 
 
-def _hidden[T](read: Callable[[], T]) -> T:
+def limits_from_env(environ: Mapping[str, str]) -> Limits:
+    """The caps on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB, _SHEETS,
+    _FOLDERS and _PAGES (agent ADR 0039)."""
+    default = Limits()
+    return Limits(
+        **{
+            f: int(environ.get(f"INKPAD_MEMBER_{f.upper()}", getattr(default, f)))
+            for f in Limits._fields
+        }
+    )
+
+
+def _hidden[T](
+    read: Callable[[], T], hide: tuple[type[Exception], ...] = (StoreError, OSError)
+) -> T:
     """Read from the admin's public set: any failure there (a damaged sheet.json, a file gone
-    meanwhile) is a plain not found, so nothing tells a member that an id exists."""
+    meanwhile) is a plain not found, so nothing tells a member that an id exists. A cap of the
+    member's own space is theirs to see."""
     try:
         return read()
-    except (StoreError, OSError) as exc:
+    except QuotaError:
+        raise
+    except hide as exc:
         raise NotFoundError("not found") from exc
+
+
+# A copy hides only what can go wrong on the admin's side: a write error in the member's own
+# space (a full disk, a permission) is a server error, never a missing sheet (issue #97).
+SOURCE_GONE = (NotFoundError, CorruptError, FileNotFoundError, NotRegularError)
 
 
 class Spaces:
@@ -335,8 +379,12 @@ class Spaces:
         pdf_timeout: float = 120.0,
         update_scan: float = UPDATE_SCAN_SECONDS,
         clock: Callable[[], float] = time.time,
+        env_file: Path | None = None,
+        limits: Limits = Limits(),  # noqa: B008  # an immutable tuple
     ) -> None:
         self.root = root.resolve()
+        self.limits = limits  # the caps on every space but the admin's (agent ADR 0039)
+        self.env_file = env_file  # the server's .env, where Ask Claude's login token is
         self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
         self._asking = threading.Lock()  # one limit check and start at a time
         self.command = command
@@ -366,6 +414,7 @@ class Spaces:
         server and DAILY_RUNS per Berlin day for a member who is not the admin. Past either the
         ask is refused at once (LimitError) and nothing is queued; a started run is counted."""
         agent = self.agent(member_id)
+        self.store(member_id).check_room()  # a full space takes no run: Claude writes there
         with self._asking:
             with self._lock:
                 agents = [a for _, a in self._open.values()]
@@ -420,20 +469,32 @@ class Spaces:
 
     def copy_sheet(self, member_id: str, sheet_id: str) -> Json:
         """Copy the admin's public sheet into the member's space."""
-        source = self.store(self.admin())
-        return dict(_hidden(lambda: source.copy_public(sheet_id, self.store(member_id))))
+        source, own = self.store(self.admin()), self.store(member_id)
+        return dict(_hidden(lambda: source.copy_public(sheet_id, own), SOURCE_GONE))
 
     def copy_folder(self, member_id: str, folder_id: str) -> Json:
         """A same-named folder in the member's space holding copies of the public folder's
-        sheets; one that stops being public meanwhile is skipped."""
+        sheets; one that stops being public meanwhile is skipped. The caps on sheets and folders
+        are checked for the whole folder first; one on size may stop it part way."""
         source, own = self.store(self.admin()), self.store(member_id)
         name, sheet_ids = source.public_folder(folder_id)
-        folder = own.create_folder(name)
-        copies = []
-        for sheet_id in sheet_ids:
-            with contextlib.suppress(StoreError, OSError):  # no longer public, damaged, or gone
-                copies.append(dict(source.copy_public(sheet_id, own, folder["id"])))
+        with own.filling:
+            own.check_room(sheets=len(sheet_ids), folders=1)
+            folder = own.create_folder(name)
+            copies = []
+            for sheet_id in sheet_ids:
+                with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
+                    copies.append(dict(source.copy_public(sheet_id, own, folder["id"])))
         return {"folder": folder, "sheets": copies}
+
+    def member_stats(self) -> list[Json]:
+        """The Members page's rows: the trace stats plus each space's size and its cap."""
+        rows = stats(self.root, self.clock())
+        for row in rows:
+            store = self.store(str(row["id"]))
+            row["space"] = store.used()
+            row["spaceLimit"] = None if store.limits is None else store.limits.space_mb * MB
+        return rows
 
     def admin(self) -> str:
         """The admin's member id."""
@@ -477,11 +538,17 @@ class Spaces:
         store = Store(
             self.root / SPACES / member_id,
             debug=self.root / DEBUG / member_id,
+            limits=None if self._members[member_id]["admin"] else self.limits,
             pdftoppm=self.pdftoppm,
             pdf_timeout=self.pdf_timeout,
             update_scan=self.update_scan,
         )
-        agent = Agent(store, self.command, timeout=self.timeout)
+        config = self.root / CLAUDE / member_id
+        config.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _move_transcripts(store.sheets, config)
+        agent = Agent(
+            store, self.command, config=config, timeout=self.timeout, env_file=self.env_file
+        )
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
         self._open[member_id] = (store, agent)
 

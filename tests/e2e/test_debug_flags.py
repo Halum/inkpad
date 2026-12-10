@@ -204,9 +204,9 @@ def test_a_failed_upload_is_retried_twice_and_a_4xx_is_not(page: Page, app: App,
     debug_on(page, app, ink)
     page.get_by_role("button", name="Flag", exact=True).click()
     page.clock.run_for(10100)
-    page.wait_for_timeout(200)
+    ink.wait_for(lambda: len(calls) == 1, timeout=5)
     page.clock.run_for(10100)
-    page.wait_for_timeout(200)
+    ink.wait_for(lambda: len(calls) == 2, timeout=5)
     page.clock.run_for(10100)
     wait_files(ink, app, 1)
     assert len(calls) == 3

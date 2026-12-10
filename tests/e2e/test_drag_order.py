@@ -1,24 +1,33 @@
 """Seam 4: drag a handle to file a sheet in a folder or to set the list order (agent ADR 0028)."""
 
-import time
 from typing import Any
 
 from playwright.sync_api import Page, expect
 
-from tests.conftest import App
+from tests.conftest import App, wait_past
 
 AT = {"top": 0.1, "middle": 0.5, "bottom": 0.9}
+
+# True once scrollY has held for 5 animation frames in a row (polled every frame).
+STEADY_JS = """
+() => {
+  const y = window.scrollY;
+  window.__steady = window.__lastY === y ? (window.__steady || 0) + 1 : 0;
+  window.__lastY = y;
+  return window.__steady >= 5;
+}
+"""
 
 
 def make(app: App, name: str) -> dict[str, Any]:
     sheet = app.new_sheet(name)
-    time.sleep(0.01)  # distinct timestamps: unordered rows sort newest first
+    wait_past(sheet["updated"])  # distinct timestamps: unordered rows sort newest first
     return sheet
 
 
 def make_folder(app: App, name: str) -> dict[str, Any]:
     folder: dict[str, Any] = app.client.post("/api/folders", {"name": name}).json
-    time.sleep(0.01)
+    wait_past(folder["created"])
     return folder
 
 
@@ -231,7 +240,7 @@ def test_auto_scroll_reaches_a_row_above_the_fold(page: Page, app: App) -> None:
     )  # held at the edge until the last row is on screen
     assert page.evaluate("window.scrollY") > top
     page.mouse.move(410, 210, steps=3)  # away from the edge: the page stops scrolling
-    page.wait_for_timeout(200)
+    page.wait_for_function(STEADY_JS, polling="raf", timeout=3000)
     hover(page, "Sheet 00", "bottom")
     page.mouse.up()
     expect(names(page).last).to_have_text("Sheet 11")
