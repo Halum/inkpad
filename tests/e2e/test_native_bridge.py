@@ -138,7 +138,7 @@ def _in_page(page: Page, x: float, y: float) -> bool:
 def _audio_sheet(app: App) -> dict[str, Any]:
     sheet = app.new_sheet()
     folder = app.data / "sheets" / sheet["id"]
-    shutil.copy(FIXTURES / "tone.mp3", folder / "audio-a00000000001.mp3")
+    shutil.copy(FIXTURES / "silence.mp3", folder / "audio-a00000000001.mp3")
     row = {"id": "a00000000001", "page": sheet["pages"][0]["id"], "x": 300, "y": 400}
     (folder / ".tmp-audio.json").write_text(json.dumps({"items": [row]}))
     (folder / ".tmp-audio.json").replace(folder / "audio.json")

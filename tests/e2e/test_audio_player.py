@@ -9,7 +9,7 @@ from playwright.sync_api import FloatRect, Locator, Page, expect
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
 
-TONE_SECONDS = 12  # tests/fixtures/tone.mp3
+CLIP_SECONDS = 12  # tests/fixtures/silence.mp3
 A, B, C = "a00000000001", "a00000000002", "a00000000003"
 PAGE_W, PAGE_H = 1240, 1754
 BAR_W = 300
@@ -18,13 +18,13 @@ AUDIO = "document.querySelectorAll('.audio-bar audio')"
 
 
 def _sheet(app: App, items: list[tuple[str, int, float, float, str | None]]) -> dict[str, Any]:
-    """A two page sheet; each item is (id, page index, x, y, label) with tone.mp3 as its file."""
+    """A two page sheet; each item is (id, page index, x, y, label) with silence.mp3 as its file."""
     sheet = app.new_sheet()
     sheet = dict(app.client.post(f"/api/sheets/{sheet['id']}/pages").json)
     folder = app.data / "sheets" / sheet["id"]
     rows = []
     for item_id, page_no, x, y, label in items:
-        shutil.copy(FIXTURES / "tone.mp3", folder / f"audio-{item_id}.mp3")
+        shutil.copy(FIXTURES / "silence.mp3", folder / f"audio-{item_id}.mp3")
         row: dict[str, Any] = {"id": item_id, "page": sheet["pages"][page_no]["id"], "x": x, "y": y}
         if label:
             row["label"] = label
@@ -124,7 +124,7 @@ def test_bar_has_labels_44px_buttons_and_about_300px(page: Page, app: App, ink: 
         bbox = bar.bounding_box()
         assert bbox is not None
         assert 280 <= bbox["width"] <= 320
-    expect(plain.locator(".time")).to_have_text(f"0:00 / 0:{TONE_SECONDS:02d}")
+    expect(plain.locator(".time")).to_have_text(f"0:00 / 0:{CLIP_SECONDS:02d}")
     assert page.locator("audio").first.get_attribute("preload") == "metadata"
 
 
@@ -146,10 +146,10 @@ def test_play_pause_forward_back_and_stop(page: Page, app: App, ink: Ink) -> Non
     assert 4.9 < _time(page) < 5.2
     forward.click()
     forward.click()
-    page.wait_for_function(f"(d) => {AUDIO}[0].currentTime >= d - 0.5", arg=TONE_SECONDS)
-    assert _time(page) <= TONE_SECONDS + 0.1  # clamped at the end
+    page.wait_for_function(f"(d) => {AUDIO}[0].currentTime >= d - 0.5", arg=CLIP_SECONDS)
+    assert _time(page) <= CLIP_SECONDS + 0.1  # clamped at the end
     back.click()
-    page.wait_for_function(f"(d) => {AUDIO}[0].currentTime < d - 4", arg=TONE_SECONDS)
+    page.wait_for_function(f"(d) => {AUDIO}[0].currentTime < d - 4", arg=CLIP_SECONDS)
     page.evaluate(f"() => {{ {AUDIO}[0].currentTime = 2; }}")
     back.click()
     page.wait_for_function(f"() => {AUDIO}[0].currentTime === 0")  # clamped at 0
@@ -330,3 +330,11 @@ def test_a_pencil_press_on_the_bar_keeps_the_typed_answer_open(
     page.evaluate(PEN_DOWN, [".audio-bar button", 0])
     page.evaluate(PEN_UP, [".audio-bar button", 0])
     expect(typed).to_be_visible()
+
+
+def test_the_suite_plays_no_sound(page: Page) -> None:
+    """Media in a test browser is muted when it plays, so a run never sounds on the speakers."""
+    page.goto("/")
+    script = "() => { const a = new Audio(); a.play().catch(() => {}); return a.muted }"
+    muted = page.evaluate(script)
+    assert muted is True
