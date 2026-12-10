@@ -35,6 +35,18 @@ DRAW_JS = """
 }
 """
 
+# The suite never sounds on the machine running it: every context mutes a media element before it
+# plays, whatever file a test gives it (the audio fixture is silent too).
+MUTE_JS = """
+(() => {
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    this.muted = true;
+    return play.call(this);
+  };
+})();
+"""
+
 PIXELS_JS = """
 async ([b64, kind]) => {
   const img = new Image();
@@ -102,6 +114,14 @@ def playwright_session() -> Iterator[Playwright]:
 @pytest.fixture(scope="session", params=["webkit", "chromium"])
 def browser(request: pytest.FixtureRequest, playwright_session: Playwright) -> Iterator[Browser]:
     browser = getattr(playwright_session, request.param).launch()
+    new_context = browser.new_context
+
+    def muted_context(**kwargs: Any) -> BrowserContext:
+        context: BrowserContext = new_context(**kwargs)
+        context.add_init_script(MUTE_JS)
+        return context
+
+    setattr(browser, "new_context", muted_context)  # noqa: B010 - every test file's contexts
     yield browser
     browser.close()
 
