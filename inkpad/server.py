@@ -294,6 +294,15 @@ def make_handler(
             lambda m, b: (200, {"key": _rekeyed(m["member"])}),
         ),
         route(
+            "PATCH",
+            f"/api/members/(?P<member>{ID})",
+            lambda m, b: (
+                200,
+                _registry(lambda: registry.rename_member(spaces.root, m["member"], _name(b))),
+            ),
+            wants_body=True,
+        ),
+        route(
             "DELETE",
             f"/api/members/(?P<member>{ID})",
             lambda m, b: (200, _member_removed(m["member"])),
