@@ -17,7 +17,7 @@ Python standard library (ThreadingHTTPServer) plus two runtime dependencies pinn
 Each topic below lives in its own file under `docs/`; open the one that matches the task before changing or relying on that behaviour.
 
 - [docs/marks.md](docs/marks.md): read before writing `marks.json` (checking a page, correcting work, circles, labels).
-- [docs/data-layout.md](docs/data-layout.md): read before reading or writing anything in `data/` (sheet.json, ink.json, page PNGs and their freshness, inbox imports and in-place update folders, folders.json, order.json, audio.json, position.json, requests, debug logs, trash).
+- [docs/data-layout.md](docs/data-layout.md): read before reading or writing anything in `data/` (sheet.json, ink.json, page PNGs and their freshness, inbox imports and in-place update folders, folders.json, order.json, audio.json, recorders.json, position.json, requests, debug logs, trash).
 - [docs/socket.md](docs/socket.md): read before touching `inkpad/live.py`, the WebSocket messages (add, erase, restore, draw, marks, pages, agent, count) or the page app's op queue and save status.
 - [docs/folders.md](docs/folders.md): read before touching folder, list-order, public or copy endpoints, the list view's drag and Move dialog, or the Public section and read-only view.
 - [docs/ask-claude.md](docs/ask-claude.md): read before touching `inkpad/agent.py`, the agent settings (`INKPAD_AGENT_*`), the ask endpoint, `changes.json` (make and update), agent sessions or the reply panel.

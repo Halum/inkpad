@@ -146,6 +146,10 @@ def _admin_sheet_with_everything(app: App) -> dict[str, Any]:
     (folder / "audio.json").write_text(
         json.dumps({"items": [{"id": "a" * 12, "page": page, "x": 50, "y": 60, "label": "Hör zu"}]})
     )
+    recorder = {"id": "b" * 12, "page": page, "x": 70, "y": 80, "label": "Frage 1"}
+    (folder / "recorders.json").write_text(json.dumps({"items": [recorder]}))
+    (folder / "recording-bbbbbbbbbbbb.webm").write_bytes(b"\x1a\x45\xdf\xa3" + b"\0" * 500)
+    (folder / "transcript-bbbbbbbbbbbb.json").write_text('{"lang": "de", "state": "done"}')
     (folder / "requests").mkdir()
     (folder / "requests" / "20261207T000000.json").write_text('{"kind": "check"}')
     (folder / "agent-session.json").write_text('{"id": "secret-session"}')
@@ -178,6 +182,9 @@ def test_a_member_reads_a_public_sheet_stripped_to_its_backgrounds_and_audio(
         "readOnly": True,
         "marks": {},
         "audio": sheet["audio"],
+        "recorders": [
+            {"id": "b" * 12, "page": page["id"], "x": 70, "y": 80, "label": "Frage 1", "lang": "de"}
+        ],
         "position": None,
     }
     for text in ("falsch", "secret-session", "answers are", "20261207"):
@@ -282,6 +289,10 @@ def test_copy_makes_a_clean_snapshot_in_the_members_space(
     assert copy["public"] is False
     assert copy["marks"] == {}
     assert copy["position"] is None
+    assert copy["recorders"] == [
+        {"id": "b" * 12, "page": copy["pages"][0]["id"], "x": 70, "y": 80}
+        | {"label": "Frage 1", "lang": "de", "state": "none"}
+    ]
     old_page, new_page = original["pages"][0]["id"], copy["pages"][0]["id"]
     assert len(copy["pages"]) == 1
     assert new_page != old_page
@@ -300,8 +311,15 @@ def test_copy_makes_a_clean_snapshot_in_the_members_space(
     background = copy["pages"][0]["background"]
     assert background == f"bg-{new_page}.png"
     assert sorted(p.name for p in folder.iterdir()) == sorted(
-        ["sheet.json", background, "audio.json", "audio-aaaaaaaaaaaa.mp3", "instructions.md"]
-    )
+        [
+            "sheet.json",
+            background,
+            "audio.json",
+            "audio-aaaaaaaaaaaa.mp3",
+            "instructions.md",
+            "recorders.json",
+        ]
+    )  # never a recording or a transcript
     assert (folder / background).read_bytes() == (
         source / original["pages"][0]["background"]
     ).read_bytes()

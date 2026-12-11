@@ -76,9 +76,25 @@ class AudioItem(AudioSpot):
     file: str  # audio-<id>.mp3 or .m4a in the sheet folder
 
 
+class RecorderSpot(TypedDict):
+    """A recorder as the sheet maker placed it in recorders.json (spec #113)."""
+
+    id: str
+    page: str
+    x: float
+    y: float
+    label: str | None
+    lang: Literal["de", "en"]
+
+
+class Recorder(RecorderSpot):
+    state: Literal["none"]  # no recording yet; uploads and transcripts come with #115 and #116
+
+
 class SheetView(Sheet):
     marks: dict[str, list[Json]]
     audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
+    recorders: list[Recorder]  # only in replies, read from recorders.json at request time
     position: Json | None  # only in replies: { page, y } from position.json (agent ADR 0029)
 
 
@@ -130,6 +146,7 @@ BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
 AUDIO_MAX_PER_PAGE = 20
 AUDIO_LABEL_MAX = 60
+RECORDER_LANGS = ("de", "en")  # the first is the default
 AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
@@ -447,6 +464,7 @@ class Store:
             "public": sheet.get("public") is True,
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
+            "recorders": [{**r, "state": "none"} for r in self._load_recorders(sheet)],
             "position": self._load_position(sheet),
         }
 
@@ -521,6 +539,41 @@ class Store:
                 continue
             per_page[item["page"]] = per_page.get(item["page"], 0) + 1
             kept.append({**item, "file": name})
+        return kept
+
+    def _load_recorders(self, sheet: Sheet) -> list[RecorderSpot]:
+        """The sheet's recorders.json, validated item by item like audio.json; any damage means
+        fewer or no recorders. A dropped recorder's recording and transcript stay on disk."""
+        path = self.sheets / sheet["id"] / "recorders.json"
+        try:
+            data = parse_json(read_regular(path))
+        except FileNotFoundError:
+            return []
+        except (OSError, InvalidError) as exc:
+            self._warn_malformed(path, str(exc))
+            return []
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            self._warn_malformed(path, "no items list")
+            return []
+        known = {page["id"] for page in sheet["pages"]}
+        kept: list[RecorderSpot] = []
+        seen: set[str] = set()
+        per_page: dict[str, int] = {}
+        for raw in items:
+            raw_id = raw.get("id") if isinstance(raw, dict) else None
+            if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
+                if raw_id in seen:
+                    continue
+                seen.add(raw_id)  # the first item with an id wins, valid or not
+            spot = _valid_audio_item(raw, known)
+            lang = raw.get("lang", RECORDER_LANGS[0]) if isinstance(raw, dict) else None
+            if spot is None or lang not in RECORDER_LANGS:
+                continue
+            if per_page.get(spot["page"], 0) >= AUDIO_MAX_PER_PAGE:
+                continue
+            per_page[spot["page"]] = per_page.get(spot["page"], 0) + 1
+            kept.append({**spot, "lang": "en" if lang == "en" else "de"})
         return kept
 
     def _known_folders(self) -> set[str]:
@@ -839,6 +892,7 @@ class Store:
                 "readOnly": True,
                 "marks": {},
                 "audio": self._load_audio(sheet),
+                "recorders": self._load_recorders(sheet),  # placements only, never a recording
                 "position": None,
             }
 
@@ -854,6 +908,7 @@ class Store:
             origin = self.sheets / sheet_id
             ids = {p["id"]: _new_id() for p in sheet["pages"]}
             items = self._load_audio(sheet)
+            recorders = self._load_recorders(sheet)
             answers = origin / "instructions.md"
             try:
                 text: str | None = read_regular(answers).decode("utf-8")
@@ -887,6 +942,9 @@ class Store:
                 ]
                 if spots:
                     _atomic_write(building / "audio.json", _dump({"items": spots}))
+                placed = [r | {"page": ids[r["page"]]} for r in recorders]
+                if placed:  # recordings and transcripts are the writer's own, never copied
+                    _atomic_write(building / "recorders.json", _dump({"items": placed}))
                 now = _now()
                 copy: Sheet = {
                     "id": new_id,
