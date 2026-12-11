@@ -3329,7 +3329,7 @@ const spaceText = (m) => (m.space / MB).toFixed(1) + " MB" + (m.spaceLimit === n
 const shortWhen = (stamp) => (stamp ? new Date(stamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
 /**
- * The admin page: every member with the trace stats, add, replace key and remove (agent ADR 0035).
+ * The admin page: every member with the trace stats, add, rename, replace key and remove (agent ADR 0035).
  * @param {number} token
  */
 async function showMembers(token) {
@@ -3355,6 +3355,14 @@ async function showMembers(token) {
   bar.replaceChildren(back, h("h1", {}, "Members"), statusEl, add);
   const head = h("tr", {}, ...["Name", "Last visit", "Last Ask Claude", "Today", "7 days", "Lifetime", "Space", "Actions"].map((t) => h("th", { scope: "col" }, t)));
   const rows = members.map((m) => {
+    const rename = h("button", { type: "button", "aria-label": "Rename " + m.name }, "Rename");
+    rename.addEventListener("click", guarded(async () => {
+      const name = prompt("New name of " + m.name, m.name)?.trim();
+      if (!name || name === m.name) return;
+      await api("PATCH", "/api/members/" + m.id, { name });
+      if (m.admin) me = null; // this device's bar shows the new name, not the one loaded at start
+      void showMembers(route);
+    }));
     const replace = h("button", { type: "button", "aria-label": "Replace key of " + m.name }, "Replace key");
     replace.addEventListener("click", guarded(async () => {
       const whose = m.admin ? "your devices, this one too," : m.name + "'s devices";
@@ -3364,7 +3372,7 @@ async function showMembers(token) {
       if (m.admin) location.replace("/"); // this session ended with the old key: the login page
       else void showMembers(route);
     }));
-    const actions = h("div", { class: "row-actions" }, replace);
+    const actions = h("div", { class: "row-actions" }, rename, replace);
     if (!m.admin) {
       const remove = h("button", { type: "button", class: "danger", "aria-label": "Remove " + m.name }, "Remove");
       remove.addEventListener("click", guarded(async () => {

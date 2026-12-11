@@ -104,6 +104,27 @@ def test_the_admin_adds_a_member_replaces_the_key_and_removes_the_member(
     assert _logs_in(app, second) is None
 
 
+def test_the_admin_renames_a_member_who_keeps_their_key(page: Page, app: App) -> None:
+    key = add_member(app.root, "Ann")
+    asked: list[tuple[str, str]] = []
+    page.on("dialog", lambda dialog: asked.append((dialog.type, dialog.default_value)))
+    _members_page(page)
+    expect(page.get_by_role("button", name="Rename Admin")).to_be_visible()  # his own row too
+    page.prompt_answer = "  Ann   Marie "  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Rename Ann").click()
+    expect(page.get_by_role("row", name=re.compile("^Ann Marie"))).to_be_visible()
+    assert asked == [("prompt", "Ann")]  # prefilled with the current name
+    assert [m["name"] for m in registry(app.root)] == ["Admin", "Ann Marie"]
+    device = _logs_in(app, key)
+    assert device
+    assert device.get("/api/me").json["name"] == "Ann Marie"
+    page.prompt_answer = "Sajjad"  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Rename Admin").click()
+    expect(page.get_by_role("row", name=re.compile("^Sajjad \\(admin\\)"))).to_be_visible()
+    page.get_by_role("link", name="Back to all sheets").click()
+    expect(page.get_by_role("link", name="Members, logged in as Sajjad")).to_be_visible()
+
+
 def test_replacing_the_admins_own_key_shows_it_before_logging_out(page: Page, app: App) -> None:
     _members_page(page)
     page.get_by_role("button", name="Replace key of Admin").click()

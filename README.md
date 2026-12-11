@@ -8,7 +8,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 
 - Sheets of A4 pages, blank or made from a PDF or image dropped into the inbox (`data/spaces/<admin id>/inbox/`)
 - Friends as members: each gets their own key and their own space (sheets, folders, trash, inbox, live sync, Ask Claude), which nobody else sees, the admin included; the list shows who is logged in
-- Members page for the admin (tap your own name in the list): who uses it (last visit, last Ask Claude, runs today, in the last 7 days and in all, and how full each space is), add a member (the key shows once), replace a lost key and remove a member. Nothing personal is kept: no IP, browser or device
+- Members page for the admin (tap your own name in the list): who uses it (last visit, last Ask Claude, runs today, in the last 7 days and in all, and how full each space is), add a member (the key shows once), rename a member (yourself too; keys and logins stay), replace a lost key and remove a member. Nothing personal is kept: no IP, browser or device
 - Ask Claude is rationed: 50 runs per Berlin day for each member except the admin, and at most 10 runs at once on the server; past either the page says why and when to try again
 - Locked behind a member key: a stranger who reaches the server sees only a login page; each device types the key once and stays logged in for 90 days after its last use, and Log out (in the list's bar) clears the device
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
