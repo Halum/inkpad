@@ -149,6 +149,27 @@ def test_removing_a_member_ends_their_sessions_and_trashes_their_space(app: App)
     assert app.client.delete(f"/api/members/{ann['id']}").status == 404
 
 
+def test_renaming_a_member_changes_only_the_name(app: App) -> None:
+    ann = _add(app, "Ann")
+    _add(app, "Bob")
+    device = _login(app, ann["key"])
+    reply = app.client.patch(f"/api/members/{ann['id']}", {"name": "  Ann   Marie "})
+    assert reply.status == 200, reply.body
+    assert reply.json == {"id": ann["id"], "name": "Ann Marie", "admin": False}
+    assert device.get("/api/me").json == {"name": "Ann Marie", "admin": False}  # still logged in
+    assert _login(app, ann["key"]).get("/api/me").json["name"] == "Ann Marie"  # same key
+    assert app.client.patch(f"/api/members/{ann['id']}", {"name": "ANN MARIE"}).json["name"] == (
+        "ANN MARIE"  # the same member may change the case
+    )
+    for refused in ["bob", " ", "x" * 41, "0123456789ab", None]:
+        body = {"name": refused}
+        assert app.client.patch(f"/api/members/{ann['id']}", body).status == 400, refused
+    assert app.client.patch(f"/api/members/{'0' * 12}", {"name": "Eve"}).status == 404
+    me = app.client.patch(f"/api/members/{_admin_id(app)}", {"name": "Sajjad"})
+    assert me.json == {"id": _admin_id(app), "name": "Sajjad", "admin": True}
+    assert [m["name"] for m in members.registry(app.root)] == ["Sajjad", "ANN MARIE", "Bob"]
+
+
 def test_the_admin_endpoints_answer_a_member_exactly_like_a_missing_route(app: App) -> None:
     ann = _add(app, "Ann")
     device = _login(app, ann["key"])

@@ -263,23 +263,49 @@ def add_member(root: Path, name: str) -> str:
     return str(new_member(root, name)["key"])
 
 
-def new_member(root: Path, name: object) -> Json:
-    """A new member with an empty space: its id, name and key (the key is shown once)."""
-    root = root.resolve()
+def _clean_name(name: object) -> str:
+    """A member's name with its spaces collapsed, refused unless 1 to NAME_MAX characters and
+    unlike a member id."""
     clean = " ".join(name.split()) if isinstance(name, str) else ""
     if not clean or len(clean) > NAME_MAX:
         raise ValueError(f"a name is 1 to {NAME_MAX} characters")
     if ID_NAME.fullmatch(clean.casefold()):
         raise ValueError("a name may not look like a member id (12 hex characters)")
+    return clean
+
+
+def _refuse_taken(members: list[Json], name: str, member_id: str | None = None) -> None:
+    """Names are unique ignoring case; the member member_id may keep its own."""
+    if any(str(m["name"]).casefold() == name.casefold() and m["id"] != member_id for m in members):
+        raise ValueError(f"there is already a member named {name!r}")
+
+
+def new_member(root: Path, name: object) -> Json:
+    """A new member with an empty space: its id, name and key (the key is shown once)."""
+    root = root.resolve()
+    clean = _clean_name(name)
     with _locked(root):
         members = _members(root)
-        if any(str(m["name"]).casefold() == clean.casefold() for m in members):
-            raise ValueError(f"there is already a member named {clean!r}")
+        _refuse_taken(members, clean)
         key = new_key()
         member = {"id": _new_id(), "name": clean, "admin": False, "keyHash": _hash(key)}
         (root / SPACES / str(member["id"]) / "inbox").mkdir(parents=True)  # ready for drops
         _atomic_write(root / REGISTRY, _dump({"members": [*members, member]}), PRIVATE)
         return {"id": member["id"], "name": clean, "key": key}
+
+
+def rename_member(root: Path, who: str, name: object) -> Json:
+    """Give the member (by id or name) a new name under the Add member rules; only the name
+    changes: key, sessions, space and stats stay. Returns the member's id, name and admin flag."""
+    root = root.resolve()
+    clean = _clean_name(name)
+    with _locked(root):
+        members = _members(root)
+        member = _find(members, who)
+        _refuse_taken(members, clean, str(member["id"]))
+        member["name"] = clean
+        _atomic_write(root / REGISTRY, _dump({"members": members}), PRIVATE)
+        return {"id": str(member["id"]), "name": clean, "admin": bool(member.get("admin"))}
 
 
 def replace_key(root: Path, who: str | None = None) -> str:

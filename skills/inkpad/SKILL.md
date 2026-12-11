@@ -42,7 +42,7 @@ cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, 
 cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space and Claude folder to data/trash
 ```
 
-The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
+The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `PATCH /api/members/<id>` `{"name": ...}` (rename: only the name changes, agent ADR 0040), `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
 
 Ask Claude limits (agent ADR 0035): a member who is not the admin gets 50 runs per Berlin day, and at most 10 runs go on at once on the server; past either, the ask answers 429 with the reason and starts nothing. A user who says Ask Claude refused is told which limit it was; nothing needs fixing on the server.
 
