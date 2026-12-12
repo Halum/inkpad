@@ -103,13 +103,15 @@ def spikes(mask: Image.Image, strokes: list[dict[str, Any]]) -> int:
 
 
 def dot_shape(mask: Image.Image) -> tuple[float, float]:
-    """(c) The ink's bounding box aspect (width / height) and the ink's share of the box."""
+    """(c) The ink's bounding box (pixels at least half ink) aspect, width / height, and the ink's
+    share of that box, summed by alpha."""
     ink = mask.point(lambda v: 255 if v >= INK else 0)
     box = ink.getbbox()
     assert box, "no ink"
     x0, y0, x1, y1 = box
-    count = _count(ink.crop(box))
-    return (x1 - x0) / (y1 - y0), count / ((x1 - x0) * (y1 - y0))
+    # Alpha-weighted, so an anti-aliased edge pixel counts for the part it covers.
+    covered = sum(v * n for v, n in enumerate(mask.crop(box).histogram())) / 255
+    return (x1 - x0) / (y1 - y0), covered / ((x1 - x0) * (y1 - y0))
 
 
 def jumped(live: Image.Image, final: Image.Image, points: list[list[float]]) -> int:

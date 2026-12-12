@@ -165,10 +165,12 @@ def test_mouse_zigzag_and_slow_curve_are_whole(browser: Browser, app: App) -> No
 
 
 def test_a_click_draws_a_round_dot(browser: Browser, app: App) -> None:
-    with device(browser, app, *WIDE, UNIT_DPR) as page:
+    # At DPR 3 the dot is about 37 backing pixels wide, so its anti-aliased edge is a small part
+    # of the box (at 17 px, Linux WebKit's edge put the share at 0.6975).
+    with device(browser, app, *WIDE, 3) as page:
         ink = Ink(page, app)
         sheet = app.new_sheet()
-        open_unit(ink, sheet)
+        ink.open_sheet(sheet)
         page.get_by_role("button", name="Thick", exact=True).click()
         page.evaluate(PEN_JS, [[[600, 800, 1]], "down"])  # a firm tap: a dot 17 units wide
         page.evaluate(PEN_JS, [[[600, 800, 1]], "up"])
