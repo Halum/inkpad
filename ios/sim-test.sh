@@ -25,6 +25,9 @@ PAGE=$(ls "$SPACE/sheets/$ID" | sed -n 's/\.ink\.json$//p;s/\.png$//p' | head -1
 cp tests/fixtures/silence.mp3 "$SPACE/sheets/$ID/audio-a00000000001.mp3"
 printf '{"items":[{"id":"a00000000001","page":"%s","x":300,"y":400}]}' "$PAGE" > "$SPACE/sheets/$ID/.tmp-audio.json"
 mv "$SPACE/sheets/$ID/.tmp-audio.json" "$SPACE/sheets/$ID/audio.json"
-export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID" TEST_RUNNER_INKPAD_DATA="$DATA" TEST_RUNNER_INKPAD_KEY="$KEY"
+# a recorder on the same page for the recorder test (#118), well below the audio bar
+printf '{"items":[{"id":"b00000000001","page":"%s","x":300,"y":700,"label":"Frage 1","lang":"de"}]}' "$PAGE" > "$SPACE/sheets/$ID/.tmp-recorders.json"
+mv "$SPACE/sheets/$ID/.tmp-recorders.json" "$SPACE/sheets/$ID/recorders.json"
+export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID" TEST_RUNNER_INKPAD_DATA="$DATA" TEST_RUNNER_INKPAD_KEY="$KEY" TEST_RUNNER_INKPAD_SPACE="$SPACE"
 xcodebuild test -project ios/InkPad.xcodeproj -scheme InkPadUITests -sdk iphonesimulator \
   -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO "$@"

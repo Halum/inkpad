@@ -1,0 +1,9 @@
+# The microphone in the iOS shell
+
+Status: agent decision, awaiting review. Spec: GitHub issue #113 (its "Review round 1 decisions", iOS shell), ticket #118. Builds on 0030 (the shell) and 0044 (the recorder panel).
+
+**Two pieces, both needed.** WebKit hides `navigator.mediaDevices` from an app whose Info.plist has no `NSMicrophoneUsageDescription`, so without the key the panel showed "Recording needs HTTPS" even on the simulator's `http://127.0.0.1`. With the key but without the `WKUIDelegate` method `webView(_:requestMediaCapturePermissionFor:initiatedByFrame:type:decisionHandler:)` the first Record press never started a recording in the simulator test. The shell answers `.grant` for a microphone request from its own origin (the same scheme, host and port check as its message handler and navigation policy) and `.deny` for anything else, a camera request included: the page only ever asks for the microphone, and the shell loads only its own origin. iOS asks the writer once per install, from the usage description; WebKit adds no question of its own.
+
+**The simulator records without asking.** The iPad simulator grants the microphone with no iOS alert and records the Mac's input, so the UI test does the whole round trip (Record, Stop, Submit, the recording file in the scratch server's sheet folder, Play my answer on the panel). It taps the iOS alert's Allow when one shows and passes when none does, so it holds on a real device's first run as well as on the simulator; it asserts that WebKit shows no alert of its own. The scratch server has no transcriber (no bwrap on the Mac), so the transcript ends failed; the test checks the upload, not the transcript, which the server's own tests cover (0042).
+
+Tests: `testRecorderRecordsAndTheRecordingReachesTheServer` in `ios/InkPadUITests/InkPadUITests.swift`, run by `ios/sim-test.sh`.
