@@ -953,8 +953,6 @@ function dropAudio(p) {
 const RECORD_LIMIT = 600; // s: a forgotten recorder stops itself at 10 minutes (the server refuses over 605 s)
 /** @type {Record<RecorderLang, string>} */
 const LANG_NAMES = { en: "English", de: "German" };
-/** @type {Record<string, string>} the extension the server stores for each type it accepts (agent ADR 0041) */
-const RECORDING_EXT = { "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg" };
 const LEAVE_TEXT = "A recording has not been sent and will be lost. Leave anyway?";
 /** @type {Set<string>} recorders on the open sheet with a take that has not reached the server (recording, stopped or failed) */
 const unsentTakes = new Set();
@@ -973,7 +971,7 @@ function recordFormat() {
 function buildRecorder(s, p, item) {
   const id = item.id;
   const now = () => s.recorders.find((r) => r.id === id) ?? item;
-  /** @type {"idle" | "recording" | "paused" | "stopped" | "sending"} */
+  /** @type {"idle" | "starting" | "recording" | "paused" | "stopping" | "stopped" | "sending"} */
   let mode = "idle";
   let lang = item.lang;
   /** @type {MediaRecorder | null} */
@@ -1017,12 +1015,12 @@ function buildRecorder(s, p, item) {
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) panel.addEventListener(type, (e) => e.stopPropagation());
 
   const playing = () => !player.paused && !player.ended;
-  const playToggle = (/** @type {string} */ what) => ctl((playing() ? "Pause " : "") + what, playing() ? "pause" : "play", () => {
+  const playToggle = (/** @type {string} */ play, /** @type {string} */ pause) => ctl(playing() ? pause : play, playing() ? "pause" : "play", () => {
     if (playing()) player.pause();
     else player.play().catch((err) => dlog("recorder play refused: " + String(err instanceof Error ? err.name : err)));
   });
   const showTime = () => {
-    if (mode === "recording" || mode === "paused" || mode === "sending") time.textContent = clock(seconds());
+    if (mode === "recording" || mode === "paused" || mode === "stopping" || mode === "sending") time.textContent = clock(seconds());
     else if (mode === "stopped") time.textContent = playing() || player.currentTime > 0 ? clock(player.currentTime) + " / " + clock(base) : clock(base);
     else if (now().recording?.file) time.textContent = clock(player.currentTime) + " / " + clock(now().recording?.seconds ?? player.duration);
     else time.textContent = "0:00";
@@ -1044,15 +1042,17 @@ function buildRecorder(s, p, item) {
     /** @type {(Node | string)[]} */
     let kids;
     if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") {
-      const why = navigator.mediaDevices ? "This browser cannot record" : "Recording needs HTTPS";
-      kids = [...(file ? [playToggle("Play my answer")] : []), h("span", { class: "note" }, why)];
-    } else if (mode === "idle") kids = [ctl("Record", "record", () => void start()), ...(file ? [playToggle("Play my answer")] : []), time, ...langs];
+      const why = navigator.mediaDevices ? "Recording is not supported in this browser" : "Recording needs HTTPS";
+      kids = [...(file ? [playToggle("Play my answer", "Pause my answer")] : []), h("span", { class: "note" }, why)];
+    } else if (mode === "idle") kids = [ctl("Record", "record", () => void start()), ...(file ? [playToggle("Play my answer", "Pause my answer")] : []), time, ...langs];
+    else if (mode === "starting") kids = [time, ...langs, h("span", { class: "note" }, "Asking for the microphone…")];
+    else if (mode === "stopping") kids = [time, ...langs, h("span", { class: "note" }, "Stopping…")];
     else if (mode === "recording") kids = [ctl("Pause recording", "pause", pause), ctl("Stop recording", "stop", stop), time, ...langs];
     else if (mode === "paused") kids = [ctl("Resume recording", "record", resume), ctl("Stop recording", "stop", stop), time, ...langs];
     else if (mode === "stopped") {
       const send = h("button", { type: "button", class: "submit" }, problem ? "Retry" : "Submit");
       send.addEventListener("click", () => void submit());
-      kids = [playToggle("Listen back"), ctl("Discard recording", "discard", discard), time, ...langs, send];
+      kids = [playToggle("Listen back", "Pause listening"), ctl("Discard recording", "discard", discard), time, ...langs, send];
     } else kids = [time, ...langs, h("span", { class: "note" }, "Sending…")];
     row.replaceChildren(...kids);
     showTime();
@@ -1083,17 +1083,27 @@ function buildRecorder(s, p, item) {
     stream = null;
   };
   async function start() {
+    if (mode !== "idle") return; // a second press while the microphone is asked
     problem = null;
+    mode = "starting";
+    render();
+    /** @type {MediaStream} */
+    let got;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true }); // the browser asks for the microphone here, at the first press
+      got = await navigator.mediaDevices.getUserMedia({ audio: true }); // the browser asks for the microphone here, at the first press
     } catch (err) {
       problem = "The microphone is not available (" + String(err instanceof Error ? err.name : err) + ").";
+      if (!dropped) mode = "idle";
       render();
       return;
     }
-    if (dropped || mode !== "idle") return release();
+    if (dropped || mode !== "starting") {
+      for (const t of got.getTracks()) t.stop();
+      return;
+    }
+    stream = got;
     const type = recordFormat();
-    const r = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const r = new MediaRecorder(got, type ? { mimeType: type } : undefined);
     /** @type {Blob[]} */
     const chunks = [];
     r.addEventListener("dataavailable", (e) => {
@@ -1135,7 +1145,7 @@ function buildRecorder(s, p, item) {
     if (!rec || rec.state === "inactive") return;
     base = seconds();
     clearInterval(ticker);
-    mode = "paused"; // until the recorder hands over the take
+    mode = "stopping"; // until the recorder hands over the take
     rec.stop();
     rec = null;
     render();
@@ -1155,6 +1165,8 @@ function buildRecorder(s, p, item) {
   }
   async function submit() {
     if (!take) return;
+    const before = now();
+    const known = before.state + " " + (before.recording?.recorded ?? ""); // what the panel knew before this upload
     const body = take;
     const type = (body.type.split(";")[0] ?? "").trim() || "audio/mp4";
     mode = "sending";
@@ -1168,7 +1180,10 @@ function buildRecorder(s, p, item) {
       reply = null;
     }
     if (dropped) return;
-    if (reply?.status === 401) location.reload();
+    if (reply?.status === 401) {
+      location.reload(); // the login lapsed: the login page, and the take is lost
+      return;
+    }
     if (!reply?.ok) {
       const why = reply ? /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error : null;
       const reason = reply === null ? "no connection" : typeof why === "string" ? why : "the server answered " + reply.status;
@@ -1181,8 +1196,12 @@ function buildRecorder(s, p, item) {
     forget();
     mode = "idle";
     const cur = now();
-    cur.state = "transcribing";
-    cur.recording = { file: "recording-" + id + "." + (RECORDING_EXT[type] ?? "m4a"), lang };
+    // The socket may already have told this recording's state (even its end): never step back over it. The file name
+    // comes with the next sheet reply, read when the socket names the new recording.
+    if (cur.state + " " + (cur.recording?.recorded ?? "") === known) {
+      cur.state = "transcribing";
+      delete cur.recording;
+    }
     render();
   }
   s.panels.set(id, render);

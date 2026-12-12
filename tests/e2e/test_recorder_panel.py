@@ -22,11 +22,13 @@ FAKE_MIC = """
   if (typeof MediaDevices === "undefined") return;
   MediaDevices.prototype.getUserMedia = async () => {
     window.micAsks = (window.micAsks || 0) + 1;
+    if (window.micDelay) await new Promise((r) => setTimeout(r, window.micDelay));
     const ctx = new AudioContext();
     const osc = ctx.createOscillator();
     const dest = ctx.createMediaStreamDestination();
     osc.connect(dest);
     osc.start();
+    (window.streams = window.streams || []).push(dest.stream);
     return dest.stream;
   };
 })();
@@ -55,6 +57,10 @@ def _open(page: Page, ink: Ink, sheet: dict[str, Any]) -> None:
     page.add_init_script(FAKE_MIC)
     ink.open_sheet(sheet)
     expect(page.locator(".recorder").first).to_be_visible()
+    # LEAD's ruling of 2026-12-12 (agent ADR 0044): a browser build without MediaRecorder (CI's
+    # Linux Playwright WebKit) cannot record; detected by capability, never by OS name.
+    if page.evaluate("typeof MediaRecorder === 'undefined'"):
+        pytest.skip("this browser build has no MediaRecorder")
 
 
 def _record(page: Page, seconds: float = 0.6) -> None:
@@ -140,6 +146,15 @@ def test_without_https_the_recorder_says_so(page: Page, app: App, ink: Ink) -> N
     expect(panel.get_by_role("button", name="Record")).to_have_count(0)
 
 
+def test_without_media_recorder_the_recorder_says_so(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    page.add_init_script("window.MediaRecorder = undefined")  # as on a build that lacks it
+    ink.open_sheet(sheet)
+    panel = page.locator(".recorder")
+    expect(panel).to_contain_text("Recording is not supported in this browser")
+    expect(panel.get_by_role("button", name="Record")).to_have_count(0)
+
+
 def test_discard_then_record_again_and_replay_after_a_reload(
     page: Page, app: App, ink: Ink
 ) -> None:
@@ -187,9 +202,9 @@ def test_staying_keeps_the_recording(page: Page, app: App, ink: Ink) -> None:
     sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
     _open(page, ink, sheet)
     _record(page)
-    page.evaluate("window.confirm = () => false")  # the writer presses Cancel
+    page.evaluate("window.confirm = () => { window.asked = true; return false; }")  # Cancel
     page.evaluate("location.hash = '#/'")
-    page.wait_for_timeout(300)
+    page.wait_for_function("() => window.asked === true")
     assert page.evaluate("location.hash") == f"#/sheet/{sheet['id']}"
     expect(page.locator(".recorder").get_by_role("button", name="Submit")).to_be_visible()
 
@@ -235,3 +250,55 @@ def test_a_read_only_public_sheet_shows_no_recorder(browser: Browser, app: App) 
         assert ann.locator(".recorder").count() == 0
     finally:
         context.close()
+
+
+def test_two_record_presses_while_the_microphone_is_asked_leave_it_off_after_stop(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    page.evaluate("window.micDelay = 400")
+    # a double tap lands while the browser still answers the microphone ask
+    page.evaluate(
+        "() => { const b = document.querySelector('.recorder button[aria-label=Record]');"
+        " b.click(); b.click(); }"
+    )
+    panel = page.locator(".recorder")
+    expect(panel.get_by_role("button", name="Stop recording")).to_be_visible()
+    page.wait_for_timeout(600)
+    panel.get_by_role("button", name="Stop recording").click()
+    expect(panel.get_by_role("button", name="Submit")).to_be_visible()
+    states = page.evaluate("window.streams.flatMap((s) => s.getTracks().map((t) => t.readyState))")
+    assert states
+    assert set(states) == {"ended"}
+
+
+# The upload's reply reaches the page only after the socket told the transcript's end.
+LATE_REPLY = """
+(() => {
+  const send = window.fetch;
+  window.fetch = async (...args) => {
+    const reply = await send(...args);
+    if (String(args[0]).includes("/recording?")) {
+      await new Promise((r) => setTimeout(r, 2500));
+      window.uploadReplied = true;
+    }
+    return reply;
+  };
+})();
+"""
+
+
+@pytest.mark.parametrize("app", ["fail"], indirect=True)
+def test_a_late_upload_reply_does_not_hide_the_transcripts_end(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    page.add_init_script(LATE_REPLY)
+    _open(page, ink, sheet)
+    _record(page)
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Submit").click()
+    expect(panel.locator(".transcript")).to_contain_text("Transcription failed", timeout=15000)
+    page.wait_for_function("() => window.uploadReplied === true")
+    expect(panel.locator(".transcript")).to_contain_text("Transcription failed")
