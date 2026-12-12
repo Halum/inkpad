@@ -19,7 +19,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
-- Ask Claude: a button per page and one per sheet starts a check on the server (any logged-in device may ask), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page
+- Ask Claude: a button per page and one per sheet starts a check on the server (any logged-in device may ask), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page. A check also grades spoken answers from their machine transcripts (grammar, vocabulary, the task; never pronunciation)
 - Audio for listening practice: a small player placed anywhere on a page, with play, pause, skip 5 seconds and stop
 - Speaking practice: recorders placed next to questions; record (pause, resume, stop, up to 10 minutes), pick EN or DE, listen back, then submit; the server transcribes it on its own machine and the transcript appears under the recorder on every open device, for Ask Claude to grade (recording needs HTTPS)
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
