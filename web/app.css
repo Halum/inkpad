@@ -184,6 +184,15 @@ body.text-mode .page canvas { cursor: text; }
 .audio-bar.labelled { --bar-h: 82px; }
 .audio-bar .label { height: 22px; line-height: 22px; padding: 0 var(--s1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-small); color: var(--muted); }
 .audio-bar .row { display: flex; align-items: center; gap: var(--s1); }
+.recorder { --bar-w: 340px; }
+.recorder .row .note { flex: 1; min-width: 0; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recorder .lang { font: 600 var(--fs-small) / 1 inherit; }
+.recorder .lang[aria-pressed="true"] { background: var(--text); color: #fff; }
+.recorder .submit { min-height: var(--touch); padding: 0 var(--s2); font-weight: 600; }
+.recorder button[aria-label="Record"] svg, .recorder button[aria-label="Resume recording"] svg { fill: var(--danger); stroke: var(--danger); }
+.recorder .transcript { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 120px; overflow-y: auto; box-sizing: border-box; padding: var(--s1) var(--s2); background: rgba(255, 255, 255, .94); border: 1px solid var(--hair); border-radius: var(--radius); font-size: var(--fs-small); white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-y; -webkit-user-select: text; user-select: text; }
+.recorder .transcript:empty { display: none; }
+.recorder .transcript.failed { color: var(--danger); }
 .audio-bar .time { flex: 1; min-width: 0; text-align: center; font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--muted); font-size: var(--fs-meta); padding: var(--s2) var(--s3); border-top: 1px solid #e3e6ec; background: #f6f7f9; }
 

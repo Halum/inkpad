@@ -1,0 +1,237 @@
+"""The recorder panel: record a spoken answer, submit it, read its transcript (spec #113, #117)."""
+
+import json
+import sys
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from playwright.sync_api import Browser, Page, expect
+
+from inkpad.members import add_member
+from tests.conftest import FIXTURES, App
+from tests.e2e.conftest import AXE, Ink
+
+R1, R2 = "b00000000001", "b00000000002"
+OK_TRANSCRIBER = [sys.executable, str(FIXTURES / "fake_transcriber.py"), "ok", "-"]
+
+# A silent fake microphone for both engines: getUserMedia answers with an oscillator's stream
+# that goes to the recorder only, never to the speakers (the suite stays silent).
+FAKE_MIC = """
+(() => {
+  if (typeof MediaDevices === "undefined") return;
+  MediaDevices.prototype.getUserMedia = async () => {
+    window.micAsks = (window.micAsks || 0) + 1;
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const dest = ctx.createMediaStreamDestination();
+    osc.connect(dest);
+    osc.start();
+    return dest.stream;
+  };
+})();
+"""
+
+
+@pytest.fixture
+def app(start: Callable[..., App], request: pytest.FixtureRequest) -> App:
+    mode = getattr(
+        request, "param", "ok"
+    )  # the fake transcriber's mode, set by indirect parametrize
+    return start(transcribe_command=[*OK_TRANSCRIBER[:2], mode, "-"])
+
+
+def _sheet(app: App, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """A one page sheet with these recorders (page index 0 unless given)."""
+    sheet = app.new_sheet()
+    folder = app.data / "sheets" / sheet["id"]
+    rows = [{"page": sheet["pages"][0]["id"], **item} for item in items]
+    (folder / ".tmp-recorders.json").write_text(json.dumps({"items": rows}))
+    (folder / ".tmp-recorders.json").replace(folder / "recorders.json")
+    return sheet
+
+
+def _open(page: Page, ink: Ink, sheet: dict[str, Any]) -> None:
+    page.add_init_script(FAKE_MIC)
+    ink.open_sheet(sheet)
+    expect(page.locator(".recorder").first).to_be_visible()
+
+
+def _record(page: Page, seconds: float = 0.6) -> None:
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Record").click()
+    expect(panel.get_by_role("button", name="Stop recording")).to_be_visible()
+    page.wait_for_timeout(int(seconds * 1000))
+    panel.get_by_role("button", name="Stop recording").click()
+    expect(panel.get_by_role("button", name="Submit")).to_be_visible()
+
+
+def test_record_pause_resume_stop_toggle_listen_and_submit(
+    page: Page, app: App, ink: Ink, other: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "label": "Frage 3", "lang": "de"}])
+    other.open_sheet(sheet)
+    _open(page, ink, sheet)
+    panel = page.locator(".recorder")
+    expect(panel.locator(".label")).to_have_text("Frage 3")
+    expect(panel.get_by_role("button", name="German")).to_have_attribute("aria-pressed", "true")
+    expect(panel.get_by_role("button", name="Submit")).to_have_count(0)  # only once stopped
+    assert page.evaluate("window.micAsks || 0") == 0  # permission only at the first press
+
+    panel.get_by_role("button", name="Record").click()
+    expect(panel.get_by_role("button", name="Pause recording")).to_be_visible()
+    expect(panel.locator(".time")).not_to_have_text("0:00", timeout=3000)
+    panel.get_by_role("button", name="Pause recording").click()
+    paused = panel.locator(".time").text_content()
+    page.wait_for_timeout(1200)
+    expect(panel.locator(".time")).to_have_text(paused or "")  # paused time does not count
+    panel.get_by_role("button", name="Resume recording").click()
+    page.wait_for_timeout(300)
+    expect(panel.get_by_role("button", name="Submit")).to_have_count(0)
+    panel.get_by_role("button", name="Stop recording").click()
+
+    panel.get_by_role("button", name="English").click()
+    expect(panel.get_by_role("button", name="English")).to_have_attribute("aria-pressed", "true")
+    expect(panel.get_by_role("button", name="German")).to_have_attribute("aria-pressed", "false")
+    panel.get_by_role("button", name="Listen back").click()
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('.recorder audio')].some((a) => a.currentTime > 0)"
+    )
+    panel.get_by_role("button", name="Submit").click()
+
+    # the fake transcriber answers " <lang> <size> bytes ": English was spoken
+    expect(panel.locator(".transcript")).to_contain_text("en ", timeout=15000)
+    expect(panel.locator(".transcript")).to_contain_text("bytes")
+    expect(other.page.locator(".recorder .transcript")).to_contain_text("bytes", timeout=15000)
+    folder = app.data / "sheets" / sheet["id"]
+    assert (folder / f"recording-{R1}.m4a").exists()  # audio/mp4 preferred
+    transcript = json.loads((folder / f"transcript-{R1}.json").read_text())
+    assert transcript["lang"] == "en"
+    assert transcript["state"] == "done"
+
+
+def test_a_failed_upload_keeps_the_recording_with_retry(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    _record(page)
+    route = "**/recorders/*/recording*"
+    page.route(route, lambda r: r.abort())
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Submit").click()
+    expect(panel.locator(".transcript")).to_contain_text("Not sent")
+    expect(panel.get_by_role("button", name="Listen back")).to_be_visible()  # still on the device
+    folder = app.data / "sheets" / sheet["id"]
+    assert not list(folder.glob("recording-*"))
+    page.unroute(route)
+    panel.get_by_role("button", name="Retry").click()
+    expect(panel.locator(".transcript")).to_contain_text("bytes", timeout=15000)
+    assert (folder / f"recording-{R1}.m4a").exists()
+
+
+def test_without_https_the_recorder_says_so(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "label": "Frage 1"}])
+    # plain http on a LAN address has no navigator.mediaDevices
+    page.add_init_script(
+        "Object.defineProperty(Navigator.prototype, 'mediaDevices', { get: () => undefined })"
+    )
+    ink.open_sheet(sheet)
+    panel = page.locator(".recorder")
+    expect(panel).to_contain_text("Recording needs HTTPS")
+    expect(panel.get_by_role("button", name="Record")).to_have_count(0)
+
+
+def test_discard_then_record_again_and_replay_after_a_reload(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "lang": "en"}])
+    _open(page, ink, sheet)
+    panel = page.locator(".recorder")
+    expect(panel.get_by_role("button", name="English")).to_have_attribute("aria-pressed", "true")
+    _record(page)
+    panel.get_by_role("button", name="Discard recording").click()
+    expect(panel.get_by_role("button", name="Record")).to_be_visible()
+    expect(panel.get_by_role("button", name="Submit")).to_have_count(0)
+    _record(page)
+    panel.get_by_role("button", name="Submit").click()
+    expect(panel.locator(".transcript")).to_contain_text("en ", timeout=15000)
+    page.reload()
+    page.wait_for_selector(".page[data-ink='loaded'] canvas")
+    expect(panel.locator(".transcript")).to_contain_text("bytes")  # from the sheet reply
+    panel.get_by_role("button", name="Play my answer").click()
+    page.wait_for_function("() => document.querySelector('.recorder audio').currentTime > 0")
+
+
+@pytest.mark.parametrize("app", ["fail"], indirect=True)
+def test_a_failed_transcription_shows_its_reason(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    _record(page)
+    page.locator(".recorder").get_by_role("button", name="Submit").click()
+    expect(page.locator(".recorder .transcript")).to_contain_text(
+        "Transcription failed", timeout=15000
+    )
+
+
+def test_leaving_with_an_unsent_recording_asks_first(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    _record(page)
+    asked: list[str] = []
+    page.on("dialog", lambda d: asked.append(d.message))  # the page fixture accepts it: leave
+    page.evaluate("location.hash = '#/'")
+    expect(page.locator(".recorder")).to_have_count(0)
+    assert asked == ["A recording has not been sent and will be lost. Leave anyway?"]
+
+
+def test_staying_keeps_the_recording(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    _record(page)
+    page.evaluate("window.confirm = () => false")  # the writer presses Cancel
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_timeout(300)
+    assert page.evaluate("location.hash") == f"#/sheet/{sheet['id']}"
+    expect(page.locator(".recorder").get_by_role("button", name="Submit")).to_be_visible()
+
+
+def test_recording_stops_by_itself_at_ten_minutes(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    page.clock.install()
+    _open(page, ink, sheet)
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Record").click()
+    expect(panel.get_by_role("button", name="Stop recording")).to_be_visible()
+    page.clock.run_for("09:59")
+    expect(panel.get_by_role("button", name="Stop recording")).to_be_visible()
+    page.clock.run_for(2000)
+    expect(panel.get_by_role("button", name="Submit")).to_be_visible()
+    expect(panel.locator(".time")).to_have_text("10:00")
+
+
+def test_axe_finds_no_serious_violations_on_the_recorder(page: Page, app: App, ink: Ink) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "label": "Frage 1"}])
+    _open(page, ink, sheet)
+    _record(page)
+    page.add_script_tag(path=str(AXE))
+    result = page.evaluate("axe.run(document.querySelector('.recorder')).then(r => r.violations)")
+    serious = [v["id"] for v in result if v["impact"] in ("serious", "critical")]
+    assert serious == []
+
+
+def test_a_read_only_public_sheet_shows_no_recorder(browser: Browser, app: App) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "label": "Frage 1"}])
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    key = add_member(app.root, "Ann")
+    context = browser.new_context(base_url=f"http://127.0.0.1:{app.port}")
+    try:
+        ann = context.new_page()
+        ann.goto("/")
+        ann.get_by_label("Member key").fill(key)
+        ann.get_by_role("button", name="Log in").click()
+        expect(ann.get_by_role("button", name="New sheet")).to_be_visible()
+        ann.goto(f"/#/sheet/{sheet['id']}")
+        expect(ann.get_by_role("button", name="Copy to my sheets")).to_be_visible()
+        expect(ann.locator(".page")).to_have_count(1)
+        assert ann.locator(".recorder").count() == 0
+    finally:
+        context.close()

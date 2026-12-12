@@ -64,6 +64,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLImageElement | null} img
  * @property {HTMLElement | null} caption
  * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
+ * @property {(() => void)[]} recorders what lets go of this page's recorder panels (their recording and microphone)
  */
 /**
  * @typedef {object} Session
@@ -71,6 +72,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
  * @property {AudioItem[]} audio the sheet's placed audio items from the sheet reply (agent ADR 0027)
+ * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
+ * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -91,7 +94,11 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, background: string | null }} PageReply */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, file: string }} AudioItem */
 /** @typedef {{ page: string, y: number }} Position */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
+/** @typedef {"de" | "en"} RecorderLang */
+/** @typedef {{ file: string, lang?: RecorderLang, recorded?: string, seconds?: number, text?: string, error?: string }} Recording */
+/** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, lang: RecorderLang, state: "none" | "transcribing" | "done" | "failed", recording?: Recording }} RecorderItem */
+/** @typedef {{ id: string, state: RecorderItem["state"], recorded?: string, text?: string, error?: string, seconds?: number }} RecorderMsg */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string, public?: boolean }} FolderRow */
 /** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
@@ -476,6 +483,8 @@ const ICONS = {
   stop: ["M7 7h10v10H7z"],
   back: ["M11 7l-5 5 5 5M18 7l-5 5 5 5"],
   forward: ["M13 7l5 5-5 5M6 7l5 5-5 5"],
+  record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
+  discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -935,6 +944,278 @@ function dropAudio(p) {
     if (playingAudio === audio) playingAudio = null;
   }
   p.audio = [];
+  for (const drop of p.recorders) drop(); // stops a recording and lets go of the microphone
+  p.recorders = [];
+}
+
+// ------------------------------------------------------------------ recorder panel (spec #113, ticket #117)
+
+const RECORD_LIMIT = 600; // s: a forgotten recorder stops itself at 10 minutes (the server refuses over 605 s)
+/** @type {Record<RecorderLang, string>} */
+const LANG_NAMES = { en: "English", de: "German" };
+/** @type {Record<string, string>} the extension the server stores for each type it accepts (agent ADR 0041) */
+const RECORDING_EXT = { "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg" };
+const LEAVE_TEXT = "A recording has not been sent and will be lost. Leave anyway?";
+/** @type {Set<string>} recorders on the open sheet with a take that has not reached the server (recording, stopped or failed) */
+const unsentTakes = new Set();
+
+/** audio/mp4 when the browser can record it (so a laptop's recording replays on the iPad), else the first it can. */
+function recordFormat() {
+  return ["audio/mp4", "audio/webm", "audio/ogg"].find((t) => MediaRecorder.isTypeSupported(t)) ?? "";
+}
+
+/**
+ * One recorder's panel at (x, y) in page units, in the audio bar's style (it is an .audio-bar, so the page treats it as a
+ * control): record, pause/resume, stop, time and the EN | DE toggle; once stopped, listen back, discard and Submit; the
+ * transcript box under it. Text only through textContent.
+ * @param {Session} s @param {PageState} p @param {RecorderItem} item
+ */
+function buildRecorder(s, p, item) {
+  const id = item.id;
+  const now = () => s.recorders.find((r) => r.id === id) ?? item;
+  /** @type {"idle" | "recording" | "paused" | "stopped" | "sending"} */
+  let mode = "idle";
+  let lang = item.lang;
+  /** @type {MediaRecorder | null} */
+  let rec = null;
+  /** @type {MediaStream | null} */
+  let stream = null;
+  /** @type {Blob | null} */
+  let take = null;
+  let takeUrl = "";
+  let base = 0; // seconds recorded before the current run
+  let startedAt = 0;
+  let ticker = 0;
+  let dropped = false;
+  /** @type {string | null} why the last upload or microphone ask failed, shown in the transcript box */
+  let problem = null;
+  const seconds = () => base + (mode === "recording" ? (performance.now() - startedAt) / 1000 : 0);
+
+  const player = new Audio();
+  player.preload = "metadata";
+  p.audio.push(player); // dropAudio pauses it and lets go of its source
+  const ctl = (/** @type {string} */ label, /** @type {string} */ iconName, /** @type {() => void} */ act) => {
+    const b = h("button", { type: "button", class: "icon", "aria-label": label, title: label }, icon(iconName));
+    b.addEventListener("click", act);
+    return b;
+  };
+  const time = h("span", { class: "time" }, "0:00");
+  const langs = /** @type {RecorderLang[]} */ (["en", "de"]).map((code) => {
+    // Visible text starts the name (axe label-content-name-mismatch): "EN, English".
+    const b = h("button", { type: "button", class: "icon lang", "aria-label": code.toUpperCase() + ", " + LANG_NAMES[code], "aria-pressed": "false", "data-lang": code }, code.toUpperCase());
+    b.addEventListener("click", () => {
+      lang = code;
+      render();
+    });
+    return b;
+  });
+  const row = h("div", { class: "row" });
+  const transcript = h("div", { class: "transcript", "aria-live": "polite" });
+  const panel = h("div", { class: "audio-bar recorder" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Recorder", style: "--x:" + item.x + ";--y:" + item.y });
+  if (item.label) panel.append(h("span", { class: "label" }, item.label)); // textContent, never markup
+  panel.append(row, transcript, player);
+  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) panel.addEventListener(type, (e) => e.stopPropagation());
+
+  const playing = () => !player.paused && !player.ended;
+  const playToggle = (/** @type {string} */ what) => ctl((playing() ? "Pause " : "") + what, playing() ? "pause" : "play", () => {
+    if (playing()) player.pause();
+    else player.play().catch((err) => dlog("recorder play refused: " + String(err instanceof Error ? err.name : err)));
+  });
+  const showTime = () => {
+    if (mode === "recording" || mode === "paused" || mode === "sending") time.textContent = clock(seconds());
+    else if (mode === "stopped") time.textContent = playing() || player.currentTime > 0 ? clock(player.currentTime) + " / " + clock(base) : clock(base);
+    else if (now().recording?.file) time.textContent = clock(player.currentTime) + " / " + clock(now().recording?.seconds ?? player.duration);
+    else time.textContent = "0:00";
+  };
+  const want = (/** @type {string} */ src) => {
+    if (player.getAttribute("src") === src) return;
+    player.pause();
+    if (src) player.src = src;
+    else player.removeAttribute("src");
+  };
+  function render() {
+    const cur = now();
+    const file = cur.recording?.file;
+    want(mode === "stopped" ? takeUrl : file ? "/files/" + p.sheetId + "/" + file + "?v=" + encodeURIComponent(cur.recording?.recorded ?? "") : "");
+    for (const b of langs) {
+      b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+      b.disabled = mode === "sending";
+    }
+    /** @type {(Node | string)[]} */
+    let kids;
+    if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") {
+      const why = navigator.mediaDevices ? "This browser cannot record" : "Recording needs HTTPS";
+      kids = [...(file ? [playToggle("Play my answer")] : []), h("span", { class: "note" }, why)];
+    } else if (mode === "idle") kids = [ctl("Record", "record", () => void start()), ...(file ? [playToggle("Play my answer")] : []), time, ...langs];
+    else if (mode === "recording") kids = [ctl("Pause recording", "pause", pause), ctl("Stop recording", "stop", stop), time, ...langs];
+    else if (mode === "paused") kids = [ctl("Resume recording", "record", resume), ctl("Stop recording", "stop", stop), time, ...langs];
+    else if (mode === "stopped") {
+      const send = h("button", { type: "button", class: "submit" }, problem ? "Retry" : "Submit");
+      send.addEventListener("click", () => void submit());
+      kids = [playToggle("Listen back"), ctl("Discard recording", "discard", discard), time, ...langs, send];
+    } else kids = [time, ...langs, h("span", { class: "note" }, "Sending…")];
+    row.replaceChildren(...kids);
+    showTime();
+    transcript.className = "transcript";
+    if (problem) {
+      transcript.classList.add("failed");
+      transcript.textContent = problem;
+    } else if (cur.state === "transcribing") transcript.textContent = "Transcribing…";
+    else if (cur.state === "done") transcript.textContent = cur.recording?.text?.trim() || "No words were heard.";
+    else if (cur.state === "failed") {
+      transcript.classList.add("failed");
+      transcript.textContent = "Transcription failed: " + (cur.recording?.error ?? "unknown error") + ". Record again.";
+    } else transcript.textContent = "";
+  }
+  for (const type of ["play", "pause", "ended", "emptied"]) player.addEventListener(type, render);
+  for (const type of ["timeupdate", "loadedmetadata", "durationchange"]) player.addEventListener(type, showTime);
+  player.addEventListener("play", () => {
+    if (playingAudio && playingAudio !== player) playingAudio.pause();
+    playingAudio = player;
+  });
+
+  const tick = () => {
+    showTime();
+    if (mode === "recording" && seconds() >= RECORD_LIMIT) stop();
+  };
+  const release = () => {
+    for (const t of stream?.getTracks() ?? []) t.stop();
+    stream = null;
+  };
+  async function start() {
+    problem = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true }); // the browser asks for the microphone here, at the first press
+    } catch (err) {
+      problem = "The microphone is not available (" + String(err instanceof Error ? err.name : err) + ").";
+      render();
+      return;
+    }
+    if (dropped || mode !== "idle") return release();
+    const type = recordFormat();
+    const r = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    /** @type {Blob[]} */
+    const chunks = [];
+    r.addEventListener("dataavailable", (e) => {
+      if (e.data.size) chunks.push(e.data);
+    });
+    r.addEventListener("stop", () => {
+      release();
+      if (dropped) return;
+      take = new Blob(chunks, { type: r.mimeType || type });
+      takeUrl = URL.createObjectURL(take);
+      mode = "stopped";
+      render();
+    });
+    rec = r;
+    r.start();
+    base = 0;
+    startedAt = performance.now();
+    mode = "recording";
+    unsentTakes.add(id);
+    ticker = window.setInterval(tick, 250);
+    dlog("recorder " + id + " recording " + (r.mimeType || type));
+    render();
+  }
+  function pause() {
+    if (rec?.state !== "recording") return;
+    base = seconds();
+    rec.pause();
+    mode = "paused";
+    render();
+  }
+  function resume() {
+    if (rec?.state !== "paused") return;
+    rec.resume();
+    startedAt = performance.now();
+    mode = "recording";
+    render();
+  }
+  function stop() {
+    if (!rec || rec.state === "inactive") return;
+    base = seconds();
+    clearInterval(ticker);
+    mode = "paused"; // until the recorder hands over the take
+    rec.stop();
+    rec = null;
+    render();
+  }
+  function forget() {
+    if (takeUrl) URL.revokeObjectURL(takeUrl);
+    take = null;
+    takeUrl = "";
+    base = 0;
+    problem = null;
+    unsentTakes.delete(id);
+  }
+  function discard() {
+    forget();
+    mode = "idle";
+    render();
+  }
+  async function submit() {
+    if (!take) return;
+    const body = take;
+    const type = (body.type.split(";")[0] ?? "").trim() || "audio/mp4";
+    mode = "sending";
+    problem = null;
+    render();
+    /** @type {Response | null} */
+    let reply = null;
+    try {
+      reply = await fetch("/api/sheets/" + p.sheetId + "/recorders/" + id + "/recording?lang=" + lang, { method: "POST", headers: { "Content-Type": type }, body });
+    } catch {
+      reply = null;
+    }
+    if (dropped) return;
+    if (reply?.status === 401) location.reload();
+    if (!reply?.ok) {
+      const why = reply ? /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error : null;
+      const reason = reply === null ? "no connection" : typeof why === "string" ? why : "the server answered " + reply.status;
+      problem = "Not sent: " + reason + ". The recording is kept on this device: press Retry.";
+      dlog("recorder " + id + " upload failed: " + reason);
+      mode = "stopped";
+      render();
+      return;
+    }
+    forget();
+    mode = "idle";
+    const cur = now();
+    cur.state = "transcribing";
+    cur.recording = { file: "recording-" + id + "." + (RECORDING_EXT[type] ?? "m4a"), lang };
+    render();
+  }
+  s.panels.set(id, render);
+  p.recorders.push(() => {
+    dropped = true;
+    clearInterval(ticker);
+    if (rec && rec.state !== "inactive") rec.stop();
+    rec = null;
+    release();
+    forget();
+    if (s.panels.get(id) === render) s.panels.delete(id);
+  });
+  render();
+  return panel;
+}
+
+/**
+ * A recorder's transcript changed (the socket's recorder message): show it at once; a new recording also reads the
+ * sheet again for its file name. @param {Session} s @param {RecorderMsg} msg
+ */
+function onRecorder(s, msg) {
+  const item = s.recorders.find((r) => r.id === msg.id);
+  if (!item) return;
+  const fresh = item.recording?.recorded !== msg.recorded;
+  item.state = msg.state;
+  item.recording = { file: item.recording?.file ?? "", lang: item.recording?.lang, recorded: msg.recorded, seconds: msg.seconds, text: msg.text, error: msg.error };
+  s.panels.get(msg.id)?.();
+  if (!fresh) return;
+  api("GET", "/api/sheets/" + s.id).then((reply) => {
+    if (current !== s) return;
+    s.recorders = /** @type {SheetReply} */ (reply).recorders ?? [];
+    for (const show of s.panels.values()) show();
+  }).catch(() => {}); // the next sheet reply brings it
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2164,6 +2445,7 @@ function addPageEl(s, p, list, prev) {
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
+  for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
   if (prev) prev.after(slot);
@@ -2270,7 +2552,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [],
+    audio: [], recorders: [],
   };
 }
 
@@ -2474,7 +2756,7 @@ function liveSocket(s) {
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -2517,6 +2799,8 @@ function liveSocket(s) {
       showCount(Number(msg.count));
     } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
       applyPages(s, msg.pages);
+    } else if (msg.type === "recorder" && typeof msg.id === "string" && typeof msg.state === "string") {
+      onRecorder(s, /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
@@ -2587,7 +2871,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };
@@ -3391,6 +3675,10 @@ async function showMembers(token) {
 // ---------------------------------------------------------------------- router
 
 function navigate() {
+  if (current && unsentTakes.size && location.hash !== "#/sheet/" + current.id && !confirm(LEAVE_TEXT)) {
+    history.replaceState(null, "", "#/sheet/" + current.id); // stay: no hashchange, nothing reloads
+    return;
+  }
   const token = ++route;
   refusalUp = false; // a refusal belongs to the sheet it was asked on
   setAgent("idle"); // the next sheet's socket tells its own state
@@ -3428,4 +3716,7 @@ function navigate() {
 migrateV1();
 refreshStatus();
 window.addEventListener("hashchange", navigate);
+window.addEventListener("beforeunload", (e) => {
+  if (unsentTakes.size) e.preventDefault(); // the browser asks before a reload or close loses a recording
+});
 navigate();
