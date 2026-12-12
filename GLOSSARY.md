@@ -65,6 +65,9 @@ One typed answer on a page: a single line of text at a spot, in one pen colour a
 **Provisional stroke**:
 A stroke another device is still writing, drawn from its live draw messages until the saved stroke arrives; the eraser ignores it and it is dropped after a few seconds without the saved stroke. _Avoid_: Ghost stroke
 
+**Wet overlay**:
+The one canvas over the page being written on that shows ink not yet settled there: the stroke being written and provisional strokes. Ink leaves it for the page at pen-up or when the saved stroke arrives. _Avoid_: Preview layer, live canvas
+
 **Scratch-out**:
 A zigzag written back and forth over ink without lifting the Pencil; the strokes it covers are erased and the zigzag itself is not kept. One Undo brings them all back. Can be switched off per device. _Avoid_: Scribble, cross-out
 

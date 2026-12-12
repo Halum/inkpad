@@ -181,7 +181,7 @@ def test_resize_keeps_provisional_strokes_and_the_text_being_typed(
     pen(other, "down")
     shows(ink, STROKE[3])
     page.get_by_role("button", name="Text").click()
-    box = page.locator(".page canvas").bounding_box()
+    box = page.locator(".page canvas").first.bounding_box()
     assert box
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     page.get_by_label("Typed answer").fill("Hallo")
