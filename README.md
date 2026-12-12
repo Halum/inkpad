@@ -19,12 +19,13 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
-- Ask Claude: a button per page and one per sheet starts a check on the server (any logged-in device may ask), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page
+- Ask Claude: a button per page and one per sheet starts a check on the server (any logged-in device may ask), and the marks appear on every device while a soft glow shows Claude is working. Ask it to make a sheet's pages from a note, or to update them, and its answer shows in a panel at the bottom of the page. A check also grades spoken answers from their machine transcripts (grammar, vocabulary, the task; never pronunciation)
 - Audio for listening practice: a small player placed anywhere on a page, with play, pause, skip 5 seconds and stop
+- Speaking practice: recorders placed next to questions; record (pause, resume, stop, up to 10 minutes), pick EN or DE, listen back, then submit; the server transcribes it on its own machine and the transcript appears under the recorder on every open device, for Ask Claude to grade (recording needs HTTPS)
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
 - Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
 - A debug log for Pencil trouble: it records pen and touch input on the page, and a Flag button saves the last 30 seconds to the server. While debug is on, two switches turn the palm guard off and let one finger scroll from script, for testing
-- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom; still a spike and may change
+- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom, and recorders work in it (iOS asks for the microphone once); still a spike and may change
 - Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
 
 ## How it fits together
@@ -63,6 +64,9 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
 | `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The default runs inside bubblewrap and logs in with `CLAUDE_CODE_OAUTH_TOKEN` from `.env` (from `claude setup-token`); a custom command is not walled |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
+| `INKPAD_TRANSCRIBE_MODEL` | `models/faster-whisper-small` | the Whisper small model folder recordings are transcribed with (download once, see [docs/deploy.md](docs/deploy.md)) |
+| `INKPAD_TRANSCRIBE_TIMEOUT` | 900 | seconds before a transcription is stopped |
+| `INKPAD_TRANSCRIBE_COMMAND` | faster-whisper inside bubblewrap | the transcriber; the language and the recording's path are appended and it prints `{"text", "seconds"}`; a custom command is not walled |
 | `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
 | `INKPAD_MEMBER_SHEETS` | 300 | most sheets in a member's space |
 | `INKPAD_MEMBER_FOLDERS` | 100 | most folders in a member's space |

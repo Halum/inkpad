@@ -16,7 +16,7 @@ from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
 from inkpad.members import Members, Spaces
-from inkpad.server import host_allowed, host_only, session_token
+from inkpad.server import host_allowed, origin_ok, session_token
 from inkpad.store import (
     ID_RE,
     InvalidError,
@@ -146,6 +146,7 @@ class LiveServer:
         self.spaces = spaces
         self.members = members
         spaces.listener = self._agent_changed
+        spaces.recorder_listener = self._recorder_changed
         self.allowed = allowed
         self.http_port = http_port  # the page's own port, for the Origin check
         self._hub: dict[Room, set[Subscriber]] = {}
@@ -194,20 +195,7 @@ class LiveServer:
 
     def _origin_ok(self, origin: str, host: str) -> bool:
         """Only the page's own origin may write ink: http://<host>:<port> or https://<name>."""
-        parts = urlsplit(origin)
-        origin_host = host_only(parts.netloc)
-        try:
-            port = parts.port
-        except ValueError:
-            return False
-        if origin_host is None:
-            return False
-        if parts.scheme == "https":  # behind tailscale serve on 443, always a listed name
-            return port in (None, 443) and origin_host in self.allowed
-        # Unlike Host, an IP-literal Origin passes only when it is the address the page itself
-        # used, so a page served from any other IP cannot connect.
-        same_host = origin_host in self.allowed or origin_host == host_only(host)
-        return parts.scheme == "http" and port == self.http_port and same_host
+        return origin_ok(origin, host, self.allowed, self.http_port)
 
     @staticmethod
     def _stamp(store: Store, sheet_id: str, name: str = "marks.json") -> Stamp:
@@ -270,9 +258,15 @@ class LiveServer:
 
     def _agent_changed(self, member: str, sheet_id: str, state: str, reply: Json | None) -> None:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
-        text = self._agent_message(state, reply)
+        self._broadcast(Room(member, sheet_id), self._agent_message(state, reply))
+
+    def _recorder_changed(self, member: str, sheet_id: str, message: Json) -> None:
+        """Tell every device of the member on the sheet a recorder's transcript state."""
+        self._broadcast(Room(member, sheet_id), json.dumps(message))
+
+    def _broadcast(self, room: Room, text: str) -> None:
         with self._hub_lock:
-            for sub in self._hub.get(Room(member, sheet_id), ()):
+            for sub in self._hub.get(room, ()):
                 sub.put(text)
 
     def _announce(self, room: Room) -> None:

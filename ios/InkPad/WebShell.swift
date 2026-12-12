@@ -152,6 +152,13 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         present(alert)
     }
 
+    // The recorder (#118): grant the microphone to the app's own origin, so only iOS asks (once per install, from the
+    // usage description) and WebKit adds no second question; any other origin or a camera request is refused.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let asker = "\(origin.protocol)://\(origin.host):\(origin.port != 0 ? origin.port : (origin.protocol == "https" ? 443 : 80))"
+        decisionHandler(type == .microphone && asker == self.origin ? .grant : .deny)
+    }
+
     /// Only the configured origin may load: a link or redirect elsewhere is refused, not followed.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url

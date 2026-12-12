@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shlex
 import threading
 from pathlib import Path
 
@@ -25,6 +26,10 @@ spaces = Spaces(  # one store and one agent per member (agent ADR 0033)
     timeout=float(os.environ.get("INKPAD_AGENT_TIMEOUT", "900")),
     env_file=Path(".env"),  # Ask Claude's login token (agent ADR 0036)
     limits=limits_from_env(os.environ),  # caps on members' spaces (agent ADR 0039)
+    # the transcription queue and its wall (agent ADR 0042)
+    transcribe_command=shlex.split(os.environ.get("INKPAD_TRANSCRIBE_COMMAND", "")) or None,
+    transcribe_model=Path(os.environ.get("INKPAD_TRANSCRIBE_MODEL", "models/faster-whisper-small")),
+    transcribe_timeout=float(os.environ.get("INKPAD_TRANSCRIBE_TIMEOUT", "900")),
 )
 live = LiveServer(spaces, host, ws_port, allowed_host_names(extra), http_port=port, members=members)
 server = make_server(spaces, host, port, allowed_hosts=extra, ws_port=live.port, members=members)

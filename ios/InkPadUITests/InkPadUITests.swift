@@ -6,6 +6,8 @@ import XCTest
 final class InkPadUITests: XCTestCase {
     let server = ProcessInfo.processInfo.environment["INKPAD_SERVER"] ?? "http://127.0.0.1:18000"
     let audioSheet = ProcessInfo.processInfo.environment["INKPAD_AUDIO_SHEET"] ?? ""
+    /// The scratch server's admin space folder (ios/sim-test.sh puts recorder b00000000001 on the audio sheet).
+    let space = ProcessInfo.processInfo.environment["INKPAD_SPACE"] ?? ""
     /// The scratch server's data folder (the simulator shares the Mac's file system).
     let data = ProcessInfo.processInfo.environment["INKPAD_DATA"] ?? ""
     /// The scratch server's admin key (ios/sim-test.sh reads it from the first-key file).
@@ -126,7 +128,8 @@ final class InkPadUITests: XCTestCase {
         XCTAssertLessThan(caption.frame.minY, before - 100, "the sheet did not scroll with Debug on")
         // issue 69: the swipe left a native probe and the web view's pan in the debug log (Flag saves it on the scratch server)
         tap(web, "Flag")
-        let flags = URL(fileURLWithPath: data).appendingPathComponent("debug/flags")
+        // a member's debug logs live under data/debug/<member id>/flags (agent ADR 0033); the admin's id names its space folder
+        let flags = URL(fileURLWithPath: data).appendingPathComponent("debug/\(URL(fileURLWithPath: space).lastPathComponent)/flags")
         var saved = ""
         for _ in 0..<30 where !(saved.contains("native probe: pan=") && saved.contains("native pan began")) {
             sleep(1)
@@ -332,6 +335,35 @@ final class InkPadUITests: XCTestCase {
 
     // MARK: 7: audio
 
+    /// The recorder works in the shell (#118): the first Record press asks iOS for the microphone once (the shell grants
+    /// the web view's capture for its own origin), the simulator records the Mac's input, and Submit lands the recording
+    /// on the server.
+    func testRecorderRecordsAndTheRecordingReachesTheServer() throws {
+        try XCTSkipIf(audioSheet.isEmpty || space.isEmpty, "no recorder sheet (run ios/sim-test.sh)")
+        XCUIApplication().resetAuthorizationStatus(for: .microphone) // so a run never depends on an earlier one's answer
+        let (app, web) = launch("#/sheet/\(audioSheet)")
+        XCTAssertTrue(el(web, "Frage 1").waitForExistence(timeout: 30), "no recorder panel")
+        tap(web, "Record")
+        // iOS asks once per install where it asks at all (the simulator grants the Mac's input without asking); WebKit itself
+        // must never ask, because the shell grants its own origin.
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        XCTAssertTrue(el(web, "Stop recording").waitForExistence(timeout: 15), "recording did not start")
+        XCTAssertEqual(app.alerts.count, 0, "WebKit asked for the microphone again")
+        sleep(2)
+        tap(web, "Stop recording")
+        tap(web, "Submit")
+        let folder = space + "/sheets/" + audioSheet
+        let deadline = Date().addingTimeInterval(20)
+        var stored: String?
+        while stored == nil && Date() < deadline {
+            stored = (try? FileManager.default.contentsOfDirectory(atPath: folder))?.first { $0.hasPrefix("recording-b00000000001.") }
+            if stored == nil { sleep(1) }
+        }
+        XCTAssertNotNil(stored, "no recording on the server")
+        XCTAssertTrue(el(web, "Play my answer").waitForExistence(timeout: 15), "the panel does not offer the submitted answer")
+    }
+
     func testAudioBarPlaysAndTheTimeMoves() throws {
         try XCTSkipIf(audioSheet.isEmpty, "no audio sheet (run ios/sim-test.sh)")
         let (_, web) = launch("#/sheet/\(audioSheet)")
@@ -389,7 +421,9 @@ final class InkPadUITests: XCTestCase {
 
     func testSheetPositionSurvivesARelaunch() {
         let s = newSheet("Position", pages: 3)
-        var (app, web) = launch("#/sheet/\(s.id)")
+        // the iPad keeps its login over a relaunch; fresh storage would put a login (and its reload) before the sheet each time
+        loggedInBeforeLaunch()
+        var (app, web) = launch("#/sheet/\(s.id)", fresh: false)
         let start = pageCaption(web, 2, of: 3).frame.minY
         for _ in 0..<4 { web.swipeUp() }
         sleep(3) // scrolling stops for 1 s, then the position is saved
@@ -397,7 +431,7 @@ final class InkPadUITests: XCTestCase {
         XCTAssertLessThan(scrolled, start - 500, "the sheet did not scroll")
         XCTAssertNotNil(api("GET", "/api/sheets/\(s.id)")["position"] as? [String: Any], "the position was not saved")
         app.terminate()
-        (app, web) = launch("#/sheet/\(s.id)")
+        (app, web) = launch("#/sheet/\(s.id)", fresh: false)
         sleep(2)
         let again = pageCaption(web, 2, of: 3).frame.minY
         XCTAssertEqual(again, scrolled, accuracy: 60, "the sheet did not reopen where it was left")

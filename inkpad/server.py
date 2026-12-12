@@ -15,8 +15,8 @@ from collections.abc import Callable, Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import unquote, urlsplit
+from typing import Any, cast
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from inkpad import members as registry
 from inkpad.agent import LimitError
@@ -30,6 +30,7 @@ from inkpad.store import (
     Store,
     StoreError,
     UnauthorizedError,
+    UnsupportedError,
     open_regular,
     parse_json,
 )
@@ -47,12 +48,22 @@ CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
 FILE_RE = re.compile(
-    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a))"
+    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a)"
+    rf"|recording-{ID}\.(?:m4a|webm|ogg))"
 )
+# The one mutating route that is not JSON (agent ADR 0041): matched before the JSON check.
+RECORDING_PATH = re.compile(rf"/api/sheets/(?P<sheet>{ID})/recorders/(?P<recorder>{ID})/recording")
+RECORDING_TYPES = {"audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg"}
+MAX_RECORDING = 50 * 1024 * 1024
 RANGE_RE = re.compile(
     r"bytes=(\d{0,15})-(\d{0,15})"
 )  # one range; anything else gets the whole file
-AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4"}
+AUDIO_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".webm": "audio/webm",
+    ".ogg": "audio/ogg",
+}
 LOGIN_PAGE = "login.html"
 # What the login page needs, served without a session; every other path needs one.
 OPEN_FILES = {"/login.js", "/app.css", "/favicon.ico", "/manifest.webmanifest"}
@@ -104,6 +115,24 @@ def host_allowed(value: str, allowed: frozenset[str]) -> bool:
     except ValueError:
         return False
     return True
+
+
+def origin_ok(origin: str, host: str, allowed: frozenset[str], http_port: int) -> bool:
+    """The page's own origin: http://<host>:<port> or https://<listed name> on 443."""
+    parts = urlsplit(origin)
+    origin_host = host_only(parts.netloc)
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if origin_host is None:
+        return False
+    if parts.scheme == "https":  # behind tailscale serve on 443, always a listed name
+        return port in (None, 443) and origin_host in allowed
+    # Unlike Host, an IP-literal Origin passes only when it is the address the page itself
+    # used, so a page served from any other IP cannot connect.
+    same_host = origin_host in allowed or origin_host == host_only(host)
+    return parts.scheme == "http" and port == http_port and same_host
 
 
 def session_token(cookie_header: str | None) -> str | None:
@@ -489,6 +518,9 @@ def make_handler(
             self._send(200, "text/html; charset=utf-8", body)
 
         def _api(self, method: str, path: str) -> None:
+            if method == "POST" and (upload := RECORDING_PATH.fullmatch(path)):
+                self._upload(upload)
+                return
             table = routes + admin_routes if _is_admin() else routes
             found = [(r, m) for r in table if (m := r[1].fullmatch(path))]
             if not found:
@@ -521,9 +553,61 @@ def make_handler(
                 if wants_body and length_header is None:
                     self._json(411, {"error": "Content-Length required"})
                     return
+            self._answer(method, path, lambda: fn(match, parse_json(raw) if raw else None))
+
+        def _upload(self, match: re.Match[str]) -> None:
+            """A recording upload: an audio/* body, never JSON (agent ADR 0041)."""
+            origin = self.headers.get("Origin")
+            port = cast("tuple[str, int]", self.server.server_address)[1]
+            if origin is not None and not origin_ok(
+                origin, self.headers.get("Host") or "", allowed, int(port)
+            ):
+                self._json(403, {"error": "forbidden"})
+                return
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            ext = RECORDING_TYPES.get(ctype)
+            if ext is None:
+                self._json(
+                    415, {"error": "Content-Type must be audio/mp4, audio/webm or audio/ogg"}
+                )
+                return
+            length = self.headers.get("Content-Length")
+            if length is None:
+                self._json(411, {"error": "Content-Length required"})
+                return
+            if not CONTENT_LENGTH_RE.fullmatch(length):
+                self._json(400, {"error": "bad Content-Length"})
+                return
+            if int(length) > MAX_RECORDING:
+                self._json(413, {"error": "a recording can be at most 50 MB"})
+                return
+            lang = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("lang", [])
+            if lang not in (["de"], ["en"]):
+                self._json(400, {"error": "lang must be de or en"})
+                return
+            sheet_id, recorder_id, size = match["sheet"], match["recorder"], int(length)
+
+            def save() -> tuple[int, object]:
+                state = spaces.save_recording(
+                    ctx.member,
+                    sheet_id,
+                    recorder_id,
+                    lang=lang[0],
+                    ext=ext,
+                    body=self.rfile,
+                    length=size,
+                )
+                return 202, {"state": state}
+
             try:
-                body = parse_json(raw) if raw else None
-                status, payload = fn(match, body)
+                self._answer("POST", match[0], save)
+            except TimeoutError:
+                self._json(408, {"error": "request timed out"})
+
+        def _answer(self, method: str, path: str, call: Callable[[], tuple[int, object]]) -> None:
+            """Run a route and answer with its status, or the status its store error maps to."""
+            try:
+                status, payload = call()
             except NotFoundError as exc:
                 self._json(404, {"error": str(exc)})
             except ConflictError as exc:
@@ -534,6 +618,8 @@ def make_handler(
                 self._json(429, {"error": str(exc)})
             except QuotaError as exc:
                 self._json(413, {"error": str(exc)})
+            except UnsupportedError as exc:
+                self._json(415, {"error": str(exc)})
             except UnauthorizedError as exc:
                 self._json(401, {"error": str(exc)})
             except StoreError as exc:
@@ -548,20 +634,23 @@ def make_handler(
                 if match is None:
                     raise NotFoundError("not found")
                 target = spaces.file(ctx.member, match["sheet"], match["name"])
-                if target.name.startswith("audio-"):
+                if target.name.startswith(("audio-", "recording-")):
                     self._audio(target)
                     return
                 with open_regular(target) as handle:  # never a link, FIFO or socket (ADR 0038)
                     body = handle.read()
                 self._send(200, "image/png" if target.suffix == ".png" else "image/jpeg", body)
-            except (NotFoundError, OSError):
+            except (StoreError, OSError):
                 self._json(404, {"error": "not found"})
 
         def _head_audio(
             self, status: int, target: Path, length: int, extra: dict[str, str]
         ) -> None:
             self._head(
-                status, AUDIO_TYPES[target.suffix], length, {"Accept-Ranges": "bytes", **extra}
+                status,
+                AUDIO_TYPES[target.suffix],
+                length,
+                {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", **extra},
             )
 
         def _audio(self, target: Path) -> None:
