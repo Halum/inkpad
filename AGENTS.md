@@ -21,7 +21,7 @@ Each topic below lives in its own file under `docs/`; open the one that matches 
 - [docs/socket.md](docs/socket.md): read before touching `inkpad/live.py`, the WebSocket messages (add, erase, restore, draw, marks, pages, agent, recorder, count) or the page app's op queue and save status.
 - [docs/folders.md](docs/folders.md): read before touching folder, list-order, public or copy endpoints, the list view's drag and Move dialog, or the Public section and read-only view.
 - [docs/ask-claude.md](docs/ask-claude.md): read before touching `inkpad/agent.py`, the agent settings (`INKPAD_AGENT_*`), the ask endpoint, `changes.json` (make and update), agent sessions or the reply panel.
-- [docs/page-app.md](docs/page-app.md): read before touching the audio player, the recorder panel, the Text tool (typed answers), the debug log, palm guard and script scroll switches, the login page and Log out, or the Members page.
+- [docs/page-app.md](docs/page-app.md): read before touching page canvas sizing, the audio player, the recorder panel, the Text tool (typed answers), the debug log, palm guard and script scroll switches, the login page and Log out, or the Members page.
 - [docs/deploy.md](docs/deploy.md): read when installing the transcriber's model, installing the web app, opening it on the iPad over HTTPS, setting up Tailscale or a Cloudflare Tunnel, or seeing a 421.
 - [docs/ios-shell.md](docs/ios-shell.md): read before working in `ios/` (the WKWebView shell, its native Pencil bridge, simulator builds and tests).
 

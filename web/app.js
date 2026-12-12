@@ -1869,8 +1869,8 @@ function freeCanvas(p) {
 function fitCanvas(canvas) {
   const dpr = (window.devicePixelRatio || 1) * (window.visualViewport?.scale ?? 1);
   const shown = canvas.getBoundingClientRect().width * dpr || W; // W until it is laid out
-  const w = Math.max(1, Math.round(Math.min(shown, Math.sqrt((CANVAS_MAX_PX * W) / H))));
-  const h = Math.max(1, Math.round((w * H) / W));
+  const w = Math.max(1, Math.min(Math.round(shown), Math.floor(Math.sqrt((CANVAS_MAX_PX * W) / H))));
+  const h = Math.max(1, Math.min(Math.round((w * H) / W), Math.floor(CANVAS_MAX_PX / w))); // rounding never passes the cap
   const changed = canvas.width !== w || canvas.height !== h;
   if (changed) {
     canvas.width = w;

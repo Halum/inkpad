@@ -9,9 +9,12 @@ from playwright.sync_api import Browser, Page
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink, log_in
+from tests.e2e.test_live_draw import STROKE, pen
+from tests.e2e.test_live_ink import open_both, shows
 
 PER_CANVAS = 16_777_216
 BUDGET = 40_000_000
+SHARE = BUDGET // 7  # six live page canvases and the wet overlay
 
 # Every .page: its canvas backing store and displayed size, or null when it holds no canvas.
 SIZES_JS = """
@@ -80,7 +83,7 @@ def live(page: Page) -> list[dict[str, float]]:
 def sharp(s: dict[str, float]) -> bool:
     """Backing = displayed x DPR, or capped and scaled down to fit (page aspect kept)."""
     want_w, want_h = s["cw"] * s["dpr"], s["ch"] * s["dpr"]
-    if s["w"] * s["h"] > PER_CANVAS or s["w"] > round(want_w) + 1:
+    if s["w"] * s["h"] > min(PER_CANVAS, SHARE) or s["w"] > round(want_w) + 1:
         return False
     if abs(s["w"] / s["h"] - 1240 / 1754) > 0.01:
         return False
@@ -168,3 +171,28 @@ def test_resize_during_a_stroke_keeps_it_whole(browser: Browser, app: App) -> No
         assert len(ink.strokes(sheet)[0]["points"]) == len(first) + len(second)
         for pt in (first[0], first[10], second[-1]):  # both halves are on the resized canvas
             assert page.evaluate(ALPHA_JS, pt) > 0
+
+
+def test_resize_keeps_provisional_strokes_and_the_text_being_typed(
+    page: Page, app: App, ink: Ink, other: Ink
+) -> None:
+    sheet = app.new_sheet()
+    open_both(ink, other, sheet)
+    pen(other, "down")
+    shows(ink, STROKE[3])
+    page.get_by_role("button", name="Text").click()
+    box = page.locator(".page canvas").bounding_box()
+    assert box
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.get_by_label("Typed answer").fill("Hallo")
+    before = live(page)[0]["w"]
+    page.set_viewport_size({"width": 600, "height": 1180})
+    ink.wait_for(lambda: live(page)[0]["w"] != before and sharp(live(page)[0]), timeout=5)
+    shows(ink, STROKE[0])  # the provisional stroke is redrawn on the resized canvas
+    shows(ink, STROKE[3])
+    assert page.get_by_label("Typed answer").input_value() == "Hallo"
+    page.get_by_label("Typed answer").press("Enter")
+    ink.wait_strokes(sheet, 1)
+    assert ink.strokes(sheet)[0]["text"] == "Hallo"
+    pen(other, "up")
+    other.wait_strokes(sheet, 2)
