@@ -1540,7 +1540,8 @@ function drawMarks(ctx, marks) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   for (const mark of marks) {
-    if (mark.kind === "stroke") {
+    if (mark.kind === "stroke" && smoothInk) drawMarkStroke(ctx, mark.points, (mark.width ?? 4) / 2);
+    else if (mark.kind === "stroke") {
       ctx.strokeStyle = MARK_COLOR;
       ctx.lineWidth = mark.width ?? 4;
       ctx.beginPath();
@@ -1556,6 +1557,44 @@ function drawMarks(ctx, marks) {
       ctx.fillText(mark.text, mark.x, mark.y);
     }
   }
+}
+
+// A mark point is smoothed only where it turns under SHARP_TURN and both neighbours are within SHARP_REACH page
+// units (spec #130 B4, agent ADR 0048): a sparse tick, bracket or strike keeps its vertices.
+const SHARP_TURN = Math.PI / 3;
+const SHARP_REACH = 40;
+
+/** One mark stroke as the ink's smooth outline at a fixed half-width. @param {CanvasRenderingContext2D} ctx @param {number[][]} points @param {number} r */
+function drawMarkStroke(ctx, points, r) {
+  /** @type {number[][]} */
+  const xy = [];
+  for (const [x = 0, y = 0] of points) {
+    const last = xy.at(-1);
+    if (!last || last[0] !== x || last[1] !== y) xy.push([x, y]);
+  }
+  const first = xy[0];
+  if (!first) return;
+  const sharp = xy.map((b, i) => {
+    const a = xy[i - 1];
+    const c = xy[i + 1];
+    if (!a || !c) return true;
+    const [ax = 0, ay = 0] = a;
+    const [bx = 0, by = 0] = b;
+    const [cx = 0, cy = 0] = c;
+    const turn = Math.abs(Math.atan2((bx - ax) * (cy - by) - (by - ay) * (cx - bx), (bx - ax) * (cx - bx) + (by - ay) * (cy - by)));
+    return turn >= SHARP_TURN || Math.hypot(bx - ax, by - ay) > SHARP_REACH || Math.hypot(cx - bx, cy - by) > SHARP_REACH;
+  });
+  const pieces = centreline(xy, () => Math.min(CHORD_REACH, r + 1)).map((pc, i) => {
+    const [ax = 0, ay = 0, , , , , bx = 0, by = 0] = pc;
+    if (sharp[i]) [pc[2], pc[3]] = [ax, ay];
+    if (sharp[i + 1]) [pc[4], pc[5]] = [bx, by];
+    return pc;
+  });
+  ctx.fillStyle = MARK_COLOR;
+  ctx.beginPath();
+  if (pieces.length) outline(ctx, pieces, xy.map(() => r));
+  else disc(ctx, first[0] ?? 0, first[1] ?? 0, r);
+  ctx.fill();
 }
 
 /** @param {Session} s @param {PageState} p */
