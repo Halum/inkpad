@@ -87,8 +87,23 @@ class RecorderSpot(TypedDict):
     lang: Literal["de", "en"]
 
 
+class Recording(TypedDict):
+    """A recorder's recording and its transcript record, as the sheet reply carries them."""
+
+    file: str  # recording-<id>.m4a, .webm or .ogg in the sheet folder
+    lang: NotRequired[Literal["de", "en"]]  # the language spoken, from the upload
+    recorded: NotRequired[str]  # when it was uploaded: the recording's generation
+    seconds: NotRequired[float]  # measured by the transcriber
+    text: NotRequired[str]
+    error: NotRequired[str]
+
+
+RecorderState = Literal["none", "transcribing", "done", "failed"]
+
+
 class Recorder(RecorderSpot):
-    state: Literal["none"]  # no recording yet; uploads and transcripts come with #115 and #116
+    state: RecorderState  # none: no recording yet
+    recording: NotRequired[Recording]
 
 
 class SheetView(Sheet):
@@ -147,6 +162,11 @@ AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
 AUDIO_MAX_PER_PAGE = 20
 AUDIO_LABEL_MAX = 60
 RECORDER_DEFAULT_LANG = "de"
+RECORDING_EXTS = ("m4a", "webm", "ogg")  # one recording per recorder; m4a wins, then webm, ogg
+RECORDING_RE = re.compile(r"recording-([0-9a-f]{12})\.(m4a|webm|ogg)")
+TRANSCRIPT_STATES = ("transcribing", "done", "failed")
+RECORDING_CHUNK = 64 * 1024
+DAMAGED_TRANSCRIPT = "the transcript is damaged"
 AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
@@ -201,6 +221,10 @@ class CorruptError(StoreError):
 
 class QuotaError(StoreError):
     """A write would pass one of the space's caps (agent ADR 0039); the server answers 413."""
+
+
+class UnsupportedError(StoreError):
+    """A body of a type the route does not take; the server answers 415."""
 
 
 class Limits(NamedTuple):
@@ -464,7 +488,7 @@ class Store:
             "public": sheet.get("public") is True,
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
-            "recorders": [{**r, "state": "none"} for r in self._load_recorders(sheet)],
+            "recorders": [self._recorder_view(sheet["id"], r) for r in self._load_recorders(sheet)],
             "position": self._load_position(sheet),
         }
 
@@ -527,6 +551,88 @@ class Store:
             return {**spot, "lang": "en" if lang == "en" else "de"}  # narrows to the Literal
 
         return self._load_placed(sheet, "recorders.json", with_lang)
+
+    def _recorder_view(self, sheet_id: str, spot: RecorderSpot) -> Recorder:
+        """A recorder with its recording's state; a recording without a readable transcript
+        reads as failed (spec #113)."""
+        folder = self.sheets / sheet_id
+        view = cast("Recorder", {**spot, "state": "none"})
+        name = _recording_name(folder, spot["id"])
+        if name is None:
+            return view
+        record = _read_transcript(folder / f"transcript-{spot['id']}.json")
+        if record is None:
+            view["state"] = "failed"
+            view["recording"] = {"file": name, "error": DAMAGED_TRANSCRIPT}
+        else:
+            view["state"], rest = record
+            view["recording"] = cast("Recording", {"file": name, **rest})
+        return view
+
+    def _recorder(self, sheet_id: str, recorder_id: str) -> RecorderSpot:
+        """A recorder still placed in the sheet's recorders.json; the lock is held."""
+        sheet = self._read_sheet(sheet_id)
+        found = next((r for r in self._load_recorders(sheet) if r["id"] == recorder_id), None)
+        if found is None:
+            raise NotFoundError("not found")
+        return found
+
+    def save_recording(
+        self,
+        sheet_id: str,
+        recorder_id: str,
+        *,
+        lang: str,
+        ext: str,
+        body: io.BufferedIOBase,
+        length: int,
+    ) -> str:
+        """Take an uploaded recording of `length` bytes from `body`: streamed to a dotfile in
+        the sheet folder, checked by its first bytes against `ext` (UnsupportedError), then
+        renamed into place with a transcribing transcript. A recording it replaces moves to the
+        trash with its transcript. A member's space cap is checked first (agent ADR 0039)."""
+        _check_id(recorder_id)
+        folder = self._sheet_dir(sheet_id)
+        with self.filling:  # one growing write into this space at a time, its room checked
+            with self._lock:
+                self._recorder(sheet_id, recorder_id)
+                self._room(size=length)
+            tmp = folder / f".tmp-{secrets.token_hex(6)}"
+            try:
+                with open(tmp, "xb") as out:  # noqa: PTH123  # exclusive: never through a link
+                    left, head = length, b""
+                    while left > 0:
+                        chunk = body.read(min(RECORDING_CHUNK, left))
+                        if not chunk:
+                            raise InvalidError("the recording was cut short")
+                        if len(head) < 12:
+                            head += chunk[: 12 - len(head)]
+                        out.write(chunk)
+                        left -= len(chunk)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if sniff_recording(head) != ext:
+                    raise UnsupportedError("the body is not audio/mp4, audio/webm or audio/ogg")
+                with self._lock:
+                    self._recorder(sheet_id, recorder_id)  # the page may have gone meanwhile
+                    self._trash_recording(sheet_id, recorder_id)
+                    tmp.replace(folder / f"recording-{recorder_id}.{ext}")
+                    record = {"lang": lang, "state": "transcribing", "recorded": _now()}
+                    _atomic_write(folder / f"transcript-{recorder_id}.json", _dump(record))
+            finally:
+                tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
+        return "transcribing"
+
+    def _trash_recording(self, sheet_id: str, recorder_id: str) -> None:
+        """Move a recorder's recording and transcript to the trash; the lock is held."""
+        folder = self.sheets / sheet_id
+        found = [n for n in _recording_files(recorder_id) if os.path.lexists(folder / n)]
+        if not found:
+            return
+        dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{recorder_id}-recording"
+        dest.mkdir()
+        for name in found:  # a link moves as itself, never followed
+            (folder / name).replace(dest / name)
 
     def _load_placed[T](
         self, sheet: Sheet, name: str, finish: Callable[[dict[str, object], AudioSpot], T | None]
@@ -975,7 +1081,9 @@ class Store:
             return True
 
     def public_file(self, sheet_id: str, filename: str) -> Path:
-        """A public sheet's background or audio file."""
+        """A public sheet's background or audio file; a recording is only ever its owner's."""
+        if RECORDING_RE.fullmatch(filename):
+            raise NotFoundError("not found")
         with self._lock:
             self._public_sheet(sheet_id)
         return self.media_path(sheet_id, filename)
@@ -1156,6 +1264,9 @@ class Store:
         if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
             names.append(page["background"])
         names.extend(i["file"] for i in self._load_audio(sheet) if i["page"] == page_id)
+        for spot in self._load_recorders(sheet):
+            if spot["page"] == page_id:
+                names.extend(_recording_files(spot["id"]))
         for name in names:
             if os.path.lexists(folder / name):  # a link moves as itself, never followed
                 (folder / name).replace(dest / name)
@@ -1422,7 +1533,9 @@ class Store:
         return path
 
     def media_path(self, sheet_id: str, filename: str) -> Path:
-        """A sheet's background or audio file, by its name."""
+        """A sheet's background, audio file or recording, by its name."""
+        if filename.startswith("recording-"):
+            return self.recording_path(sheet_id, filename)
         if filename.startswith("audio-"):
             return self.audio_path(sheet_id, filename)
         return self.background_path(sheet_id, filename)
@@ -1433,6 +1546,18 @@ class Store:
         if not AUDIO_RE.fullmatch(filename) or not regular(path):
             raise NotFoundError("not found")
         return path
+
+    def recording_path(self, sheet_id: str, filename: str) -> Path:
+        """A placed recorder's current recording, a regular file (agent ADR 0038)."""
+        match = RECORDING_RE.fullmatch(filename)
+        if match is None:
+            raise NotFoundError("not found")
+        with self._lock:
+            self._recorder(sheet_id, match[1])
+        folder = self.sheets / sheet_id
+        if _recording_name(folder, match[1]) != filename:
+            raise NotFoundError("not found")
+        return folder / filename
 
     # -- inbox import -------------------------------------------------------
 
@@ -1917,6 +2042,54 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
             raise _fail("unknown op")
         checked.append(item)
     return checked
+
+
+def sniff_recording(head: bytes) -> str | None:
+    """The recording extension the first bytes show: mp4 (ftyp box), webm (EBML) or ogg."""
+    if head[4:8] == b"ftyp":
+        return "m4a"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if head[:4] == b"OggS":
+        return "ogg"
+    return None
+
+
+def _recording_files(recorder_id: str) -> list[str]:
+    """Every file a recorder's recording may leave in the sheet folder."""
+    return [
+        *(f"recording-{recorder_id}.{ext}" for ext in RECORDING_EXTS),
+        f"transcript-{recorder_id}.json",
+    ]
+
+
+def _recording_name(folder: Path, recorder_id: str) -> str | None:
+    """The recorder's recording on disk, a regular file; m4a wins, then webm, then ogg."""
+    for ext in RECORDING_EXTS:
+        if regular(folder / f"recording-{recorder_id}.{ext}"):
+            return f"recording-{recorder_id}.{ext}"
+    return None
+
+
+def _read_transcript(path: Path) -> tuple[RecorderState, dict[str, Any]] | None:
+    """A transcript record's state and its fields, or None when missing or damaged."""
+    try:
+        record = parse_json(read_regular(path))
+    except (OSError, InvalidError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    state, lang, recorded = record.get("state"), record.get("lang"), record.get("recorded")
+    if state not in TRANSCRIPT_STATES or lang not in ("de", "en") or not isinstance(recorded, str):
+        return None
+    rest: dict[str, Any] = {"lang": lang, "recorded": recorded}
+    for key, kinds in (("seconds", (int, float)), ("text", str), ("error", str)):
+        value = record.get(key)
+        if value is not None:
+            if not isinstance(value, kinds) or isinstance(value, bool):
+                return None
+            rest[key] = value
+    return cast("RecorderState", state), rest
 
 
 def _trash_stamp() -> str:
