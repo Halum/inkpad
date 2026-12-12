@@ -44,6 +44,7 @@ RECOLOR_MAX_OFF = 48  # RGB distance a pixel may lie from the white to from line
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 MAX_POINTS = 5000  # the store's longest stroke; a longer one arrives split into parts
 SMOOTH_SIDE = 2  # pressure is averaged over 2 points on each side: a 5-point window
+PIECE_SAMPLES = 32  # at most this many samples along one piece, so a page costs per point
 CHORD_REACH = 3  # the curve strays at most this far from the chord between two stored points
 
 
@@ -224,7 +225,9 @@ def _outline(xy: list[Point], r: list[float], widest: float) -> list[tuple[Point
         (ax, ay), (bx, by) = xy[i], xy[i + 1]
         c1x, c1y = _handle(xy[i - 1] if i else xy[i], xy[i], xy[i + 1], reach)
         c2x, c2y = _handle(xy[i + 2] if i + 2 < len(xy) else xy[i + 1], xy[i + 1], xy[i], reach)
-        n = max(1, math.ceil(math.hypot(bx - ax, by - ay) / 2))
+        # ponytail: every 2 units, at most PIECE_SAMPLES: a long piece is near-straight (within
+        # CHORD_REACH of its chord); the cap keeps far-apart points cheap (PR #137 S1).
+        n = max(1, min(math.ceil(math.hypot(bx - ax, by - ay) / 2), PIECE_SAMPLES))
         for k in range(1 if i else 0, n + 1):
             t = k / n
             u = 1 - t
