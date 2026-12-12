@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 import zlib
@@ -23,6 +24,8 @@ from inkpad.server import allowed_host_names, make_server
 
 ROOT_DIR = Path(__file__).parent.parent
 FIXTURES = Path(__file__).parent / "fixtures"
+# Recordings wait for a transcript that never comes unless a test says otherwise (spec #113).
+HOLD_TRANSCRIBER = [sys.executable, str(FIXTURES / "fake_transcriber.py"), "hold", "/nonexistent"]
 WEB = Path(__file__).parent.parent / "web"
 PAGE_W, PAGE_H = 1240, 1754
 
@@ -191,6 +194,7 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
         login: bool = True,
         login_fail_delay: float = 0.0,
         clock: Callable[[], float] = time.time,
+        transcribe_command: list[str] | None = HOLD_TRANSCRIBER,
         **store_options: Any,
     ) -> App:
         root = (data or tmp_path / "data").resolve()
@@ -198,7 +202,12 @@ def start(tmp_path: Path) -> Iterator[Callable[..., App]]:
             keys[root] = key
         members = Members(root, fail_delay=login_fail_delay, clock=clock)
         spaces = Spaces(
-            root, command=agent_command, timeout=agent_timeout, clock=clock, **store_options
+            root,
+            command=agent_command,
+            timeout=agent_timeout,
+            clock=clock,
+            transcribe_command=transcribe_command,
+            **store_options,
         )
         admin = admin_space(root).name
         store, agent = spaces.store(admin), spaces.agent(admin)

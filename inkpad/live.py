@@ -146,6 +146,7 @@ class LiveServer:
         self.spaces = spaces
         self.members = members
         spaces.listener = self._agent_changed
+        spaces.recorder_listener = self._recorder_changed
         self.allowed = allowed
         self.http_port = http_port  # the page's own port, for the Origin check
         self._hub: dict[Room, set[Subscriber]] = {}
@@ -258,6 +259,13 @@ class LiveServer:
     def _agent_changed(self, member: str, sheet_id: str, state: str, reply: Json | None) -> None:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
         text = self._agent_message(state, reply)
+        with self._hub_lock:
+            for sub in self._hub.get(Room(member, sheet_id), ()):
+                sub.put(text)
+
+    def _recorder_changed(self, member: str, sheet_id: str, message: Json) -> None:
+        """Tell every device of the member on the sheet a recorder's transcript state."""
+        text = json.dumps(message)
         with self._hub_lock:
             for sub in self._hub.get(Room(member, sheet_id), ()):
                 sub.put(text)
