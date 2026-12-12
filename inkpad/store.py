@@ -586,11 +586,12 @@ class Store:
         ext: str,
         body: io.BufferedIOBase,
         length: int,
-    ) -> str:
+    ) -> Json:
         """Take an uploaded recording of `length` bytes from `body`: streamed to a dotfile in
         the sheet folder, checked by its first bytes against `ext` (UnsupportedError), then
-        renamed into place with a transcribing transcript. A recording it replaces moves to the
-        trash with its transcript. A member's space cap is checked first (agent ADR 0039)."""
+        renamed into place with a transcribing transcript, which it returns. A recording it
+        replaces moves to the trash with its transcript. A member's space cap is checked first
+        (agent ADR 0039)."""
         _check_id(recorder_id)
         folder = self._sheet_dir(sheet_id)
         with self.filling:  # one growing write into this space at a time, its room checked
@@ -621,7 +622,61 @@ class Store:
                     _atomic_write(folder / f"transcript-{recorder_id}.json", _dump(record))
             finally:
                 tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
-        return "transcribing"
+        return record
+
+    def pending_transcript(
+        self, sheet_id: str, recorder_id: str, recorded: str
+    ) -> tuple[Path, str] | None:
+        """A placed recorder's recording and its language while its transcript is still
+        transcribing with that upload stamp (a transcription job's generation, agent ADR 0042)."""
+        with self._lock:
+            return self._pending(sheet_id, recorder_id, recorded)
+
+    def _pending(self, sheet_id: str, recorder_id: str, recorded: str) -> tuple[Path, str] | None:
+        try:
+            self._recorder(sheet_id, recorder_id)
+        except StoreError:  # the sheet, page, recorder or the whole space has gone
+            return None
+        folder = self.sheets / sheet_id
+        name = _recording_name(folder, recorder_id)
+        found = _read_transcript(folder / f"transcript-{recorder_id}.json")
+        if name is None or found is None:
+            return None
+        state, rest = found
+        if state != "transcribing" or rest["recorded"] != recorded:
+            return None
+        return folder / name, str(rest["lang"])
+
+    def finish_transcript(
+        self, sheet_id: str, recorder_id: str, recorded: str, fields: Json
+    ) -> Json | None:
+        """Write a transcript's new state over a transcribing one of the same upload stamp, and
+        return the new record; None, writing nothing, when the job is no longer current."""
+        with self._lock:
+            found = self._pending(sheet_id, recorder_id, recorded)
+            if found is None:
+                return None
+            record = {"lang": found[1], "recorded": recorded, **fields}
+            _atomic_write(self.sheets / sheet_id / f"transcript-{recorder_id}.json", _dump(record))
+            return record
+
+    def transcribing(self) -> list[tuple[str, str, str, bool]]:
+        """Every placed recorder whose transcript is still transcribing: (sheet id, recorder id,
+        upload stamp, whether it was already retried after a restart)."""
+        found = []
+        with self._lock:
+            for folder in sorted(self.sheets.glob("*/transcript-*.json")):
+                sheet_id, recorder_id = folder.parent.name, folder.stem.removeprefix("transcript-")
+                try:
+                    record = parse_json(read_regular(folder))
+                except (OSError, StoreError):
+                    continue
+                if not isinstance(record, dict) or not isinstance(record.get("recorded"), str):
+                    continue
+                if self._pending(sheet_id, recorder_id, record["recorded"]):
+                    retried = record.get("retry") is True
+                    found.append((sheet_id, recorder_id, record["recorded"], retried))
+        return found
 
     def _trash_recording(self, sheet_id: str, recorder_id: str) -> None:
         """Move a recorder's recording and transcript to the trash; the lock is held."""

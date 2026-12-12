@@ -12,6 +12,7 @@ import contextlib
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+from inkpad import transcribe
 from inkpad.agent import Agent, LimitError
 from inkpad.store import (
     MB,
@@ -407,6 +409,9 @@ class Spaces:
         clock: Callable[[], float] = time.time,
         env_file: Path | None = None,
         limits: Limits = Limits(),  # noqa: B008  # an immutable tuple
+        transcribe_command: list[str] | None = None,
+        transcribe_model: Path = transcribe.MODEL,
+        transcribe_timeout: float = 900.0,
     ) -> None:
         self.root = root.resolve()
         self.limits = limits  # the caps on every space but the admin's (agent ADR 0039)
@@ -418,6 +423,12 @@ class Spaces:
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
+        # (member id, sheet id, recorder message), called with no lock held; the socket sets it
+        self.recorder_listener: Callable[[str, str, Json], None] | None = None
+        self.transcriber = transcribe.Transcriber(
+            transcribe_command, model=transcribe_model, timeout=transcribe_timeout
+        )
+        self.transcriber.listener = self._recorder_changed
         self._lock = threading.Lock()
         self._open: dict[str, tuple[Store, Agent]] = {}
         self._members: dict[str, Json] = {}
@@ -425,6 +436,9 @@ class Spaces:
         self._move_admin_debug_logs()
         with self._lock:
             self._current()
+            opened = dict(self._open)
+        for member_id, (store, _) in opened.items():
+            self._resume(member_id, store)
         self._stop = threading.Event()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
@@ -455,6 +469,50 @@ class Spaces:
             with _locked(self.root):
                 _stamp(self.root, member_id, now, ask=True)
         return state
+
+    def save_recording(
+        self,
+        member_id: str,
+        sheet_id: str,
+        recorder_id: str,
+        *,
+        lang: str,
+        ext: str,
+        body: io.BufferedIOBase,
+        length: int,
+    ) -> str:
+        """Store an uploaded recording and queue its transcription; past the member's pending
+        transcriptions the upload is refused (LimitError) and nothing is kept (spec #113)."""
+        store = self.store(member_id)
+        self.transcriber.reserve(member_id)
+        try:
+            record = store.save_recording(
+                sheet_id, recorder_id, lang=lang, ext=ext, body=body, length=length
+            )
+        except BaseException:
+            self.transcriber.release(member_id)
+            raise
+        job = transcribe.Job(member_id, store, sheet_id, recorder_id, str(record["recorded"]))
+        news = transcribe.message(sheet_id, recorder_id, record)
+        self._recorder_changed(member_id, sheet_id, news)  # before the job can end and say so
+        self.transcriber.add(job)
+        return str(record["state"])
+
+    def _resume(self, member_id: str, store: Store) -> None:
+        """At start, a transcription a restart cut off runs again once; cut off again, it fails."""
+        for sheet_id, recorder_id, recorded, retried in store.transcribing():
+            if retried:
+                fields: Json = {"state": "failed", "error": transcribe.CUT_OFF}
+                store.finish_transcript(sheet_id, recorder_id, recorded, fields)
+                continue
+            fields = {"state": "transcribing", "retry": True}
+            store.finish_transcript(sheet_id, recorder_id, recorded, fields)
+            job = transcribe.Job(member_id, store, sheet_id, recorder_id, recorded)
+            self.transcriber.add(job, reserved=False)
+
+    def _recorder_changed(self, member_id: str, sheet_id: str, message: Json) -> None:
+        if self.recorder_listener:
+            self.recorder_listener(member_id, sheet_id, message)
 
     # -- the admin's public sheets, as other members see them (agent ADR 0034) -------------
 
@@ -538,6 +596,7 @@ class Spaces:
     def close(self) -> None:
         self._stop.set()
         self._watcher.join(timeout=10)
+        self.transcriber.close()
         with self._lock:
             opened, self._open = list(self._open.values()), {}
         for store, _ in opened:

@@ -2,6 +2,8 @@
 /data/
 # local settings and secrets: never committed
 .env
+# the transcriber's model, downloaded once on the server (docs/deploy.md)
+/models/
 .venv
 node_modules
 __pycache__/

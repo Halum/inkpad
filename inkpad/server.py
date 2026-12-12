@@ -588,8 +588,14 @@ def make_handler(
             sheet_id, recorder_id, size = match["sheet"], match["recorder"], int(length)
 
             def save() -> tuple[int, object]:
-                state = own().save_recording(
-                    sheet_id, recorder_id, lang=lang[0], ext=ext, body=self.rfile, length=size
+                state = spaces.save_recording(
+                    ctx.member,
+                    sheet_id,
+                    recorder_id,
+                    lang=lang[0],
+                    ext=ext,
+                    body=self.rfile,
+                    length=size,
                 )
                 return 202, {"state": state}
 

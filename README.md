@@ -63,6 +63,9 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_ALLOWED_HOSTS` | empty | extra host names the server answers to, comma separated (anything else gets 421) |
 | `INKPAD_AGENT_COMMAND` | `claude -p` with limited tools | the command an Ask Claude request starts; the prompt is its last argument. The default runs inside bubblewrap and logs in with `CLAUDE_CODE_OAUTH_TOKEN` from `.env` (from `claude setup-token`); a custom command is not walled |
 | `INKPAD_AGENT_TIMEOUT` | 900 | seconds before a run is stopped |
+| `INKPAD_TRANSCRIBE_MODEL` | `models/faster-whisper-small` | the Whisper small model folder recordings are transcribed with (download once, see [docs/deploy.md](docs/deploy.md)) |
+| `INKPAD_TRANSCRIBE_TIMEOUT` | 900 | seconds before a transcription is stopped |
+| `INKPAD_TRANSCRIBE_COMMAND` | faster-whisper inside bubblewrap | the transcriber; the language and the recording's path are appended and it prints `{"text", "seconds"}`; a custom command is not walled |
 | `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
 | `INKPAD_MEMBER_SHEETS` | 300 | most sheets in a member's space |
 | `INKPAD_MEMBER_FOLDERS` | 100 | most folders in a member's space |
