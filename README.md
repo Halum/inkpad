@@ -12,6 +12,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Ask Claude is rationed: 50 runs per Berlin day for each member except the admin, and at most 10 runs at once on the server; past either the page says why and when to try again
 - Locked behind a member key: a stranger who reaches the server sees only a login page; each device types the key once and stays logged in for 90 days after its last use, and Log out (in the list's bar) clears the device
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
+- Sharp ink on every screen: each page is drawn at the screen's own pixel density and redrawn after rotating, unfolding, resizing the window or zooming
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page; deleted things go to a trash folder
 - Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
 - Public sheets: the admin switches a sheet or folder Public in the list (the switch fills, the row takes a light tint and a short note confirms it); every member sees it in a Public section, opens it read-only (its pages, backgrounds and audio, never the admin's ink or marks) and taps Copy to get their own clean copy to write on

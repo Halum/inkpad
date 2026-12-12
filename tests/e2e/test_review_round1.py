@@ -128,7 +128,8 @@ def test_new_ink_stays_under_marks(page: Page, app: App, ink: Ink) -> None:
         """() => {
           const c = document.querySelector('.page canvas');
           const k = c.width / 1240;
-          return [...c.getContext('2d').getImageData(Math.round(400 * k), 210, 1, 1).data];
+          const d = c.getContext('2d').getImageData(Math.round(400 * k), Math.round(210 * k), 1, 1);
+          return [...d.data];
         }"""
     )
     assert r > 200

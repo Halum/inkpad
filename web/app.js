@@ -3,6 +3,10 @@
 const W = 1240;
 const H = 1754;
 const MAX_LIVE = 6;
+/** One canvas's largest backing store: MAX_LIVE page canvases and a wet overlay fit 40,000,000 px, none over 4096 x 4096 (agent ADR 0046). */
+const CANVAS_MAX_PX = Math.min(16777216, Math.floor(40000000 / (MAX_LIVE + 1)));
+/** A resize (rotation, unfold, zoom) re-sizes the live canvases once it has been still this long. */
+const REFIT_MS = 150;
 const PEN_SIZES = { thin: 3, medium: 6, thick: 10 };
 const ERASE_RADIUS = 16;
 const TEXT_SIZES = { thin: 24, medium: 32, thick: 44 }; // typed text uses the three pen sizes (agent ADR 0024)
@@ -1829,10 +1833,11 @@ document.addEventListener("touchend", (e) => {
 function makeLive(s, p) {
   if (p.canvas || !p.el) return;
   const canvas = h("canvas");
-  canvas.width = W;
-  canvas.height = H;
   p.canvas = canvas;
   p.el.append(canvas);
+  fitCanvas(canvas);
+  liveCanvases.set(p, s);
+  canvasSizes.observe(canvas);
   if (p.background) {
     const img = h("img", { alt: "", src: "/files/" + p.sheetId + "/" + p.background });
     p.img = img;
@@ -1844,7 +1849,9 @@ function makeLive(s, p) {
 
 /** @param {PageState} p */
 function freeCanvas(p) {
+  liveCanvases.delete(p);
   if (p.canvas) {
+    canvasSizes.unobserve(p.canvas);
     p.canvas.width = 0;
     p.canvas.height = 0;
     p.canvas.remove();
@@ -1853,6 +1860,45 @@ function freeCanvas(p) {
   p.img?.remove();
   p.img = null;
 }
+
+/**
+ * Give a canvas as many backing pixels as it shows on this screen (displayed size x devicePixelRatio x pinch
+ * scale, within CANVAS_MAX_PX) and draw in page units through one transform. Drawing code never sees the scale.
+ * @param {HTMLCanvasElement} canvas @returns {boolean} true when the backing store changed (and was cleared)
+ */
+function fitCanvas(canvas) {
+  const dpr = (window.devicePixelRatio || 1) * (window.visualViewport?.scale ?? 1);
+  const shown = canvas.getBoundingClientRect().width * dpr || W; // W until it is laid out
+  const w = Math.max(1, Math.round(Math.min(shown, Math.sqrt((CANVAS_MAX_PX * W) / H))));
+  const h = Math.max(1, Math.round((w * H) / W));
+  const changed = canvas.width !== w || canvas.height !== h;
+  if (changed) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  canvas.getContext("2d")?.setTransform(w / W, 0, 0, h / H, 0, 0);
+  return changed;
+}
+
+/** The pages that hold a live canvas, with their session, for re-sizing. @type {Map<PageState, Session>} */
+const liveCanvases = new Map();
+let refitTimer = 0;
+/** Re-size and redraw the live canvases that no longer match the screen, once the resize settles. Strokes in progress, provisional strokes and the text being edited live in page state, so the redraw keeps them. */
+function scheduleRefit() {
+  clearTimeout(refitTimer);
+  refitTimer = window.setTimeout(() => {
+    for (const [p, s] of liveCanvases) if (p.canvas && fitCanvas(p.canvas)) redraw(s, p);
+  }, REFIT_MS);
+}
+const canvasSizes = new ResizeObserver(scheduleRefit); // rotation, unfolding, window resize, Ctrl +/-
+window.visualViewport?.addEventListener("resize", scheduleRefit); // pinch zoom
+/** devicePixelRatio alone can change (a window moved to another screen, zoom): its media query says so once. */
+const watchDpr = () =>
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    scheduleRefit();
+    watchDpr();
+  }, { once: true });
+watchDpr();
 
 /** @param {Session} s */
 function reconcile(s) {
