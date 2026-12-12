@@ -64,6 +64,29 @@ def test_a_duplicate_id_keeps_only_the_first_item(app: App) -> None:
     assert [r["label"] for r in reply_recorders(app, sheet["id"])] == ["Frage 1"]
 
 
+def test_an_invalid_first_item_still_claims_its_id(app: App) -> None:
+    sheet = app.new_sheet()
+    page = sheet["pages"][0]["id"]
+    valid = {"id": REC, "page": page, "x": 1, "y": 2}
+    write_recorders(app, sheet["id"], [valid | {"lang": "fr"}, valid])
+    assert reply_recorders(app, sheet["id"]) == []
+
+
+def test_a_recorder_on_a_deleted_page_drops_on_read(app: App) -> None:
+    sheet = app.new_sheet()
+    first = sheet["pages"][0]["id"]
+    second = app.client.post(f"/api/sheets/{sheet['id']}/pages", {}).json["pages"][-1]["id"]
+    write_recorders(
+        app,
+        sheet["id"],
+        [{"id": REC, "page": first, "x": 1, "y": 2}, {"id": REC2, "page": second, "x": 1, "y": 2}],
+    )
+    deleted = app.client.delete(f"/api/sheets/{sheet['id']}/pages/{first}")
+    assert deleted.status == 200, deleted.body
+    assert [r["id"] for r in reply_recorders(app, sheet["id"])] == [REC2]
+    assert "recorders.json" in {p.name for p in (app.data / "sheets" / sheet["id"]).iterdir()}
+
+
 def test_a_page_holds_at_most_20_recorders_in_file_order(app: App) -> None:
     sheet = app.new_sheet()
     page = sheet["pages"][0]["id"]

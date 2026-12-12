@@ -146,7 +146,7 @@ BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
 AUDIO_MAX_PER_PAGE = 20
 AUDIO_LABEL_MAX = 60
-RECORDER_LANGS = ("de", "en")  # the first is the default
+RECORDER_DEFAULT_LANG = "de"
 AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
@@ -507,44 +507,35 @@ class Store:
         return None
 
     def _load_audio(self, sheet: Sheet) -> list[AudioItem]:
-        """The sheet's audio.json, validated item by item; any damage means fewer or no items."""
+        """The sheet's audio.json; an item without its file on disk is dropped (agent ADR 0027)."""
         folder = self.sheets / sheet["id"]
-        path = folder / "audio.json"
-        try:
-            data = parse_json(read_regular(path))
-        except FileNotFoundError:
-            return []
-        except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
-            return []
-        items = data.get("items") if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            self._warn_malformed(path, "no items list")
-            return []
-        known = {page["id"] for page in sheet["pages"]}
-        kept: list[AudioItem] = []
-        seen: set[str] = set()
-        per_page: dict[str, int] = {}
-        for raw in items:
-            raw_id = raw.get("id") if isinstance(raw, dict) else None
-            if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
-                if raw_id in seen:
-                    continue
-                seen.add(raw_id)  # the first item with an id wins, valid or not
-            item = _valid_audio_item(raw, known)
-            if item is None or per_page.get(item["page"], 0) >= AUDIO_MAX_PER_PAGE:
-                continue
-            name = self._audio_name(folder, item["id"])
-            if name is None:
-                continue
-            per_page[item["page"]] = per_page.get(item["page"], 0) + 1
-            kept.append({**item, "file": name})
-        return kept
+
+        def with_file(_raw: dict[str, object], spot: AudioSpot) -> AudioItem | None:
+            name = self._audio_name(folder, spot["id"])
+            return None if name is None else {**spot, "file": name}
+
+        return self._load_placed(sheet, "audio.json", with_file)
 
     def _load_recorders(self, sheet: Sheet) -> list[RecorderSpot]:
-        """The sheet's recorders.json, validated item by item like audio.json; any damage means
-        fewer or no recorders. A dropped recorder's recording and transcript stay on disk."""
-        path = self.sheets / sheet["id"] / "recorders.json"
+        """The sheet's recorders.json; lang is `de` or `en`, default `de` (spec #113). A
+        dropped recorder's recording and transcript stay on disk."""
+
+        def with_lang(raw: dict[str, object], spot: AudioSpot) -> RecorderSpot | None:
+            lang = raw.get("lang", RECORDER_DEFAULT_LANG)
+            if lang not in ("de", "en"):
+                return None
+            return {**spot, "lang": "en" if lang == "en" else "de"}  # narrows to the Literal
+
+        return self._load_placed(sheet, "recorders.json", with_lang)
+
+    def _load_placed[T](
+        self, sheet: Sheet, name: str, finish: Callable[[dict[str, object], AudioSpot], T | None]
+    ) -> list[T]:
+        """Items placed on pages (audio.json, recorders.json), validated one by one: bad id,
+        unknown page, off the page, bad label or duplicate id (the first item with an id wins,
+        valid or not), then `finish`'s own check; at most 20 per page, file order kept. A
+        malformed file means no items (logged)."""
+        path = self.sheets / sheet["id"] / name
         try:
             data = parse_json(read_regular(path))
         except FileNotFoundError:
@@ -557,7 +548,7 @@ class Store:
             self._warn_malformed(path, "no items list")
             return []
         known = {page["id"] for page in sheet["pages"]}
-        kept: list[RecorderSpot] = []
+        kept: list[T] = []
         seen: set[str] = set()
         per_page: dict[str, int] = {}
         for raw in items:
@@ -565,15 +556,15 @@ class Store:
             if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
                 if raw_id in seen:
                     continue
-                seen.add(raw_id)  # the first item with an id wins, valid or not
+                seen.add(raw_id)
             spot = _valid_audio_item(raw, known)
-            lang = raw.get("lang", RECORDER_LANGS[0]) if isinstance(raw, dict) else None
-            if spot is None or lang not in RECORDER_LANGS:
+            if spot is None or per_page.get(spot["page"], 0) >= AUDIO_MAX_PER_PAGE:
                 continue
-            if per_page.get(spot["page"], 0) >= AUDIO_MAX_PER_PAGE:
+            item = finish(raw, spot)
+            if item is None:
                 continue
             per_page[spot["page"]] = per_page.get(spot["page"], 0) + 1
-            kept.append({**spot, "lang": "en" if lang == "en" else "de"})
+            kept.append(item)
         return kept
 
     def _known_folders(self) -> set[str]:
