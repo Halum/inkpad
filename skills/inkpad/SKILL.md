@@ -99,6 +99,7 @@ Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages.
 - A circle, underline, tick or strike is a `stroke` (2 or more points, width 1..20). A label anchors at its baseline-left, at most 200 characters, size above 0; Bengali draws in its own script (Noto Sans Bengali), so write it as Bengali, never in Latin letters.
 - Write atomically: put the file in the sheet folder under a name starting with `.tmp-`, then rename it over `marks.json`.
 - Done when `curl -s -b "$JAR" $API/api/sheets/<id>` returns your marks under `marks`. Invalid items are dropped one by one, so compare counts.
+- Stroke marks keep their corners: a point is rounded only where the line turns under 60 degrees and both neighbours are within 40 page units, so give a circle points about every 30 units and a tick just its 3 points (docs/marks.md).
 - The app draws marks in bright red (#ff1744); the writer's own red pen is darker (#c00000), so both stay readable.
 
 ## Put something on the iPad (new sheet)
