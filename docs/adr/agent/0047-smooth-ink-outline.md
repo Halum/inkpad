@@ -1,0 +1,17 @@
+# Smooth ink: one outline per stroke, drawn the same everywhere in the page app
+
+Status: agent decision, awaiting review. Spec: GitHub issue #130 (its "Review round 1 decisions", B3, S3, S5, S7, S8), ticket #132.
+
+**Curve.** The centreline is centripetal Catmull-Rom through the stored points, written as one cubic Bézier per pair of points (Yuksel's form), so a slow curve has no corners and a fast one does not overshoot or loop. Each handle is shortened so it lies over its chord (never behind its point or past the next) and within 4/3 of a reach from the chord's line; a cubic strays at most 3/4 as far as its handles, so the piece stays within the reach. The reach is 3 page units (S7), less when the line is thin (the thinner end's half-width + 1, so ink always covers the chord) or thick (the stroke's widest half-width + 1.5 minus the thicker end's, so no ink passes the spike limit of B3 b). A handle that points backwards (a turn sharper than a right angle) is dropped, so the piece leaves its point straight and the turn is a corner, rounded by the discs. Consecutive points at the same spot are drawn once.
+
+**Pressure.** Raw 0 reads 0.5 first (S8), then each point takes the mean over a 5-point window (2 on each side), the ends repeating their own value: the narrowest window of at least 4 points that is centred, so a frame of samples sharing one force is smoothed across and a point is never pulled by its own side only. The half-width at a point is width x (0.3 + 1.4 p) / 2 and runs linearly along each piece.
+
+**Split seam (S5).** A stroke continues another split at MAX_POINTS when the one before it has 5000 points, the same colour and width, and ends at its first point. The continuing stroke reads that one's last smoothed pressure for the points before its first, and its first point takes it, so the width has no step at the seam. Only drawing does this; the stored strokes are unchanged.
+
+**Outline.** One path per stroke, filled once with the nonzero rule: a disc at each sample (about every 2 page units along a piece) and a quad between neighbouring samples, all wound the same way, so overlaps unite and a stroke that crosses itself has no hole. A single point is a disc. One fill means no darker seams where pieces overlap. The functions (`centreline`, `handle`, `outline`, `disc`) take plain points and half-widths, so the marks (#133) reuse them at a fixed width.
+
+**Wet overlay (S3).** One overlay canvas follows the page this device writes on, else the page of the latest provisional stroke; a provisional stroke on another page while this device writes is drawn on that page's canvas, without clearing it. The overlay is redrawn per animation frame from the whole wet stroke (a shortcut: a very long stroke redraws all its points each frame). Pen-up draws the finished stroke onto the page canvas, or redraws the page when marks are shown on it so they stay on top.
+
+**Switch (S6).** Off draws the segments of before on fixed 1240 x 1754 canvases, overlay included, so the comparison is old against new as a whole.
+
+**Tests.** `tests/fixtures/strokes.json` holds the shared strokes (0-pressure, dot, fast zigzag, slow curve, a 5600-point stroke stored as its two parts, and a line whose pressure jumps between raw 0 and 1 at every point); `tests/ink_shape.py` holds the B3 checks on a 1240 x 1754 mask for both the page app and render.py. The e2e tests (`tests/e2e/test_smooth_ink.py`) draw at a device pixel ratio of 1240 / 900, where the 900 CSS px page has a canvas of exactly 1240 x 1754, so the canvas is the mask.
