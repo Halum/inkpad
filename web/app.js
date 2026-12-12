@@ -1338,10 +1338,20 @@ const CHORD_REACH = 3; // the curve strays at most this far from the chord betwe
 
 /** One stroke, smooth or, with the smooth ink switch off, as segments. @param {CanvasRenderingContext2D} ctx @param {Stroke} stroke @param {number} [seed] see smoothPressures */
 function drawInk(ctx, stroke, seed) {
+  drawPart(ctx, stroke, seed, 0, Infinity);
+}
+
+/**
+ * Pieces [from, to) of a stroke, a piece being the curve (or, switch off, the segment) between two points; part 0
+ * of a one-point stroke is its dot. Returns the stroke's piece count. Parts drawn one after another meet in a shared
+ * disc, so a part boundary is only a faint double edge: the wet overlay makes them rarely (SETTLE_BATCH).
+ * @param {CanvasRenderingContext2D} ctx @param {Stroke} stroke @param {number | undefined} seed @param {number} from @param {number} to
+ */
+function drawPart(ctx, stroke, seed, from, to) {
   const pts = stroke.points;
-  if (!pts.length) return;
+  if (!pts.length) return 0;
   ctx.fillStyle = COLORS[stroke.color];
-  if (!smoothInk) return drawSegments(ctx, stroke);
+  if (!smoothInk) return drawSegments(ctx, stroke, from, to);
   const pressure = smoothPressures(pts, seed);
   /** @type {number[][]} */
   const xy = [];
@@ -1355,9 +1365,11 @@ function drawInk(ctx, stroke, seed) {
     xy.push([x, y]);
     r.push((stroke.width * (0.3 + 1.4 * (pressure[i] ?? 0.5))) / 2);
   });
+  const count = xy.length - 1;
+  if (from >= Math.min(to, count) && !(count === 0 && from === 0)) return count;
   ctx.beginPath();
   const [x0 = 0, y0 = 0] = xy[0] ?? [];
-  if (xy.length === 1) disc(ctx, x0, y0, r[0] ?? 0); // a dot
+  if (!count) disc(ctx, x0, y0, r[0] ?? 0); // a dot
   else {
     // How far a piece may stray from its chord: never so far that a thin end leaves the chord bare (gaps) or a
     // thick one passes the stroke's widest half-width + 2 from it (spikes), spec #130 B3.
@@ -1367,9 +1379,11 @@ function drawInk(ctx, stroke, seed) {
       const b = r[i + 1] ?? 0;
       return Math.min(CHORD_REACH, Math.min(a, b) + 1, widest - Math.max(a, b));
     };
-    outline(ctx, centreline(xy, reach), r);
+    const end = Math.min(to, count);
+    outline(ctx, centreline(xy, reach, from, end), r.slice(from, end + 1));
   }
   ctx.fill();
+  return count;
 }
 
 /**
@@ -1403,11 +1417,12 @@ function seamSeed(prev, stroke) {
  * Cubic Bézier pieces through points (no two alike in a row), one per pair: centripetal Catmull-Rom handles,
  * each shortened by handle() so piece i stays inside its chord's span and within reach(i) of the chord.
  * Shared with the marks (#133). @param {number[][]} xy @param {(i: number) => number} reach
+ * @param {number} [from] first piece @param {number} [to] the piece after the last
  * @returns {number[][]} [ax, ay, c1x, c1y, c2x, c2y, bx, by] per piece
  */
-function centreline(xy, reach) {
+function centreline(xy, reach, from = 0, to = xy.length - 1) {
   const out = [];
-  for (let i = 0; i + 1 < xy.length; i++) {
+  for (let i = from; i < to && i + 1 < xy.length; i++) {
     const p1 = /** @type {number[]} */ (xy[i]);
     const p2 = /** @type {number[]} */ (xy[i + 1]);
     const [c1x, c1y] = handle(xy[i - 1] ?? p1, p1, p2, reach(i));
@@ -1493,19 +1508,21 @@ function quad(ctx, ax, ay, ra, bx, by, rb) {
 }
 
 /** The drawing before spec #130, kept behind the smooth ink switch: a segment per pair of points, its width from the later point's pressure. @param {CanvasRenderingContext2D} ctx @param {Stroke} stroke */
-function drawSegments(ctx, stroke) {
+function drawSegments(ctx, stroke, from = 0, to = Infinity) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   const pts = stroke.points;
   const first = pts[0];
-  if (!first) return;
+  if (!first) return 0;
   if (pts.length === 1) {
+    if (from) return 0;
     ctx.beginPath();
     ctx.arc(first[0] ?? 0, first[1] ?? 0, (stroke.width * (0.3 + 1.4 * pressureOf(first))) / 2, 0, 7);
     ctx.fill();
-    return;
+    return 0;
   }
-  for (let i = 1; i < pts.length; i++) drawSegment(ctx, stroke, /** @type {number[]} */ (pts[i - 1]), /** @type {number[]} */ (pts[i]));
+  for (let i = from + 1; i <= Math.min(to, pts.length - 1); i++) drawSegment(ctx, stroke, /** @type {number[]} */ (pts[i - 1]), /** @type {number[]} */ (pts[i]));
+  return pts.length - 1;
 }
 
 /** @param {CanvasRenderingContext2D} ctx @param {Stroke} stroke @param {number[]} a @param {number[]} b */
@@ -1547,6 +1564,7 @@ function redraw(s, p) {
   if (!p.canvas || !ctx) return;
   ctx.clearRect(0, 0, W, H);
   const wetHere = wet.page === p;
+  if (wetHere) wet.settled.clear(); // drawWet settles the wet strokes' starts again
   drawStrokes(ctx, p.strokes.filter((it) => it.id !== p.editing && !(wetHere && it === p.active)));
   if (!wetHere) for (const pr of p.prov.values()) drawStrokes(ctx, [pr.stroke]);
   if (s.marksOn) drawMarks(ctx, s.marks[p.id] ?? []);
@@ -1557,9 +1575,14 @@ function redraw(s, p) {
  * The wet overlay (spec #130 S3): one canvas over the page being written on, holding the stroke being written there
  * and other devices' provisional strokes. It is redrawn per frame; ink leaves it for the page canvas at pen-up or with
  * its add, so the page canvas is never redrawn per frame. It counts in the canvas budget (agent ADR 0046).
- * @type {{ canvas: HTMLCanvasElement, page: PageState | null, frame: number }}
+ * A wet stroke's start no longer changes once later points exist (the pressure window and the handles look 2 points
+ * ahead), so it settles onto the page canvas in batches and each frame redraws only the tail: settled holds how
+ * many pieces of each wet stroke the page canvas has.
+ * @type {{ canvas: HTMLCanvasElement, page: PageState | null, frame: number, settled: Map<Stroke, number> }}
  */
-const wet = { canvas: /** @type {HTMLCanvasElement} */ (h("canvas", { class: "wet" })), page: null, frame: 0 };
+const wet = { canvas: /** @type {HTMLCanvasElement} */ (h("canvas", { class: "wet" })), page: null, frame: 0, settled: new Map() };
+const LIVE_PIECES = 6; // the last pieces of a wet stroke, still open to change as points arrive
+const SETTLE_BATCH = 32; // pieces settled onto the page canvas at once, so part boundaries stay rare
 
 /** Put the overlay over page p (it must hold a live canvas); the page it leaves draws its provisional strokes itself again. @param {Session} s @param {PageState} p */
 function wetOn(s, p) {
@@ -1573,7 +1596,7 @@ function wetOn(s, p) {
   redraw(s, p);
 }
 
-/** Redraw the overlay now. shortcut: the whole active stroke is redrawn each frame; cache its settled start if long strokes lag. */
+/** Redraw the overlay now: each wet stroke's settled start goes to the page canvas once, its tail to the overlay. */
 function drawWet() {
   cancelAnimationFrame(wet.frame);
   wet.frame = 0;
@@ -1581,8 +1604,18 @@ function drawWet() {
   const ctx = wet.canvas.getContext("2d");
   if (!p || !ctx) return;
   ctx.clearRect(0, 0, W, H);
-  if (p.active) drawInk(ctx, p.active, seamSeed(p.strokes[p.strokes.indexOf(p.active) - 1], p.active));
-  for (const pr of p.prov.values()) drawInk(ctx, pr.stroke, seamSeed(p.strokes.at(-1), pr.stroke));
+  const page = p.canvas?.getContext("2d");
+  /** @type {[Stroke, number | undefined][]} */
+  const strokes = [...p.prov.values()].map((pr) => [pr.stroke, seamSeed(p.strokes.at(-1), pr.stroke)]);
+  if (p.active) strokes.push([p.active, seamSeed(p.strokes[p.strokes.indexOf(p.active) - 1], p.active)]);
+  for (const [stroke, seed] of strokes) {
+    const done = page ? (wet.settled.get(stroke) ?? 0) : 0;
+    const count = drawPart(ctx, stroke, seed, done, Infinity);
+    if (page && count - LIVE_PIECES - done >= SETTLE_BATCH) {
+      drawPart(page, stroke, seed, done, count - LIVE_PIECES);
+      wet.settled.set(stroke, count - LIVE_PIECES);
+    }
+  }
 }
 const scheduleWet = () => {
   if (!wet.frame) wet.frame = requestAnimationFrame(drawWet);
@@ -1592,7 +1625,8 @@ const scheduleWet = () => {
 function commitInk(s, p, stroke) {
   const ctx = p.canvas?.getContext("2d");
   if (ctx && s.marksOn && s.marks[p.id]?.length) redraw(s, p);
-  else if (ctx) drawInk(ctx, stroke, seamSeed(p.strokes[p.strokes.indexOf(stroke) - 1], stroke));
+  else if (ctx) drawPart(ctx, stroke, seamSeed(p.strokes[p.strokes.indexOf(stroke) - 1], stroke), wet.settled.get(stroke) ?? 0, Infinity);
+  wet.settled.delete(stroke);
   if (wet.page === p) drawWet();
 }
 
@@ -1656,18 +1690,18 @@ function onDraw(s, msg) {
     p.prov.set(msg.id, pr);
   }
   const { stroke } = pr;
-  stroke.points.length = Math.min(stroke.points.length, msg.first);
-  const from = stroke.points.length;
+  const had = stroke.points.length;
+  stroke.points.length = Math.min(had, msg.first);
   stroke.points.push(...msg.points);
   clearTimeout(pr.timer);
   pr.timer = window.setTimeout(() => {
     if (dropProv(p, msg.id)) redraw(s, p);
   }, PROVISIONAL_MS);
   if (!wet.page?.active) wetOn(s, p); // the overlay stays with this device's own stroke
-  if (wet.page === p) return scheduleWet();
-  const ctx = p.canvas.getContext("2d");
-  if (!ctx || from === 0) return redraw(s, p);
-  drawInk(ctx, stroke); // over what it drew before: the page canvas is not cleared
+  // Restarted points may undo a settled start; on a page without the overlay (this device writes elsewhere) the
+  // stroke is drawn with its page, once per message.
+  if (wet.page === p && msg.first >= had) return scheduleWet();
+  redraw(s, p);
 }
 
 /** Another device erased a stroke: Undo or Redo here must not bring it back. */

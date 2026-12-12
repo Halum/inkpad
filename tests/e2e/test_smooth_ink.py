@@ -8,6 +8,7 @@ import math
 from typing import Any
 
 import pytest
+from PIL import ImageChops
 from playwright.sync_api import Browser, Page
 
 from tests.conftest import App
@@ -50,6 +51,11 @@ async ([pts, phase]) => {
       await frame();
     }
   }
+  if (phase === 'burst') {
+    for (const p of pts) el.dispatchEvent(make('pointermove', p, 1));
+    await frame();
+    await frame();
+  }
   if (phase === 'up') el.dispatchEvent(make('pointerup', pts[pts.length - 1], 0));
 }
 """
@@ -64,6 +70,17 @@ CLEARS_INIT = """
   };
 })();
 """
+# Count arc calls per canvas: the cost of drawing ink is about one disc per sample.
+ARCS_INIT = """
+(() => {
+  const arc = CanvasRenderingContext2D.prototype.arc;
+  CanvasRenderingContext2D.prototype.arc = function (...a) {
+    this.canvas.arcs = (this.canvas.arcs || 0) + 1;
+    return arc.apply(this, a);
+  };
+})();
+"""
+ARCS_JS = "() => document.querySelector('.page canvas.wet').arcs || 0"
 CLEARS_JS = """
 () => [...document.querySelector('.page').querySelectorAll('canvas')].map((c) => c.clears || 0)
 """
@@ -77,6 +94,13 @@ WIDTH_JS = "() => document.querySelector('.page canvas').width"
 def snap(page: Page, nth: int = 0) -> Any:
     url = str(page.evaluate(SNAP_JS, nth))
     return alpha_mask(base64.b64decode(url.split(",", 1)[1]))
+
+
+def same(a: Any, b: Any) -> bool:
+    """No pixel differs by more than a quarter of full ink. Where a wet stroke's settled start
+    meets its tail the two fills share an anti-aliased edge pixel or two (ADR 0047), and the two
+    devices settle at different points."""
+    return max(ImageChops.difference(a, b).histogram()[65:]) == 0
 
 
 def seeded(app: App, strokes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -161,8 +185,9 @@ def test_the_stroke_does_not_jump_at_pen_up(browser: Browser, app: App) -> None:
         sheet = app.new_sheet()
         open_unit(ink, sheet)
         page.evaluate(PEN_JS, [pts, "down"])
-        page.evaluate(PEN_JS, [pts[1:], "move"])
-        live = snap(page)
+        page.evaluate(PEN_JS, [pts[1:-2], "move"])
+        live = snap(page)  # before the last points arrive: they settle the end at pen-up
+        page.evaluate(PEN_JS, [pts[-2:], "move"])
         page.evaluate(PEN_JS, [pts, "up"])
         ink.wait_strokes(sheet, 1)
         final = snap(page)
@@ -207,11 +232,11 @@ def test_a_provisional_stroke_draws_like_the_writer_sees_it(browser: Browser, ap
         writer.evaluate(PEN_JS, [pts, "down"])
         writer.evaluate(PEN_JS, [pts[1:], "move"])
         mine = snap(writer)
-        b.wait_for(lambda: jumped(mine, snap(reader), pts[:1]) == 0, timeout=5)
+        b.wait_for(lambda: same(mine, snap(reader)), timeout=5)
         writer.evaluate(PEN_JS, [pts, "up"])
         a.wait_strokes(sheet, 1)
         done = snap(writer)
-        b.wait_for(lambda: jumped(done, snap(reader), pts[:1]) == 0, timeout=5)
+        b.wait_for(lambda: same(done, snap(reader)), timeout=5)
 
 
 def test_the_smooth_ink_switch_flips_the_drawing_at_once(browser: Browser, app: App) -> None:
@@ -262,3 +287,69 @@ def test_smooth_ink_stored_off_acts_only_while_debug_is_on(browser: Browser, app
         debug.click()
         ink.wait_for(lambda: page.evaluate(WIDTH_JS) == sharp, timeout=2)
         assert page.evaluate("localStorage.getItem('inkpad.smoothInk')") == "off"
+
+
+def test_a_split_stroke_has_no_step_at_its_seam(browser: Browser, app: App) -> None:
+    # The part after the seam starts with the pressure the first part ended with (S5), so the
+    # pair draws like one unsplit stroke; starting from its own first pressure would bulge.
+    split = CASES["seam_step"]
+    # The same line as one stroke, from 60 points before the seam (smoothing looks 2 points ahead).
+    whole = [{**split[0], "points": split[0]["points"][-60:] + split[1]["points"][1:]}]
+    seam = int(split[1]["points"][0][0])
+    with device(browser, app, *WIDE, UNIT_DPR) as page:
+        ink = Ink(page, app)
+        open_unit(ink, seeded(app, split))
+        a = snap(page)
+        open_unit(ink, seeded(app, whole))
+        b = snap(page)
+        steps = [thickness(a, x) - thickness(b, x) for x in range(seam - 12, seam + 12)]
+        assert max(abs(d) for d in steps) <= 2, steps
+
+
+def test_a_stroke_split_while_writing_is_whole(browser: Browser, app: App) -> None:
+    pts = [
+        [150 + (i % 900), 200 + 40 * (i // 900) + 10 * math.sin(i / 20), 0.5] for i in range(5300)
+    ]
+    with device(browser, app, *WIDE, UNIT_DPR) as page:
+        ink = Ink(page, app)
+        sheet = app.new_sheet()
+        open_unit(ink, sheet)
+        page.evaluate(PEN_JS, [pts, "down"])
+        page.evaluate(PEN_JS, [pts[1:], "burst"])
+        page.evaluate(PEN_JS, [pts, "up"])
+        ink.wait_strokes(sheet, 2)
+        strokes = ink.strokes(sheet)
+        mask = snap(page)
+        assert gaps(mask, strokes) == []
+        assert spikes(mask, strokes) == 0
+
+
+def test_live_drawing_costs_the_same_late_in_a_long_stroke(browser: Browser, app: App) -> None:
+    # Only the tail of the stroke being written is redrawn per frame; its settled start moves to
+    # the page canvas, so frame 990 costs what frame 50 does.
+    pts = [
+        [150 + (i % 900), 300 + 40 * (i // 900) + 10 * math.sin(i / 15), 0.5] for i in range(1000)
+    ]
+    with device(browser, app, *WIDE, UNIT_DPR) as page:
+        page.add_init_script(ARCS_INIT)
+        page.add_init_script(CLEARS_INIT)
+        ink = Ink(page, app)
+        sheet = app.new_sheet()
+        open_unit(ink, sheet)
+        page.evaluate(PEN_JS, [pts, "down"])
+        page.evaluate(PEN_JS, [pts[1:40], "burst"])
+        page.evaluate("() => { document.querySelector('.page canvas.wet').arcs = 0; }")
+        page.evaluate(PEN_JS, [pts[40:60], "move"])
+        early = page.evaluate(ARCS_JS)
+        page.evaluate(PEN_JS, [pts[60:980], "burst"])
+        page.evaluate(RESET_JS)
+        page.evaluate("() => { document.querySelector('.page canvas.wet').arcs = 0; }")
+        page.evaluate(PEN_JS, [pts[980:], "move"])
+        late = page.evaluate(ARCS_JS)
+        assert page.evaluate(CLEARS_JS)[0] == 0  # the page canvas only gains ink meanwhile
+        assert late <= early * 1.5, (early, late)
+        page.evaluate(PEN_JS, [pts, "up"])
+        ink.wait_strokes(sheet, 1)
+        mask = snap(page)
+        assert gaps(mask, ink.strokes(sheet)) == []
+        assert spikes(mask, ink.strokes(sheet)) == 0
