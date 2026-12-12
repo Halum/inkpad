@@ -7,7 +7,8 @@ dependencies = ["websockets==17.4", "Pillow==13.0.0"]
 
 [project.optional-dependencies]
 # The transcriber (agent ADR 0042): on the server only; CI and dev use a fake command.
-transcribe = ["faster-whisper==1.2.1"]
+# av is pinned too: faster-whisper 1.2.1 fails on av 19 (open() lost metadata_errors).
+transcribe = ["faster-whisper==1.2.1", "av==15.1.0"]
 
 # Setup on a fresh clone: python3 -m venv .venv && .venv/bin/pip install websockets==17.4 Pillow==13.0.0, then
 # .venv/bin/pip install --group dev (or pytest==... from the list below), npm install, ./verify.

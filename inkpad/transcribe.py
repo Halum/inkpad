@@ -169,16 +169,20 @@ class Transcriber:
             else:
                 command = wall(self.model, recording, lang)
                 env = {"HF_HUB_OFFLINE": "1", "LANG": "C.UTF-8", "HOME": "/tmp"}  # noqa: S108
+            proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's setting
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
         except RuntimeError as exc:
             self._end(job, {"state": "failed", "error": str(exc)})
             return
-        proc = subprocess.Popen(  # noqa: S603 - the command comes from the server's setting
-            command,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        except OSError:  # the command cannot start: a crash, never a transcript stuck waiting
+            log.exception("transcription of recorder %s could not start", job.recorder)
+            self._end(job, {"state": "failed", "error": FAILED})
+            return
         with self._cond:
             self._proc = proc
             if self._stop:

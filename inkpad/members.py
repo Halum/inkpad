@@ -493,9 +493,9 @@ class Spaces:
             self.transcriber.release(member_id)
             raise
         job = transcribe.Job(member_id, store, sheet_id, recorder_id, str(record["recorded"]))
-        self.transcriber.add(job)
         news = transcribe.message(sheet_id, recorder_id, record)
-        self._recorder_changed(member_id, sheet_id, news)
+        self._recorder_changed(member_id, sheet_id, news)  # before the job can end and say so
+        self.transcriber.add(job)
         return str(record["state"])
 
     def _resume(self, member_id: str, store: Store) -> None:

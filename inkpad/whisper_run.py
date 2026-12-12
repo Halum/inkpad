@@ -27,7 +27,7 @@ def main(argv: list[str]) -> None:
     engine = whisper.WhisperModel(model, device="cpu", compute_type="int8")
     segments, info = engine.transcribe(recording, language=lang, vad_filter=False)
     seconds = round(float(info.duration), 2)
-    if seconds > LONGEST:  # segments are lazy: nothing was decoded past the header
+    if seconds > LONGEST:  # decoded to measure it, but never transcribed
         print(json.dumps({"seconds": seconds}))
         return
     text = " ".join(part.text.strip() for part in segments)

@@ -25,7 +25,7 @@ from inkpad.server import allowed_host_names, make_server
 ROOT_DIR = Path(__file__).parent.parent
 FIXTURES = Path(__file__).parent / "fixtures"
 # Recordings wait for a transcript that never comes unless a test says otherwise (spec #113).
-HOLD_TRANSCRIBER = [sys.executable, str(FIXTURES / "fake_transcriber.py"), "hold", "/nonexistent"]
+HOLD_TRANSCRIBER = [sys.executable, str(FIXTURES / "fake_transcriber.py"), "sleep", "-"]
 WEB = Path(__file__).parent.parent / "web"
 PAGE_W, PAGE_H = 1240, 1754
 

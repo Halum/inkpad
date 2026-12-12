@@ -95,7 +95,7 @@ A control panel placed on a page for one spoken answer: an item in the sheet's `
 The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` in the sheet folder; a new one replaces the old, which goes to the trash. Only the server writes it. _Avoid_: voice note, dictation, audio
 
 **Transcript**:
-The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. _Avoid_: dictation, caption
+The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
 **Trash**:
 Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive

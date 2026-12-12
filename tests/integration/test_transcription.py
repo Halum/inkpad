@@ -16,7 +16,7 @@ import pytest
 from websockets.sync.client import ClientConnection
 
 from inkpad import members, transcribe
-from tests.conftest import FIXTURES, App, wait_past
+from tests.conftest import FIXTURES, HOLD_TRANSCRIBER, App, wait_past
 from tests.integration.test_live import _connect
 from tests.integration.test_recorders import REC
 from tests.integration.test_recordings import MP4, WEBM, recorder, sheet_with_recorder, upload
@@ -273,6 +273,24 @@ def test_without_bubblewrap_the_default_transcriber_fails_at_once(
     assert got["recording"]["error"] == (
         "bubblewrap is not installed: transcription never runs unwalled"
     )
+
+
+def test_a_command_that_cannot_start_ends_failed(start: Callable[..., App], tmp_path: Path) -> None:
+    app = start(transcribe_command=[str(tmp_path / "no-such-transcriber")])
+    sid, _ = sheet_with_recorder(app)
+    assert upload(app.client, sid).status == 202
+    got = settled(app, sid)
+    assert (got["state"], got["recording"]["error"]) == ("failed", "transcription failed")
+
+
+def test_the_default_test_transcriber_holds(tmp_path: Path) -> None:
+    proc = subprocess.Popen([*HOLD_TRANSCRIBER, "de", str(tmp_path / "r.m4a")])
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(timeout=1)
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 FAKE_BWRAP = f"""#!{PYTHON}

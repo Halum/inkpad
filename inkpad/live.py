@@ -258,16 +258,15 @@ class LiveServer:
 
     def _agent_changed(self, member: str, sheet_id: str, state: str, reply: Json | None) -> None:
         """Tell every device on the sheet what Claude is doing; called with no agent lock held."""
-        text = self._agent_message(state, reply)
-        with self._hub_lock:
-            for sub in self._hub.get(Room(member, sheet_id), ()):
-                sub.put(text)
+        self._broadcast(Room(member, sheet_id), self._agent_message(state, reply))
 
     def _recorder_changed(self, member: str, sheet_id: str, message: Json) -> None:
         """Tell every device of the member on the sheet a recorder's transcript state."""
-        text = json.dumps(message)
+        self._broadcast(Room(member, sheet_id), json.dumps(message))
+
+    def _broadcast(self, room: Room, text: str) -> None:
         with self._hub_lock:
-            for sub in self._hub.get(Room(member, sheet_id), ()):
+            for sub in self._hub.get(room, ()):
                 sub.put(text)
 
     def _announce(self, room: Room) -> None:

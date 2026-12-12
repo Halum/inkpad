@@ -2,7 +2,7 @@
 
 ok prints a transcript naming the language and the recording's size; fail exits 1; garbage
 prints no JSON; long reports 700 s; hold appends its pid to GATE.pids and waits until GATE
-exists, then answers like ok.
+exists, then answers like ok; sleep waits until it is killed.
 """
 
 import json
@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 
 mode, gate, lang, recording = sys.argv[1:5]
+while mode == "sleep":
+    time.sleep(1)
 if mode == "hold":
     with Path(gate + ".pids").open("a") as pids:
         pids.write(f"{os.getpid()}\n")
