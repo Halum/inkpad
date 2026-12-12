@@ -289,7 +289,7 @@ class Agent:
             lines.append(f"Note from the writer: {note}")
         if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
-        lines += self._spoken_lines(sheet_id, page)
+        lines += self._spoken_lines(sheet_id, page if isinstance(page, str) else None)
         lines += [
             ANSWER_LINE,
             "When a page background is coloured, the writer's ink colours are exact in"
@@ -306,7 +306,7 @@ class Agent:
         ]
         return "\n".join(lines)
 
-    def _spoken_lines(self, sheet_id: str, page: object) -> list[str]:
+    def _spoken_lines(self, sheet_id: str, page: str | None) -> list[str]:
         """The check prompt's recorders: the checked page's, or the whole sheet's (spec #113)."""
         recorders = [
             r for r in self.store.get_sheet(sheet_id)["recorders"] if page in (None, r["page"])
@@ -320,7 +320,7 @@ class Agent:
                 spot += f" (label {json.dumps(r['label'], ensure_ascii=False)})"
             rec = r.get("recording", {})
             if r["state"] == "done":
-                state = f"transcript-{r['id']}.json, spoken in {rec.get('lang', r['lang'])}"
+                state = f"transcript-{r['id']}.json, spoken in {rec['lang']}"
             elif r["state"] == "transcribing":
                 state = f"still transcribing, {NOT_GRADED}"
             elif r["state"] == "failed":
