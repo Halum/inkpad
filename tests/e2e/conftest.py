@@ -71,22 +71,25 @@ async ([b64, kind]) => {
 }
 """
 
+# Canvas probes count in page units (1240 x 1754), whatever backing store the canvas has.
 CANVAS_RED_JS = """
-() => [...document.querySelectorAll('.page canvas')].reduce((n, c) => {
+() => Math.round([...document.querySelectorAll('.page canvas')].reduce((n, c) => {
   if (!c.width) return n;
   const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-  for (let i = 0; i < d.length; i += 4) if (d[i] > 230 && d[i + 1] < 80 && d[i + 3] > 100) n++;
-  return n;
-}, 0)
+  let m = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i] > 230 && d[i + 1] < 80 && d[i + 3] > 100) m++;
+  return n + m * (1240 / c.width) ** 2;
+}, 0))
 """
 
 CANVAS_INK_JS = """
-() => [...document.querySelectorAll('.page canvas')].reduce((n, c) => {
+() => Math.round([...document.querySelectorAll('.page canvas')].reduce((n, c) => {
   if (!c.width) return n;
   const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
-  return n;
-}, 0)
+  let m = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 0) m++;
+  return n + m * (1240 / c.width) ** 2;
+}, 0))
 """
 
 
@@ -158,7 +161,7 @@ class Ink:
         # Only pages near the viewport get a live canvas: scroll to the page and wait for it.
         target = self.page.locator(".page").nth(nth)
         target.scroll_into_view_if_needed()
-        target.locator("canvas").wait_for(state="attached")
+        target.locator("canvas").first.wait_for(state="attached")
         self.page.evaluate(DRAW_JS, [pts, kind, nth])
 
     def wait_for(self, check: Callable[[], bool], timeout: float = 12.0) -> None:

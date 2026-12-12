@@ -10,15 +10,16 @@ STROKE_A = [[100, 300], [400, 320], [700, 300]]
 STROKE_B = [[100, 700], [400, 720], [700, 700]]
 ERASE_A = [[300, 280], [300, 300], [300, 320], [300, 340]]
 
+# Any canvas of the first page: the page canvas or the wet overlay over it (spec #130).
 INK_AT_JS = """
-([x, y]) => {
-  const c = document.querySelector('.page canvas');
+([x, y]) => [...document.querySelector('.page').querySelectorAll('canvas')].some((c) => {
+  if (!c.width) return false;
   const k = c.width / 1240;
   const ctx = c.getContext('2d');
   const d = ctx.getImageData(Math.round(x * k) - 3, Math.round(y * k) - 3, 7, 7).data;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
   return false;
-}
+})
 """
 
 
