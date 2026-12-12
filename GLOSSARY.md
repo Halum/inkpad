@@ -86,7 +86,16 @@ The folder where a source waits before it becomes a sheet. _Avoid_: Upload folde
 The PDF or image file a sheet's backgrounds were made from. _Avoid_: Worksheet, original, upload
 
 **Audio**:
-A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: Recording, sound
+A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: sound
+
+**Recorder**:
+A control panel placed on a page for one spoken answer: an item in the sheet's `recorders.json` (id, page, x, y, optional label, default language `de` or `en`), placed by the sheet maker next to its question. A page can hold several. _Avoid_: voice note, dictation
+
+**Recording**:
+The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` in the sheet folder; a new one replaces the old, which goes to the trash. Only the server writes it. _Avoid_: voice note, dictation, audio
+
+**Transcript**:
+The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. _Avoid_: dictation, caption
 
 **Trash**:
 Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
