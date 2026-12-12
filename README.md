@@ -25,7 +25,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
 - Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
 - A debug log for Pencil trouble: it records pen and touch input on the page, and a Flag button saves the last 30 seconds to the server. While debug is on, two switches turn the palm guard off and let one finger scroll from script, for testing
-- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom; still a spike and may change
+- Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom, and recorders work in it (iOS asks for the microphone once); still a spike and may change
 - Corrections ("marks") are a separate red layer: strokes and text labels, shown or hidden with one button, never touched by the eraser or Undo
 
 ## How it fits together
