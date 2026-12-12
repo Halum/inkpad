@@ -13,6 +13,8 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw
 
+from inkpad.render import COLORS, draw_page
+
 W, H = 1240, 1754
 INK = 128  # a pixel at least half covered counts as ink
 CASES: dict[str, list[dict[str, Any]]] = json.loads(
@@ -126,3 +128,32 @@ def jumped(live: Image.Image, final: Image.Image, points: list[list[float]]) -> 
 def thickness(mask: Image.Image, x: int) -> int:
     """Ink pixels in one column."""
     return _count(mask.crop((x, 0, x + 1, mask.height)).point(lambda v: 255 if v >= INK else 0))
+
+
+def png_mask(strokes: list[dict[str, Any]]) -> Image.Image:
+    """The strokes drawn alone by render.py into the page PNG, as a mask: how far each pixel went
+    from white toward the strokes' colour (each fixture case has one colour)."""
+    page = draw_page((W, H), None, strokes).convert("L")
+    r, g, b, _ = COLORS[strokes[0]["color"]]
+    full = 255 - (299 * r + 587 * g + 114 * b) / 1000
+    return page.point(lambda v: min(255, round((255 - v) * 255 / full)))
+
+
+def parity(a: Image.Image, b: Image.Image) -> tuple[float, int]:
+    """(B2) Two drawings of the same ink: the IoU of their ink, and the ink pixels of either
+    farther than 2 page units from the other's ink."""
+    ia = a.point(lambda v: 255 if v >= INK else 0)
+    ib = b.point(lambda v: 255 if v >= INK else 0)
+    inter = _count(ImageChops.multiply(ia, ib))
+    union = _count(ImageChops.lighter(ia, ib))
+
+    def grown(img: Image.Image) -> Image.Image:
+        out = img
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                if dx * dx + dy * dy <= 4:
+                    out = ImageChops.lighter(out, ImageChops.offset(img, dx, dy))
+        return out
+
+    far = _count(ImageChops.subtract(ia, grown(ib))) + _count(ImageChops.subtract(ib, grown(ia)))
+    return inter / union, far
