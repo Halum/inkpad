@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -401,3 +402,42 @@ def test_a_damaged_public_sheet_answers_404_like_a_missing_one(
     got = ann.post(f"/api/sheets/{sheet['id']}/copy", {})
     want = ann.post(f"/api/sheets/{MISSING}/copy", {})
     assert (got.status, got.body) == (want.status, want.body)
+
+
+def _public_folder(app: App, name: str) -> dict[str, Any]:
+    folder: dict[str, Any] = app.client.post("/api/folders", {"name": name}).json
+    sheet = app.new_sheet("Inside")
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    app.client.put(f"/api/folders/{folder['id']}/public", {"public": True})
+    return folder
+
+
+def test_copying_into_a_used_name_numbers_the_copy(three: tuple[App, Client, Client]) -> None:
+    app, ann, _ = three
+    folder = _public_folder(app, "Lektion 3")
+    assert ann.post("/api/folders", {"name": "lektion 3"}).status == 201
+    names = [
+        ann.post(f"/api/folders/{folder['id']}/copy", {}).json["folder"]["name"] for _ in range(2)
+    ]
+    assert names == ["Lektion 3 (2)", "Lektion 3 (3)"]
+
+
+def test_copies_at_once_get_different_numbers(three: tuple[App, Client, Client]) -> None:
+    app, ann, _ = three
+    folder = _public_folder(app, "Lektion 4")
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(
+            pool.map(lambda _: ann.post(f"/api/folders/{folder['id']}/copy", {}), range(4))
+        )
+    assert [r.status for r in replies] == [201] * 4
+    names = sorted(r.json["folder"]["name"] for r in replies)
+    assert names == ["Lektion 4", "Lektion 4 (2)", "Lektion 4 (3)", "Lektion 4 (4)"]
+
+
+def test_a_long_name_is_cut_so_the_number_fits(three: tuple[App, Client, Client]) -> None:
+    app, ann, _ = three
+    long = "Ü" * 117 + " ab"
+    folder = _public_folder(app, long)
+    assert ann.post(f"/api/folders/{folder['id']}/copy", {}).json["folder"]["name"] == long
+    copy = ann.post(f"/api/folders/{folder['id']}/copy", {}).json["folder"]["name"]
+    assert copy == "Ü" * 116 + " (2)"
