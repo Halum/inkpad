@@ -158,3 +158,35 @@ def test_delete_folder_skips_a_damaged_sheet_and_a_stray_entry(app: App) -> None
     (app.data / "sheets" / "stray-file").write_text("x", "utf-8")
     assert app.client.delete(f"/api/folders/{folder['id']}").status == 200
     assert app.client.get(f"/api/sheets/{good['id']}").json["folder"] is None
+
+
+def test_creating_a_folder_with_a_used_name_answers_409(app: App) -> None:
+    new_folder(app, "Deutsch A1")
+    reply = app.client.post("/api/folders", {"name": "  deutsch a1 "})
+    assert reply.status == 409
+    assert reply.json == {"error": 'A folder named "deutsch a1" already exists.'}
+    assert [f["name"] for f in app.client.get("/api/folders").json["folders"]] == ["Deutsch A1"]
+
+
+def test_renaming_a_folder_to_a_used_name_answers_409_and_a_case_change_passes(app: App) -> None:
+    deutsch = new_folder(app, "deutsch")
+    other = new_folder(app, "Englisch")
+    clash = app.client.patch(f"/api/folders/{other['id']}", {"name": "DEUTSCH "})
+    assert clash.status == 409
+    assert clash.json == {"error": 'A folder named "DEUTSCH" already exists.'}
+    own = app.client.patch(f"/api/folders/{deutsch['id']}", {"name": "Deutsch"})
+    assert own.status == 200
+    names = [f["name"] for f in app.client.get("/api/folders").json["folders"]]
+    assert names == ["Deutsch", "Englisch"]
+
+
+def test_old_duplicates_stay_and_renaming_one_to_the_other_answers_409(app: App) -> None:
+    rows = [
+        {"id": f"{n:012x}", "name": "Kapitel", "created": "2026-12-01T00:00:00.000Z"}
+        for n in (1, 2)
+    ]
+    (app.data / "folders.json").write_text(json.dumps({"folders": rows}), "utf-8")
+    assert app.client.get("/api/folders").json == {"folders": rows}
+    reply = app.client.patch(f"/api/folders/{rows[1]['id']}", {"name": "kapitel"})
+    assert reply.status == 409
+    assert app.client.get("/api/folders").json == {"folders": rows}

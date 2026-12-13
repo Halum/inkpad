@@ -386,6 +386,28 @@ def _clean_name(name: object) -> str:
     return name.strip()
 
 
+def _same_name(a: str, b: str) -> bool:
+    """Folder names match ignoring case and surrounding spaces (agent ADR 0051)."""
+    return a.strip().casefold() == b.strip().casefold()
+
+
+def _refuse_clash(folders: list[Folder], name: str, keep: str | None = None) -> None:
+    """ConflictError when a folder other than `keep` already has the name."""
+    if any(f["id"] != keep and _same_name(f["name"], name) for f in folders):
+        raise ConflictError(f'A folder named "{name}" already exists.')
+
+
+def _free_name(folders: list[Folder], name: str) -> str:
+    """The name, or "<name> (n)" with the first n from 2 no folder has (agent ADR 0051)."""
+    taken = {f["name"].strip().casefold() for f in folders}
+    found, number = name, 1
+    while found.casefold() in taken:
+        number += 1
+        suffix = f" ({number})"
+        found = name[: NAME_MAX - len(suffix)].rstrip() + suffix
+    return found
+
+
 def _public_flag(value: object) -> bool:
     if not isinstance(value, bool):
         raise InvalidError("public must be true or false")
@@ -899,11 +921,16 @@ class Store:
         with self._lock:
             return self._read_folders()
 
-    def create_folder(self, name: object) -> Folder:
+    def create_folder(self, name: object, *, numbered: bool = False) -> Folder:
+        """A new folder; a used name is refused (ConflictError), or with `numbered` made free
+        as "Name (2)", "(3)", the first free number, the name cut so it fits NAME_MAX."""
         clean = _clean_name(name)
         with self._lock:
             self._room(folders=1)
             folders = self._read_folders()
+            if numbered:
+                clean = _free_name(folders, clean)
+            _refuse_clash(folders, clean)
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
             self._write_folders([*folders, folder])
             return folder
@@ -920,6 +947,7 @@ class Store:
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
+            _refuse_clash(folders, clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
             return folder
