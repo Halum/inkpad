@@ -1,6 +1,10 @@
 // The login page: the only page a device without a session sees. The right member key sets the
 // session cookie, then the page reloads into the app at the same address.
 
+// Bug #128: this page reloads into the app at the same address, and the browser would put back this
+// page's scroll (0) over the position the app restores for a sheet. Nothing here needs it restored.
+history.scrollRestoration = "manual";
+
 const form = /** @type {HTMLFormElement} */ (document.querySelector("#login form"));
 const input = /** @type {HTMLInputElement} */ (form.querySelector("input"));
 const button = /** @type {HTMLButtonElement} */ (form.querySelector("button"));

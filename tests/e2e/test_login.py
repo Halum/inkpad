@@ -89,6 +89,31 @@ def test_a_launch_from_outside_the_site_still_opens_the_app(stranger: Page, app:
     expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
 
 
+def test_logging_in_at_a_sheet_opens_it_where_the_writer_left_off(stranger: Page, app: App) -> None:
+    """Bug #128: the login page reloads at the sheet address, and the browser's own scroll
+    restoration put back the login page's 0 after the app had restored the saved position."""
+    sheet = app.new_sheet("Long")
+    for _ in range(4):
+        sheet = app.client.post(f"/api/sheets/{sheet['id']}/pages").json
+    pos = {"page": sheet["pages"][2]["id"], "y": 0.5}
+    assert app.client.put(f"/api/sheets/{sheet['id']}/position", pos).status == 200
+    stranger.goto(f"/#/sheet/{sheet['id']}")
+    _log_in(stranger, app.key)
+    stranger.wait_for_selector(".page[data-ink='loaded'] canvas")
+    stranger.wait_for_timeout(500)  # past any late scroll restoration
+    top = stranger.evaluate(
+        """() => {
+          for (const [i, el] of [...document.querySelectorAll('.page')].entries()) {
+            const r = el.getBoundingClientRect();
+            if (r.bottom > 0) return { i, y: Math.max(0, -r.top / r.height) };
+          }
+          return null;
+        }"""
+    )
+    assert top["i"] == 2, top
+    assert abs(top["y"] - 0.5) <= 0.01, top
+
+
 def test_logout_warns_while_ink_waits_then_clears_the_device(stranger: Page, app: App) -> None:
     stranger.goto("/")
     _log_in(stranger, app.key)
