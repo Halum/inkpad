@@ -7,7 +7,7 @@ import shutil
 import threading
 from typing import Any
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Dialog, Page, expect
 
 from inkpad.live import LiveServer
 from tests.conftest import FIXTURES, PAGE_H, PAGE_W, App, png_size, wait_past
@@ -220,6 +220,28 @@ def test_add_page_under_a_page_inserts_a_blank_page_after(page: Page, app: App, 
     assert len(ink.strokes(after, nth=2)) == 1
     ink.draw(STROKE_A, nth=1)  # the new blank page takes ink like any page
     ink.wait_strokes(after, 1, nth=1)
+
+
+def test_add_page_asks_first_and_cancel_adds_nothing(app: App, other: Ink) -> None:
+    sheet = app.new_sheet()
+    sheet = app.client.post(f"/api/sheets/{sheet['id']}/pages").json
+    other.open_sheet(sheet)  # `other` answers no dialog by itself
+    asked: list[str] = []
+
+    def refuse(dialog: Dialog) -> None:
+        asked.append(dialog.message)
+        dialog.dismiss()
+
+    other.page.once("dialog", refuse)
+    other.page.get_by_role("button", name="Add page below page 2").click()
+    assert asked == ["Add a blank page below page 2?"]
+    expect(other.page.get_by_role("button", name="Delete page 2")).to_be_visible()
+    expect(other.page.locator(".page")).to_have_count(2)
+    assert len(app.client.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 2
+    other.page.once("dialog", lambda dialog: dialog.accept())
+    other.page.get_by_role("button", name="Add page below page 2").click()
+    expect(other.page.locator(".page")).to_have_count(3)
+    assert len(app.client.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 3
 
 
 def test_add_page_lands_after_its_page_when_another_device_deleted_a_page(
