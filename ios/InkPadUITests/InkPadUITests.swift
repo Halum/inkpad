@@ -386,9 +386,12 @@ final class InkPadUITests: XCTestCase {
         let s = newSheet("Pages")
         let (app, web) = launch("#/sheet/\(s.id)")
         tap(web, "Add page below page 1")
+        // both buttons ask with confirm(): the shell must show it
+        let ask = app.alerts.firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 10), "confirm() showed nothing, so a page can never be added")
+        ask.buttons["OK"].tap()
         XCTAssertTrue(pageCaption(web, 2, of: 2).waitForExistence(timeout: 15), "the page was not added")
         tap(web, "Delete page 2")
-        // the page asks with confirm(): the shell must show it
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 10), "confirm() showed nothing, so a page can never be deleted")
         alert.buttons["OK"].tap()

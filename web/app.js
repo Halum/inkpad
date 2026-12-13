@@ -2471,6 +2471,7 @@ function addPageEl(s, p, list, prev) {
   else list.append(slot);
   attachDrawing(s, p, el);
   add.addEventListener("click", async () => {
+    if (!confirm("Add a blank page below page " + (s.pages.indexOf(p) + 1) + "?")) return;
     let reply;
     try {
       reply = /** @type {SheetReply} */ (await api("POST", "/api/sheets/" + p.sheetId + "/pages", { after: p.id }));
