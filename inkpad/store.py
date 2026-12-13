@@ -187,6 +187,9 @@ UPDATE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # a file an update
 UPDATE_JSON_MAX = 256 * 1024
 UPDATE_FILE_MAX = 50 * 1024 * 1024
 UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
+SIDECAR = ".instructions.md"  # <file name>.instructions.md beside an inbox file (agent ADR 0052)
+SIDECAR_MAX = 256 * 1024
+RESERVED_DROPS = ("failed", ".processing")  # inbox folders that are never folder drops
 PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
 MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
 OP_TYPES = ("add", "erase", "restore")
@@ -452,10 +455,15 @@ class Store:
             else:
                 tmp.unlink(missing_ok=True)
         for stuck in self.processing.iterdir():
-            if stuck.is_dir():  # an update cut off by a crash may be half applied: never rerun it
-                self._fail_update(stuck, "interrupted by a restart")
-            else:  # a crash mid-import: try again
+            if stuck.is_symlink() or not stuck.is_dir():  # a crash mid-import: try again
                 stuck.rename(_unique(self.inbox, stuck.name))
+            elif UPDATE_DIR.fullmatch(stuck.name):  # may be half applied: never rerun it
+                self._fail_update(stuck, "interrupted by a restart")
+            else:  # a folder drop: what is left was not imported yet, and never runs twice
+                failed = _Failed(self.failed, stuck.name)
+                for entry in sorted(stuck.iterdir()):
+                    failed.put(entry, "interrupted by a restart")
+                stuck.rmdir()
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
         self._closed = False
@@ -1647,20 +1655,51 @@ class Store:
     def _import_inbox(self) -> None:
         """Import every settled file in the inbox. Runs under the lock; never raises."""
         for entry in sorted(self.inbox.iterdir()):
-            if entry.name.startswith(".") or entry.suffix.lower() not in IMPORT_EXTS:
+            if entry.name.startswith("."):
                 continue
             try:
-                if entry.is_symlink() or not entry.is_file():
+                if entry.name.endswith(SIDECAR):
+                    self._orphan_sidecar(entry)
                     continue
-                if time.time() - entry.stat().st_mtime < FRESH_SECONDS:
+                if entry.suffix.lower() not in IMPORT_EXTS:
                     continue
-                self._import_one(entry)
+                if entry.is_symlink() or not entry.is_file() or _young(entry):
+                    continue
+                sidecar = entry.with_name(entry.name + SIDECAR)
+                if os.path.lexists(sidecar) and _young(sidecar):  # written first, wait for it
+                    continue
+                self._import_one(entry, sidecar)
             except OSError as exc:
                 log.warning("skipping inbox file %s: %s", entry, exc)
 
-    def _import_one(self, entry: Path) -> None:
+    def _orphan_sidecar(self, sidecar: Path) -> None:
+        """A settled root sidecar whose file is not in the inbox moves to failed/ with a reason."""
+        if not os.path.lexists(sidecar) or _young(sidecar):  # gone with its file, or still new
+            return
+        base = sidecar.name.removesuffix(SIDECAR)
+        if Path(base).suffix.lower() in IMPORT_EXTS and os.path.lexists(self.inbox / base):
+            return  # its file waits; the import takes both
+        self._fail_root_sidecar(sidecar, f"no file named {base} in the inbox")
+
+    def _fail_root_sidecar(self, sidecar: Path, reason: str) -> None:
+        """Move it to failed/ with <name>.reason.txt beside it, both under names not yet taken;
+        the reason file is made new, never written through a link left in failed/."""
+        name = sidecar.name.removeprefix(".")
+        dest = self.failed / name
+        while os.path.lexists(dest) or not _write_new(
+            self.failed / f"{dest.name}.reason.txt", reason + "\n"
+        ):
+            dest = self.failed / f"{Path(name).stem}-{secrets.token_hex(3)}{Path(name).suffix}"
+        sidecar.rename(dest)
+
+    def _import_one(self, entry: Path, sidecar: Path) -> None:
         claimed = _unique(self.processing, entry.name)
         entry.rename(claimed)
+        claimed_side: Path | None = None
+        if os.path.lexists(sidecar):  # claimed with its file, so a restart puts both back
+            claimed_side = _unique(self.processing, sidecar.name)
+            sidecar.rename(claimed_side)
+        instructions, bad = _read_sidecar(claimed_side) if claimed_side else (None, None)
         work = Path(tempfile.mkdtemp(prefix=".tmp-", dir=self.data))
         name = entry.stem[:NAME_MAX].strip() or "Untitled"
         try:
@@ -1668,13 +1707,22 @@ class Store:
                 backgrounds = self._rasterise(claimed, work)
             else:
                 backgrounds = [_image_background(claimed, work)]
-            self._build_sheet(name, backgrounds, claimed, entry.suffix.lower())
+            self._build_sheet(
+                name, backgrounds, claimed, entry.suffix.lower(), instructions=instructions
+            )
             claimed.unlink()
         except Exception:
             log.exception("inbox import failed: %s", entry.name)
             claimed.rename(_unique(self.failed, entry.name))
+            if claimed_side:  # beside its file
+                claimed_side.rename(_unique(self.failed, sidecar.name))
+            return
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        if claimed_side and bad:
+            self._fail_root_sidecar(claimed_side, bad)
+        elif claimed_side:
+            claimed_side.unlink()
 
     def _rasterise(
         self, pdf: Path, work: Path, first: int = 1, last: int = MAX_PDF_PAGES + 1
@@ -1706,7 +1754,19 @@ class Store:
             raise StoreError(f"PDF has {len(numbered)} usable pages")
         return [f for _, f in sorted(numbered)]
 
-    def _build_sheet(self, name: str, backgrounds: list[Path], source: Path, ext: str) -> None:
+    def _build_sheet(
+        self,
+        name: str,
+        backgrounds: list[Path],
+        source: Path,
+        ext: str,
+        *,
+        folder: str | None = None,
+        instructions: bytes | None = None,
+        caller_holds_lock: bool = True,
+    ) -> None:
+        """Build the sheet in a .tmp- folder, then rename it into sheets/ (taking the lock for
+        that rename unless the caller holds it), so a sheet never shows half made."""
         sheet_id = _new_id()
         building = self.sheets / f".tmp-{sheet_id}"
         building.mkdir()
@@ -1718,6 +1778,8 @@ class Store:
                 shutil.move(bg, building / filename)
                 pages.append({"id": page_id, "background": filename})
             shutil.copyfile(source, building / f"source{ext}")
+            if instructions is not None:
+                (building / "instructions.md").write_bytes(instructions)
             now = _now()
             sheet: Sheet = {
                 "id": sheet_id,
@@ -1726,9 +1788,12 @@ class Store:
                 "updated": now,
                 "pages": pages,
             }
+            if folder is not None:
+                sheet["folder"] = folder
             _atomic_write(building / "sheet.json", _dump(sheet))
-            building.rename(self.sheets / sheet_id)
-            _fsync_dir(self.sheets)
+            with contextlib.nullcontext() if caller_holds_lock else self._lock:
+                building.rename(self.sheets / sheet_id)
+                _fsync_dir(self.sheets)
         except Exception:
             shutil.rmtree(building, ignore_errors=True)
             raise
@@ -1740,13 +1805,28 @@ class Store:
             self.scan_updates()
 
     def scan_updates(self) -> None:
-        """Apply every settled update folder in the inbox, in name order; never raises."""
+        """Apply every settled update folder and folder drop in the inbox, in name order;
+        never raises."""
         try:
             entries = sorted(self.inbox.iterdir())
         except OSError:
             return
+        damaged = False  # folders.json: logged once per scan, the drops wait
         for entry in entries:
             if not UPDATE_DIR.fullmatch(entry.name):
+                if damaged or _reserved_drop(entry.name):
+                    continue
+                try:
+                    drop = self._claim_drop(entry)
+                except CorruptError:
+                    damaged = True
+                    log.warning("folders.json is damaged: folder drops wait in the inbox")
+                    continue
+                except OSError as exc:
+                    log.warning("skipping inbox folder drop %s: %s", entry, exc)
+                    continue
+                if drop is not None:
+                    self._import_drop(entry.name, *drop)
                 continue
             try:
                 if entry.is_symlink() or not entry.is_dir():
@@ -1759,6 +1839,98 @@ class Store:
                 log.warning("skipping inbox update %s: %s", entry, exc)
                 continue
             self._update_one(claimed)
+
+    # -- folder drops: new sheets into a named folder (agent ADR 0052) ---------
+
+    def _claim_drop(self, entry: Path) -> tuple[Path, str] | None:
+        """Claim a settled folder drop into .processing/ and find or make its folder, under the
+        lock so an HTTP create cannot make a duplicate. None when it waits or failed whole."""
+        if entry.is_symlink() or not entry.is_dir() or not _settled(entry):
+            return None
+        name = entry.name.strip()
+        with self._lock:
+            folders = self._read_folders()  # CorruptError: the drop stays untouched
+            matches = [f for f in folders if _same_name(f["name"], name)]
+            claimed = _unique_dir(self.processing, entry.name)
+            entry.rename(claimed)
+            if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check
+                why = "not a regular folder"
+            elif len(matches) > 1:
+                why = f'{len(matches)} folders are named "{name}"; rename one first'
+            elif not 1 <= len(name) <= NAME_MAX:
+                why = f"a folder name must be 1..{NAME_MAX} characters"
+            else:
+                why = ""
+            if not why and matches:
+                return claimed, matches[0]["id"]
+            if not why:  # folder drops are not capped, like root imports (agent ADR 0039)
+                folder: Folder = {"id": _new_id(), "name": name, "created": _now()}
+                self._write_folders([*folders, folder])
+                return claimed, folder["id"]
+        log.warning("inbox folder drop %s failed: %s", entry.name, why)
+        if stat.S_ISDIR(os.lstat(claimed).st_mode):
+            _Failed(self.failed, entry.name).whole(claimed, why)
+        else:  # moved as it is, never listed through
+            _Failed(self.failed, entry.name).put(claimed, why)
+        return None
+
+    def _import_drop(self, drop: str, claimed: Path, folder_id: str) -> None:
+        """Import each file of a claimed drop on its own, in name order, into the folder; each
+        leaves the drop once its sheet is in sheets/ or it moved to failed."""
+        failed = _Failed(self.failed, drop)
+        for entry in sorted(claimed.iterdir()):
+            try:
+                if not os.path.lexists(entry):  # a sidecar that went with its file
+                    continue
+                mode = os.lstat(entry).st_mode
+                if stat.S_ISDIR(mode) or entry.name.startswith("."):
+                    failed.put(entry, "not a sheet file", with_sidecar=True)
+                elif not stat.S_ISREG(mode):
+                    failed.put(entry, "not a regular file", with_sidecar=True)
+                elif entry.name.endswith(SIDECAR):  # its file came first in name order
+                    failed.put(entry, f"no file named {entry.name.removesuffix(SIDECAR)}")
+                elif entry.suffix.lower() not in IMPORT_EXTS:
+                    failed.put(entry, "not a sheet file", with_sidecar=True)
+                else:
+                    self._import_drop_file(entry, folder_id, failed)
+            except OSError:
+                log.exception("inbox folder drop %s: could not handle %s", drop, entry.name)
+        try:
+            claimed.rmdir()
+        except OSError:
+            log.exception("inbox folder drop %s: could not remove %s", drop, claimed)
+
+    def _import_drop_file(self, entry: Path, folder_id: str, failed: "_Failed") -> None:
+        sidecar = entry.with_name(entry.name + SIDECAR)
+        instructions, bad = _read_sidecar(sidecar)
+        work = Path(tempfile.mkdtemp(prefix=".tmp-", dir=self.data))
+        name = entry.stem[:NAME_MAX].strip() or "Untitled"
+        try:  # picture work outside the lock; only the final rename takes it
+            if entry.suffix.lower() == ".pdf":
+                backgrounds = self._rasterise(entry, work)
+            else:
+                backgrounds = [_image_background(entry, work)]
+            self._build_sheet(
+                name,
+                backgrounds,
+                entry,
+                entry.suffix.lower(),
+                folder=folder_id,
+                instructions=instructions,
+                caller_holds_lock=False,
+            )
+        except Exception as exc:
+            log.warning("inbox folder drop: %s failed: %s", entry.name, exc)
+            why = str(exc) if isinstance(exc, StoreError | OSError) else "internal error"
+            failed.put(entry, why, with_sidecar=True)
+            return
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        entry.unlink()
+        if bad:
+            failed.put(sidecar, bad)
+        elif instructions is not None:
+            sidecar.unlink()
 
     def _update_one(self, claimed: Path) -> None:
         match = UPDATE_DIR.fullmatch(claimed.name)
@@ -1789,7 +1961,10 @@ class Store:
         try:
             dest = _unique(self.failed, folder.name.removeprefix("."))
             shutil.move(folder, dest)
-            (dest / "reason.txt").write_text(reason + "\n", "utf-8")
+            while not _write_new(
+                _unique_dir(dest, "reason.txt"), reason + "\n"
+            ):  # never via a link
+                pass
         except OSError:
             log.exception("could not move %s to failed", folder)
 
@@ -1908,6 +2083,102 @@ def _plan_update(sheet: Sheet, ops: list[Json]) -> None:
                 if len(ids) == 1:
                     raise InvalidError("a sheet needs at least one page")
                 del ids[at]
+
+
+def _young(path: Path) -> bool:
+    """Modified less than FRESH_SECONDS ago: an agent may still be writing it."""
+    return time.time() - os.lstat(path).st_mtime < FRESH_SECONDS
+
+
+def _settled(folder: Path) -> bool:
+    """A folder drop is settled when it and every entry in it are FRESH_SECONDS or older."""
+    return not _young(folder) and not any(_young(entry) for entry in folder.iterdir())
+
+
+def _reserved_drop(name: str) -> bool:
+    """failed, .processing and dot names keep their meaning: never a folder drop."""
+    clean = name.strip().casefold()
+    return clean.startswith(".") or clean in RESERVED_DROPS
+
+
+def _read_sidecar(path: Path) -> tuple[bytes | None, str | None]:
+    """(instructions, None) for a valid sidecar, (None, reason) for an invalid one, (None, None)
+    when there is none. Valid: a regular file, at most SIDECAR_MAX bytes, UTF-8."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    if not stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    if st.st_size > SIDECAR_MAX:
+        return None, "over 256 KB"
+    try:
+        data = read_regular(path)
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "not valid UTF-8"
+    except OSError as exc:
+        return None, str(exc)
+    if len(data) > SIDECAR_MAX:  # grew since the lstat
+        return None, "over 256 KB"
+    return data, None
+
+
+def _write_new(path: Path, text: str) -> bool:
+    """Create path and write text; False when anything, a link included, already has the name."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return True
+
+
+def _unique_dir(folder: Path, name: str) -> Path:
+    """folder/name, or folder/name-<6 hex> when that is taken (a dot in name is not a suffix)."""
+    path = folder / name
+    while os.path.lexists(path):
+        path = folder / f"{name}-{secrets.token_hex(3)}"
+    return path
+
+
+class _Failed:
+    """failed/<drop name>/ of one run of a folder drop, made at its first failed entry, with
+    reason.txt holding one line per failed entry (agent ADR 0052)."""
+
+    def __init__(self, root: Path, drop: str) -> None:
+        self.root, self.drop = root, drop
+        self.folder: Path | None = None
+
+    def _open(self, line: str) -> Path:
+        """The run's failed folder with line added to its reason.txt, which is made first, new
+        and never through a link, so no entry can take its name."""
+        if self.folder is None:
+            self.folder = _unique_dir(self.root, self.drop)
+            self.folder.mkdir()
+            if not _write_new(self.folder / "reason.txt", line):
+                raise FileExistsError(self.folder / "reason.txt")
+        else:
+            fd = os.open(self.folder / "reason.txt", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            with os.fdopen(fd, "w", encoding="utf-8") as reasons:
+                reasons.write(line)
+        return self.folder
+
+    def put(self, entry: Path, reason: str, *, with_sidecar: bool = False) -> None:
+        """Move one entry here; with_sidecar moves the entry's sidecar too, as its file failed."""
+        folder = self._open(f"{entry.name}: {reason}\n")
+        entry.rename(_unique(folder, entry.name))
+        sidecar = entry.with_name(entry.name + SIDECAR)
+        if with_sidecar and os.path.lexists(sidecar):
+            self.put(sidecar, f"its file {entry.name} failed")
+
+    def whole(self, claimed: Path, reason: str) -> None:
+        """The whole drop failed: every entry moves, reason.txt has the one line."""
+        folder = self._open(reason + "\n")
+        for entry in claimed.iterdir():
+            entry.rename(_unique(folder, entry.name))
+        claimed.rmdir()
 
 
 def _unique(folder: Path, name: str) -> Path:
