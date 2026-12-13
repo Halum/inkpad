@@ -119,6 +119,9 @@ def test_a_used_folder_name_shows_the_servers_error_and_changes_nothing(
             page.get_by_role("button", name=button).click()
         assert alert.value.message == 'A folder named "deutsch" already exists.'
     expect(folders).to_have_count(2)
-    expect(folders.nth(0)).to_contain_text("Englisch")
+    for name in ("Deutsch", "Englisch"):  # by name: two folders made in one second may tie in order
+        expect(folders.filter(has=page.get_by_role("link", name=f"{name} 0 sheets"))).to_have_count(
+            1
+        )
     names = sorted(f["name"] for f in app.client.get("/api/folders").json["folders"])
     assert names == ["Deutsch", "Englisch"]
