@@ -58,6 +58,24 @@ def test_the_right_key_opens_the_page_asked_for_and_stays_logged_in(
     assert cookie["expires"] > 0  # Max-Age: kept across restarts, not a session cookie
 
 
+def test_a_launch_from_outside_the_site_still_opens_the_app(stranger: Page, app: App) -> None:
+    """Bug #121: Android starts an installed web app from the launcher as a navigation from
+    outside the site, so the browser holds back the SameSite=Strict cookie on that first load
+    and the server answers the login page. The page must see the live session and go on."""
+    stranger.goto("/")
+    _log_in(stranger, app.key)
+    expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
+    stranger.route(
+        "http://launcher.test/",
+        lambda route: route.fulfill(
+            content_type="text/html", body=f'<a href="http://127.0.0.1:{app.port}/">Ink Pad</a>'
+        ),
+    )
+    stranger.goto("http://launcher.test/")
+    stranger.get_by_role("link", name="Ink Pad").click()
+    expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
+
+
 def test_logout_warns_while_ink_waits_then_clears_the_device(stranger: Page, app: App) -> None:
     stranger.goto("/")
     _log_in(stranger, app.key)
