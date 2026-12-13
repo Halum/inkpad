@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from inkpad import store as store_module
 from tests.conftest import FIXTURES, App, make_png
 from tests.integration.test_spaces import _add, _login, _space
 
@@ -342,3 +343,80 @@ def test_a_members_drop_fills_only_that_members_space(
     assert [r["folder"] for r in dee.get("/api/sheets").json["sheets"]] == [folder["id"]]
     assert folders(app) == []
     assert sheets(app) == []
+
+
+def test_a_link_planted_at_a_root_reason_file_is_never_written_through(
+    app: App, tmp_path: Path
+) -> None:
+    victim = tmp_path / "victim.json"
+    victim.write_text("PRECIOUS")
+    failed = app.data / "inbox" / "failed"
+    (failed / "x.png.instructions.md.reason.txt").symlink_to(victim)
+    app.drop("x.png.instructions.md", b"hi")
+    assert sheets(app) == []
+    assert victim.read_text() == "PRECIOUS"
+    moved = [p for p in failed.iterdir() if not p.is_symlink() and p.name.endswith(".md")]
+    (side,) = moved
+    assert side.read_bytes() == b"hi"
+    reason = failed / f"{side.name}.reason.txt"
+    assert reason.read_text() == "no file named x.png in the inbox\n"
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_link_named_reason_txt_in_an_update_folder_is_never_written_through(
+    start: Any, tmp_path: Path, dangling: bool
+) -> None:
+    app = start(update_scan=0.05)
+    victim = tmp_path / "victim.json"
+    if not dangling:
+        victim.write_text("PRECIOUS")
+    hidden = app.data / "inbox" / ".update-0123456789ab-a"
+    hidden.mkdir()
+    (hidden / "update.json").write_text("{", "utf-8")
+    (hidden / "reason.txt").symlink_to(victim)
+    final = app.data / "inbox" / "update-0123456789ab-a"
+    hidden.rename(final)
+    age(final)
+    wait_for(lambda: done(app, final))
+    assert victim.exists() != dangling
+    assert dangling or victim.read_text() == "PRECIOUS"
+    (bad,) = (app.data / "inbox" / "failed").iterdir()
+    written = [p for p in bad.iterdir() if p.name.startswith("reason") and not p.is_symlink()]
+    assert len(written) == 1
+
+
+def test_a_drop_swapped_for_a_link_before_its_claim_touches_nothing_behind_the_link(
+    start: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = start(update_scan=3600)
+    sheet = app.new_sheet("Keep")
+    target = app.data / "sheets" / sheet["id"]
+    before = sorted(p.name for p in target.iterdir())
+    drop = drop_folder(app, "Foo", {"a.png": PNG})
+    real = store_module._settled
+
+    def swap(folder: Path) -> bool:  # the race: the folder becomes a link after the checks
+        settled = real(folder)
+        if folder == drop:
+            hide = folder.with_name(".gone")
+            folder.rename(hide)
+            folder.symlink_to(target)
+        return settled
+
+    monkeypatch.setattr(store_module, "_settled", swap)
+    app.agent.store.scan_updates()
+    assert sorted(p.name for p in target.iterdir()) == before
+    assert [f["name"] for f in folders(app)] == []
+    bad = failed_dir(app, "Foo")
+    assert reasons(bad) == ["Foo: not a regular folder"]
+    assert (bad / "Foo").is_symlink()
+
+
+def test_a_sidecar_whose_file_was_rejected_says_its_file_failed(start: Any) -> None:
+    app = start(update_scan=0.05)
+    drop = drop_folder(app, "T", {"a.txt": b"x", "a.txt.instructions.md": b"y"})
+    wait_for(lambda: done(app, drop))
+    assert reasons(failed_dir(app, "T")) == [
+        "a.txt: not a sheet file",
+        "a.txt.instructions.md: its file a.txt failed",
+    ]
