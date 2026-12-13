@@ -32,3 +32,17 @@ form.addEventListener("submit", async (e) => {
   input.select();
 });
 input.focus();
+
+// Bug #121: a launch from outside the site (Android starts an installed web app from the launcher
+// that way, as does a link in another app) holds back the SameSite=Strict cookie on its first
+// load, so the server answers this page although the session is live. A request from this page is
+// same-site and carries the cookie: when it finds the session, reload into the app. The stamp
+// lets it try once per 10 s, so a browser that holds the cookie back on a reload too cannot loop.
+const RELAUNCH = "inkpad.relaunch";
+if (Date.now() - Number(sessionStorage.getItem(RELAUNCH) || 0) > 10000) {
+  fetch("/api/me").then((reply) => {
+    if (!reply.ok) return;
+    sessionStorage.setItem(RELAUNCH, String(Date.now()));
+    location.reload();
+  }, () => {});
+}

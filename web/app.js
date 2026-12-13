@@ -130,8 +130,8 @@ async function api(method, path, body, headers = {}) {
   if (body !== undefined) init.body = JSON.stringify(body);
   const reply = await fetch(path, init);
   if (reply.status === 401) location.reload(); // the session ended: the server shows the login page
-  if (reply.status === 429 || reply.status === 413) {
-    const why = /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error; // a limit's or a cap's reason, shown to the writer
+  if (reply.status === 429 || reply.status === 413 || reply.status === 409) {
+    const why = /** @type {{ error?: unknown }} */ (await reply.json().catch(() => ({}))).error; // a limit's, a cap's or a clash's reason, shown to the writer
     throw new ApiError(typeof why === "string" ? why : "Try again later.", reply.status);
   }
   if (!reply.ok) throw new ApiError(method + " " + path + " failed: " + reply.status, reply.status);
@@ -2471,6 +2471,7 @@ function addPageEl(s, p, list, prev) {
   else list.append(slot);
   attachDrawing(s, p, el);
   add.addEventListener("click", async () => {
+    if (!confirm("Add a blank page below page " + (s.pages.indexOf(p) + 1) + "?")) return;
     let reply;
     try {
       reply = /** @type {SheetReply} */ (await api("POST", "/api/sheets/" + p.sheetId + "/pages", { after: p.id }));

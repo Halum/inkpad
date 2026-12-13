@@ -557,14 +557,15 @@ class Spaces:
         return dict(_hidden(lambda: source.copy_public(sheet_id, own), SOURCE_GONE))
 
     def copy_folder(self, member_id: str, folder_id: str) -> Json:
-        """A same-named folder in the member's space holding copies of the public folder's
-        sheets; one that stops being public meanwhile is skipped. The caps on sheets and folders
+        """A same-named folder ("Name (2)" when the name is used) in the member's space
+        holding copies of the public folder's sheets; one that stops being public meanwhile
+        is skipped. The caps on sheets and folders
         are checked for the whole folder first; one on size may stop it part way."""
         source, own = self.store(self.admin()), self.store(member_id)
         name, sheet_ids = source.public_folder(folder_id)
         with own.filling:
             own.check_room(sheets=len(sheet_ids), folders=1)
-            folder = own.create_folder(name)
+            folder = own.create_folder(name, numbered=True)
             copies = []
             for sheet_id in sheet_ids:
                 with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone

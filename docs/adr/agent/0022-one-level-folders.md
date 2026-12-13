@@ -11,3 +11,5 @@ Deleting a folder moves its record to `data/trash/<stamp>-<folderId>.folder.json
 The list is not live: there is no socket message for folders. A device sees a change on its next list load; the page also loads the folders again on every list or folder screen, and a folder screen whose folder is gone returns to the main list.
 
 The page has its own hash route for a folder, `#/folder/<id>`, so reload and Back work. The main list shows the folders and the sheets in no folder together in one order (amended by 0028: it was folders first, by name, then sheets). "Move" on a sheet opens a dialog with one choice per folder and "No folder".
+
+Amended by 0051: folder names are unique per space (casefold after trimming); a clashing create or rename answers 409, and a folder copy into a used name is numbered "Name (2)", "(3)".

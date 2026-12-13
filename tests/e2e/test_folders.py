@@ -103,3 +103,22 @@ def test_back_from_a_sheet_whose_folder_was_deleted_lands_in_the_main_list(
     page.goto("/#/sheet/" + sheet["id"])
     page.get_by_role("link", name="Sheets").click()
     expect(page).to_have_url(re.compile(r"#/$"))
+
+
+def test_a_used_folder_name_shows_the_servers_error_and_changes_nothing(
+    page: Page, app: App
+) -> None:
+    app.client.post("/api/folders", {"name": "Deutsch"})
+    app.client.post("/api/folders", {"name": "Englisch"})
+    page.goto("/")
+    folders = page.locator("li.folder")
+    expect(folders).to_have_count(2)
+    page.prompt_answer = "deutsch"  # type: ignore[attr-defined]
+    for button in ("New folder", "Rename folder Englisch"):
+        with page.expect_event("dialog", lambda d: d.type == "alert") as alert:
+            page.get_by_role("button", name=button).click()
+        assert alert.value.message == 'A folder named "deutsch" already exists.'
+    expect(folders).to_have_count(2)
+    expect(folders.nth(0)).to_contain_text("Englisch")
+    names = sorted(f["name"] for f in app.client.get("/api/folders").json["folders"])
+    assert names == ["Deutsch", "Englisch"]
