@@ -154,12 +154,18 @@ def test_play_pause_forward_back_and_stop(page: Page, app: App, ink: Ink) -> Non
     back.click()
     page.wait_for_function(f"() => {AUDIO}[0].currentTime === 0")  # clamped at 0
 
+    page.evaluate(f"() => {{ {AUDIO}[0].currentTime = 3; }}")  # so a Stop that keeps the time shows
     bar.get_by_role("button", name="Play audio").click()
     expect(bar.get_by_role("button", name="Pause audio")).to_be_visible()
     bar.get_by_role("button", name="Stop").click()
     expect(bar.get_by_role("button", name="Play audio")).to_be_visible()
     assert _paused(page)
-    assert _time(page) == 0
+    # Play above can start while a seek is still pending (currentTime reads a seek's
+    # target). WebKit then reads back an old position for a moment after Stop's seek and lands
+    # near, not on, 0, so wait for the reset instead of reading it once (#127).
+    expect(bar.locator(".time")).to_have_text(f"0:00 / 0:{CLIP_SECONDS:02d}")
+    page.wait_for_function(f"() => {AUDIO}[0].currentTime < 0.1")
+    assert _paused(page)
 
 
 def test_playing_one_pauses_the_other(page: Page, app: App, ink: Ink) -> None:
