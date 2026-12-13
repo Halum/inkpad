@@ -31,18 +31,32 @@ form.addEventListener("submit", async (e) => {
   button.disabled = false;
   input.select();
 });
-input.focus();
+
+/** Show the form once the page knows there is no live session to go back to. */
+function ask() {
+  document.querySelector("#login")?.classList.remove("checking");
+  input.focus();
+}
 
 // Bug #121: a launch from outside the site (Android starts an installed web app from the launcher
 // that way, as does a link in another app) holds back the SameSite=Strict cookie on its first
 // load, so the server answers this page although the session is live. A request from this page is
 // same-site and carries the cookie: when it finds the session, reload into the app. The stamp
 // lets it try once per 10 s, so a browser that holds the cookie back on a reload too cannot loop.
+// The form stays hidden while it asks, so a live session never flashes the key field; it shows
+// after 3 s at the latest, should the request hang.
 const RELAUNCH = "inkpad.relaunch";
 if (Date.now() - Number(sessionStorage.getItem(RELAUNCH) || 0) > 10000) {
+  const late = setTimeout(ask, 3000);
   fetch("/api/me").then((reply) => {
-    if (!reply.ok) return;
+    if (!reply.ok) throw new Error(String(reply.status));
+    clearTimeout(late);
     sessionStorage.setItem(RELAUNCH, String(Date.now()));
     location.reload();
-  }, () => {});
+  }).catch(() => {
+    clearTimeout(late);
+    ask();
+  });
+} else {
+  ask();
 }

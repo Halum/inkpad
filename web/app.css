@@ -236,6 +236,7 @@ body[data-agent="working"] #glow { display: block; animation: glow 5s ease-in-ou
 
 /* The login page (web/login.html): the only page a device without a session sees. */
 #login { min-height: 100dvh; display: grid; place-items: center; padding: var(--s5); }
+#login.checking form { visibility: hidden; }
 #login form { display: grid; gap: var(--s4); width: min(92vw, 360px); }
 #login h1 { margin: 0; font-size: var(--fs-title); font-weight: 600; }
 #login label { display: grid; gap: var(--s2); }

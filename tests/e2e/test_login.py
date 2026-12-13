@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 
 import pytest
-from playwright.sync_api import Browser, Dialog, Page, expect
+from playwright.sync_api import Browser, Dialog, Page, Route, expect
 
 from tests.conftest import App
 
@@ -71,8 +71,21 @@ def test_a_launch_from_outside_the_site_still_opens_the_app(stranger: Page, app:
             content_type="text/html", body=f'<a href="http://127.0.0.1:{app.port}/">Ink Pad</a>'
         ),
     )
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:  # a bound list.append has no signature Playwright can read
+        held.append(route)
+
+    stranger.route("**/api/me", hold, times=1)
     stranger.goto("http://launcher.test/")
     stranger.get_by_role("link", name="Ink Pad").click()
+    for _ in range(100):
+        if held:
+            break
+        stranger.wait_for_timeout(50)
+    assert held, "the login page never asked /api/me"
+    expect(stranger.get_by_label("Member key")).to_be_hidden()  # no flash of the key field
+    held[0].continue_()
     expect(stranger.get_by_role("button", name="New sheet")).to_be_visible()
 
 
