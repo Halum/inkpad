@@ -1,6 +1,6 @@
 # Unique folder names
 
-Status: agent decision, awaiting review. Builds on 0022 (folders) and 0034 (public folders and Copy). Spec #140, ticket #141.
+Status: agent decision, awaiting review. Builds on 0022 (folders) and 0034 (public folders and Copy). Spec #140, ticket #141; amended by 0057 (names also compare after NFC normalisation).
 
 Folders could share a name, which makes "the folder called X" ambiguous, for Sajjad in the list and for agents that name a folder (spec #140, the folder drops of ticket #142).
 
