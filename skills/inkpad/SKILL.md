@@ -151,7 +151,8 @@ To change some pages of a sheet without losing its id, folder, list place or pos
 | Add a blank page | `POST /api/sheets/<id>/pages` body `{"after": "<pageId>"}`, or `{}` for the end |
 | Delete a page | `DELETE /api/sheets/<id>/pages/<pageId>` (a sheet keeps at least one page) |
 | Delete a sheet | `DELETE /api/sheets/<id>` |
+| Delete a folder with everything in it | `DELETE /api/folders/<id>` (`GET /api/folders/<id>` first: it counts the folders and sheets below) |
 
-Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
+Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. A deleted folder leaves `$SPACE/trash/<stamp>-<folderId>.tree.json` (its folder records and sheet ids): restore it by moving each sheet folder with that stamp back into `$SPACE/sheets/` and putting the records back into `$SPACE/folders.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
 
 Ink belongs to the writer and changes only through the app: leave `*.ink.json` and page PNGs as the server writes them.

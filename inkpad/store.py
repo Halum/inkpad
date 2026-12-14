@@ -414,6 +414,14 @@ def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
     return parents
 
 
+def _subtree(folders: list[Folder], parents: dict[str, str | None], folder_id: str) -> list[Folder]:
+    """The folder and every folder below it, level by level."""
+    below = [f for f in folders if f["id"] == folder_id]
+    for folder in below:  # grows as it is read
+        below += [f for f in folders if parents[f["id"]] == folder["id"]]
+    return below
+
+
 def _level(parents: dict[str, str | None], folder_id: str | None) -> int:
     """How deep a folder sits: 1 at the top, 0 for the main list itself."""
     level = 0
@@ -1008,23 +1016,50 @@ class Store:
             self._write_folders(folders)
             return _reply_record(folder, parents[folder_id])
 
-    def delete_folder(self, folder_id: str) -> None:
-        """Move the folder record to the trash and send its sheets back to the main list."""
+    def folder_contents(self, folder_id: str) -> Json:
+        """The folder's record with `folders` and `sheets`: how many sit below it at any depth."""
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
-            _atomic_write(self.trash / f"{_trash_stamp()}-{folder_id}.folder.json", _dump(folder))
-            self._write_folders([f for f in folders if f["id"] != folder_id])
-            for entry in self.sheets.iterdir():
-                if not ID_RE.fullmatch(entry.name):
-                    continue
-                try:
-                    sheet = self._read_sheet(entry.name)
-                except StoreError:
-                    continue
-                if sheet.get("folder") == folder_id:
-                    sheet["folder"] = None  # a move is not an edit: `updated` stays
-                    self._write_sheet(sheet)
+            parents = effective_parents(folders)
+            below = _subtree(folders, parents, folder_id)
+            return {
+                **_reply_record(folder, parents[folder_id]),
+                "folders": len(below) - 1,
+                "sheets": len(self._sheets_in(below)),
+            }
+
+    def _sheets_in(self, folders: list[Folder]) -> list[tuple[str, str]]:
+        """(sheet id, folder id) of each readable sheet filed in one of these folders."""
+        ids = {f["id"] for f in folders}
+        found = []
+        for entry in self.sheets.iterdir():
+            if not ID_RE.fullmatch(entry.name):
+                continue
+            try:
+                folder = self._folder_of(self._read_sheet(entry.name), ids)
+            except StoreError:
+                continue
+            if folder is not None:
+                found.append((entry.name, folder))
+        return found
+
+    def delete_folder(self, folder_id: str) -> None:
+        """Move the folder, the folders below it and their sheets to the trash (agent ADR 0054).
+        Sheets go first, deepest folder first, then the records' file, then folders.json: a
+        delete stopped part way leaves the folders, and repeating it finishes."""
+        with self._lock:
+            folders = self._read_folders()
+            self._find_folder(folders, folder_id)
+            below = _subtree(folders, effective_parents(folders), folder_id)
+            depth = {folder["id"]: i for i, folder in enumerate(below)}
+            sheets = sorted(self._sheets_in(below), key=lambda s: -depth[s[1]])
+            stamp = _trash_stamp()
+            for sheet_id, _ in sheets:
+                self._trash_sheet(sheet_id, stamp)
+            tree = {"folders": below, "sheets": [sheet_id for sheet_id, _ in sheets]}
+            _atomic_write(self.trash / f"{stamp}-{folder_id}.tree.json", _dump(tree))
+            self._write_folders([f for f in folders if f["id"] not in depth])
 
     def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
         """Put a sheet in a folder, or in none when `folder` is None."""
@@ -2061,7 +2096,10 @@ class Store:
         with self._lock:
             if not self._sheet_dir(sheet_id).is_dir():  # even a damaged sheet can be deleted
                 raise NotFoundError("not found")
-            self._sheet_dir(sheet_id).rename(self.trash / f"{_trash_stamp()}-{sheet_id}")
+            self._trash_sheet(sheet_id, _trash_stamp())
+
+    def _trash_sheet(self, sheet_id: str, stamp: str) -> None:
+        self._sheet_dir(sheet_id).rename(self.trash / f"{stamp}-{sheet_id}")
 
 
 def _read_update(folder: Path) -> list[Json]:

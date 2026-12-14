@@ -3224,15 +3224,17 @@ function sheetRow(sheet, folders, token, admin = false) {
  * @param {string} id @param {FolderRow[]} folders @param {SheetSummary[]} sheets
  */
 function holds(id, folders, sheets) {
-  const parts = /** @type {[number, string][]} */ ([
-    [folders.filter((f) => f.parent === id).length, "folder"],
-    [sheets.filter((s) => s.folder === id).length, "sheet"],
-  ]);
-  return parts.filter(([n]) => n).map(([n, word]) => n + " " + word + (n === 1 ? "" : "s")).join(", ");
+  return counted(folders.filter((f) => f.parent === id).length, sheets.filter((s) => s.folder === id).length).join(", ");
+}
+
+/** ["2 folders", "1 sheet"], zero parts left out. @param {number} folders @param {number} sheets */
+function counted(folders, sheets) {
+  const parts = /** @type {[number, string][]} */ ([[folders, "folder"], [sheets, "sheet"]]);
+  return parts.filter(([n]) => n).map(([n, word]) => n + " " + word + (n === 1 ? "" : "s"));
 }
 
 /**
- * One folder in a list: open it, rename it, delete it (its sheets return to the list).
+ * One folder in a list: open it, rename it, delete it with everything in it.
  * @param {FolderRow} folder
  * @param {string} count what it holds
  * @param {number} token
@@ -3248,7 +3250,10 @@ function folderRow(folder, count, token, admin = false) {
     void refreshList(token);
   }));
   del.addEventListener("click", guarded(async () => {
-    if (!confirm('Delete folder "' + folder.name + '"? Its sheets move back to the main list.')) return;
+    const below = /** @type {{ folders: number, sheets: number }} */ (await api("GET", "/api/folders/" + folder.id));
+    const parts = counted(below.folders, below.sheets);
+    const what = parts.length ? "Its " + parts.join(" and ") + (below.folders + below.sheets === 1 ? " goes" : " go") : "It goes";
+    if (!confirm("Delete " + folder.name + "? " + what + " to the trash.")) return;
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
@@ -3527,13 +3532,32 @@ const whoAmI = () =>
     throw err;
   }));
 
+/** Where each folder this device has listed last sat ("" for the main list), kept after it is gone. @type {Map<string, string>} */
+const lastParent = new Map();
+
+/**
+ * The nearest folder above a gone one that still exists, "" for the main list.
+ * @param {string} id @param {FolderRow[]} folders
+ */
+function survivor(id, folders) {
+  const seen = new Set([id]); // answers from different moments may disagree and loop
+  let at = lastParent.get(id) ?? "";
+  while (at && !seen.has(at) && !folders.some((f) => f.id === at)) {
+    seen.add(at);
+    at = lastParent.get(at) ?? "";
+  }
+  return folders.some((f) => f.id === at) ? at : "";
+}
+
 /** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply }>} */
 async function loadLists() {
   const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
   const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply }} */ (s);
+  const { folders } = /** @type {{ folders: FolderRow[] }} */ (f);
+  for (const folder of folders) lastParent.set(folder.id, folder.parent ?? "");
   return {
     sheets: list.sheets,
-    folders: /** @type {{ folders: FolderRow[] }} */ (f).folders,
+    folders,
     order: list.order ?? { main: [], folders: {} },
     shared: list.public ?? { folders: [], sheets: [] },
   };
@@ -3599,7 +3623,8 @@ async function showFolder(id, token) {
   const { folders } = lists;
   const folder = folders.find((f) => f.id === id);
   if (!folder) {
-    location.hash = "#/"; // deleted on another device
+    const up = survivor(id, folders); // deleted on another device
+    location.hash = up ? "#/folder/" + up : "#/";
     return;
   }
   /** The folders above this one, the top one first. @type {FolderRow[]} */
@@ -3774,6 +3799,15 @@ function navigate() {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });
 }
+
+// A folder view learns that its folder is gone when the device comes back to it.
+document.addEventListener("visibilitychange", () => {
+  const id = inFolder;
+  if (document.visibilityState !== "visible" || location.hash !== "#/folder/" + id) return;
+  api("GET", "/api/folders/" + id).catch((err) => {
+    if (err instanceof ApiError && err.status === 404 && location.hash === "#/folder/" + id) void refreshList(route);
+  });
+});
 
 migrateV1();
 refreshStatus();
