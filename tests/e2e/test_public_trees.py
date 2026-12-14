@@ -59,6 +59,26 @@ def test_a_member_browses_and_copies_a_nested_public_folder(member: Page, app: A
     expect(member.get_by_role("link", name="Hören")).to_be_visible()
 
 
+def test_a_gone_public_folder_sends_the_member_to_its_nearest_public_ancestor(
+    member: Page, app: App
+) -> None:
+    unit = _folder(app, "Einheit")
+    drills = _folder(app, "Übungen", unit)
+    deep = _folder(app, "Tief", drills)
+    _sheet_in(app, "Lesen", unit)
+    app.client.put(f"/api/folders/{unit}/public", {"public": True})
+    member.goto(f"/#/public/{unit}")
+    member.get_by_role("link", name="Übungen").click()
+    member.get_by_role("link", name="Tief").click()
+    expect(member.get_by_role("heading", name="Tief")).to_be_visible()
+
+    assert app.client.delete(f"/api/folders/{drills}").status == 200  # Tief leaves the tree too
+    member.evaluate("window.dispatchEvent(new HashChangeEvent('hashchange'))")
+    expect(member.get_by_role("heading", name="Einheit")).to_be_visible()
+    assert member.url.endswith(f"#/public/{unit}")
+    assert deep not in member.url
+
+
 def test_rows_public_through_an_ancestor_show_the_tint_without_a_switch(
     page: Page, app: App
 ) -> None:

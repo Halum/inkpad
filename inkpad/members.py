@@ -560,25 +560,28 @@ class Spaces:
         tree = source.public_tree(folder_id)
         with own.filling:
             top = own.create_folder(tree.name, numbered=True)
-            made = {tree.id: top["id"]}
+            new_id = {tree.id: top["id"]}  # each original folder or sheet id to its copy's
             folders: list[Json] = []
             copies: list[Json] = []
             try:
                 for old, parent, name in tree.folders:
                     # numbered only meets duplicates made before unique names (agent ADR 0051)
-                    folder = own.create_folder(name, parent=made[parent], numbered=True)
-                    made[old] = folder["id"]
+                    folder = own.create_folder(name, parent=new_id[parent], numbered=True)
+                    new_id[old] = folder["id"]
                     folders.append(dict(folder))
                 for sheet_id, at in tree.sheets:
                     with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
-                        copy = dict(source.copy_public(sheet_id, own, made[at]))
-                        made[sheet_id] = str(copy["id"])
+                        copy = dict(source.copy_public(sheet_id, own, new_id[at]))
+                        new_id[sheet_id] = str(copy["id"])
                         copies.append(copy)
             finally:  # what was made keeps its order, also after a size stop
                 for old, ids in tree.order.items():
-                    mapped = [made[i] for i in ids if i in made]
-                    if old in made and mapped:
-                        own.set_order(made[old], mapped)
+                    mapped = [new_id[i] for i in ids if i in new_id]
+                    if old in new_id and mapped:
+                        try:
+                            own.set_order(new_id[old], mapped)
+                        except (StoreError, OSError) as exc:  # the first error is the answer
+                            log.error("copied folder %s: order not saved: %s", new_id[old], exc)  # noqa: TRY400
         return {"folder": top, "folders": folders, "sheets": copies}
 
     def member_stats(self) -> list[Json]:

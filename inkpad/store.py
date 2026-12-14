@@ -1248,21 +1248,22 @@ class Store:
             folders, parents, public = self._public_scope()
             top = self._find_folder([f for f in folders if f["id"] in public], folder_id)
             _, order = self._clean_order()
-            sheets = [s for s in self._each_sheet() if self._folder_of(s, public) is not None]
+            sheets = [(s, self._folder_of(s, public)) for s in self._each_sheet()]
         names = {f["id"]: f["name"] for f in folders}
         level: dict[str, list[tuple[str, str, bool]]] = {f: [] for f in public}
         for f in folders:
             above = parents[f["id"]]
             if f["id"] in public and above in level:
                 level[above].append((f["id"], f["created"], True))
-        for s in sheets:
-            level[str(s["folder"])].append((s["id"], s["updated"], False))
+        for s, at in sheets:
+            if at is not None:
+                level[at].append((s["id"], s["updated"], False))
         tree = PublicTree(top["id"], top["name"], [], [], {})
 
         def walk(at: str) -> None:
             saved = order.get(at, [])
             tree.order[at] = saved
-            items = sorted(level[at], key=lambda i: i[1], reverse=True)
+            items = sorted(sorted(level[at]), key=lambda i: i[1], reverse=True)  # ties by id
             ranked = {i: n for n, i in enumerate(saved)}  # unordered items first, newest first
             for item, _, is_folder in sorted(items, key=lambda i: ranked.get(i[0], -1)):
                 if is_folder:

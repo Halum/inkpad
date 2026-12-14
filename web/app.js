@@ -3629,10 +3629,7 @@ async function showFolder(id, token) {
     if (!up) break;
     above.unshift((at = up));
   }
-  const parent = above.at(-1);
-  const back = h("a", { class: "btn", href: parent ? "#/folder/" + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
-  const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: "#/folder/" + f.id, name: f.name }))];
-  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, folder.name));
+  const { back, path } = folderPath(above, folder.name, "#/folder/");
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
     const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
@@ -3646,6 +3643,39 @@ async function showFolder(id, token) {
 }
 
 /**
+ * A folder view's Back link (to the folder above, else the main list) and its tappable path (agent ADR 0053).
+ * @param {{ id: string, name: string }[]} above the folders above it, the top one first
+ * @param {string} name this folder's @param {"#/folder/" | "#/public/"} prefix
+ */
+function folderPath(above, name, prefix) {
+  const parent = above.at(-1);
+  const back = h("a", { class: "btn", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
+  const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
+  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
+  return { back, path };
+}
+
+/**
+ * The public folders from a top one down to the folder with this id, or null when it is not in the tree.
+ * @param {PublicFolder[]} level @param {string} id @returns {PublicFolder[] | null}
+ */
+function publicTrail(level, id) {
+  for (const f of level) {
+    const below = f.id === id ? [] : publicTrail(f.folders, id);
+    if (below) return [f, ...below];
+  }
+  return null;
+}
+
+/**
+ * The ids above each public folder this device has shown, so a folder that left the tree goes to its nearest
+ * ancestor still in it (spec #151, Gone folders). Kept in memory only: after a page reload a gone folder goes to the
+ * main list (sessionStorage would keep it across reloads, if that ever matters).
+ * @type {Map<string, string[]>}
+ */
+const shownAbove = new Map();
+
+/**
  * A public folder of the admin's at any depth of the Public section: its subfolders and sheets, read-only, in the
  * admin's saved order, a path from the top public folder, and a control that copies the whole tree (agent ADRs 0034, 0056).
  * @param {string} id @param {number} token
@@ -3654,24 +3684,15 @@ async function showPublicFolder(id, token) {
   inFolder = "";
   const { shared } = await loadLists();
   if (token !== route) return;
-  /** The folders from a top public one down to this one. @type {PublicFolder[]} */
-  const trail = [];
-  /** @param {PublicFolder[]} level @returns {boolean} */
-  const find = (level) => level.some((f) => {
-    trail.push(f);
-    if (f.id === id || find(f.folders)) return true;
-    trail.pop();
-    return false;
-  });
-  const folder = find(shared.folders) ? trail.pop() : undefined;
-  if (!folder) {
-    location.hash = "#/"; // no longer public
+  const trail = publicTrail(shared.folders, id);
+  const folder = trail?.pop();
+  if (!trail || !folder) {
+    const up = [...(shownAbove.get(id) ?? [])].reverse().find((above) => publicTrail(shared.folders, above));
+    location.hash = up ? "#/public/" + up : "#/"; // no longer public
     return;
   }
-  const parent = trail.at(-1);
-  const back = h("a", { class: "btn", href: parent ? "#/public/" + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
-  const steps = [{ href: "#/", name: "Main" }, ...trail.map((f) => ({ href: "#/public/" + f.id, name: f.name }))];
-  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, folder.name));
+  shownAbove.set(id, trail.map((f) => f.id));
+  const { back, path } = folderPath(trail, folder.name, "#/public/");
   const copy = h("button", { type: "button", class: "primary" }, "Copy folder to my sheets");
   copy.addEventListener("click", guarded(() => copyPublic("folders", id)));
   bar.className = "aligned";

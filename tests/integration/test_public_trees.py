@@ -155,11 +155,8 @@ def test_copy_folder_copies_the_whole_tree_with_its_order(
     assert not {s["id"] for s in made["sheets"]} & {intro, test}
 
 
-def test_a_tree_copy_stopped_by_the_size_cap_keeps_what_it_made(
-    start: Callable[..., App], capsys: pytest.CaptureFixture[str]
-) -> None:
-    app = start(limits=SMALL)
-    ann = _login(app, _add(app, capsys, "Ann"))
+def _tree_too_big_for_ann(app: App) -> str:
+    """A public tree whose second sheet passes Ann's 1 MB; its order puts the small one first."""
     top = _folder(app, "Hören", public=True)
     sub = _folder(app, "Teil 2", top)
     small = _sheet_in(app, "Klein", top)
@@ -170,6 +167,15 @@ def test_a_tree_copy_stopped_by_the_size_cap_keeps_what_it_made(
     item = {"id": "a" * 12, "page": page, "x": 50, "y": 60, "label": "Hör zu"}
     (folder / "audio.json").write_text(json.dumps({"items": [item]}))
     app.client.put("/api/order", {"list": top, "ids": [small, sub]})
+    return top
+
+
+def test_a_tree_copy_stopped_by_the_size_cap_keeps_what_it_made(
+    start: Callable[..., App], capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = start(limits=SMALL)
+    ann = _login(app, _add(app, capsys, "Ann"))
+    top = _tree_too_big_for_ann(app)
 
     reply = ann.post(f"/api/folders/{top}/copy", {})
     assert reply.status == 413, reply.body
@@ -182,3 +188,17 @@ def test_a_tree_copy_stopped_by_the_size_cap_keeps_what_it_made(
     made_sub = next(f["id"] for f in folders if f["name"] == "Teil 2")
     assert rows.json["order"]["folders"][made_top] == [rows.json["sheets"][0]["id"], made_sub]
     assert not any(p.name.startswith(".tmp-") for p in (_space(app, "Ann") / "sheets").iterdir())
+
+
+def test_an_order_that_cannot_be_saved_never_hides_the_size_stop(
+    start: Callable[..., App], capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = start(limits=SMALL)
+    ann = _login(app, _add(app, capsys, "Ann"))
+    top = _tree_too_big_for_ann(app)
+    (_space(app, "Ann") / "order.json").mkdir()  # every order write in Ann's space fails
+
+    reply = ann.post(f"/api/folders/{top}/copy", {})
+    assert reply.status == 413, reply.body
+    assert "1 MB" in reply.json["error"]
+    assert [r["name"] for r in ann.get("/api/sheets").json["sheets"]] == ["Klein"]
