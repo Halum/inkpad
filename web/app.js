@@ -3144,23 +3144,41 @@ const localDate = () => {
 };
 
 /**
- * Ask which folder a sheet goes in: one radio per folder plus "No folder".
- * Resolves with the folder id, "" for no folder, or null when cancelled.
- * @param {string} sheetName
- * @param {FolderRow[]} folders
- * @param {string | null} now the sheet's folder at the moment
+ * The folder tree as the Move dialog lists it: each folder, in the order its list shows, before its subfolders.
+ * The moved folder and everything below it are disabled.
+ * @param {Lists} lists @param {string} moving the moved folder's id, "" for a sheet
+ * @returns {{ id: string, name: string, depth: number, disabled: boolean }[]}
+ */
+function folderTree(lists, moving, parent = "", depth = 0, below = false) {
+  return contents(parent, lists).flatMap(({ folder }) => {
+    if (!folder) return [];
+    const disabled = below || folder.id === moving;
+    return [{ id: folder.id, name: folder.name, depth, disabled }, ...folderTree(lists, moving, folder.id, depth + 1, disabled)];
+  });
+}
+
+/**
+ * Ask where a sheet or folder goes: one radio for the main list and one per folder, indented as a tree.
+ * Resolves with the folder id, "" for the main list, or null when cancelled.
+ * @param {string} name the sheet's or folder's
+ * @param {Lists} lists
+ * @param {string | null} now the folder it is in at the moment
+ * @param {string} [moving] the id of the folder being moved
  * @returns {Promise<string | null>}
  */
-function pickFolder(sheetName, folders, now) {
+function pickFolder(name, lists, now, moving = "") {
   return new Promise((resolve) => {
-    const radios = [{ id: "", name: "No folder" }, ...folders].map((f) => {
+    const radios = [{ id: "", name: "Main list", depth: 0, disabled: false }, ...folderTree(lists, moving)].map((f) => {
       const input = h("input", { type: "radio", name: "folder", value: f.id });
       input.checked = f.id === (now ?? "");
-      return h("label", { class: "choice" }, input, h("span", {}, f.name));
+      input.disabled = f.disabled;
+      const label = h("label", { class: "choice" }, input, h("span", {}, f.name));
+      label.style.paddingInlineStart = f.depth * 1.5 + "rem";
+      return label;
     });
     const cancel = h("button", { type: "button" }, "Cancel");
     const move = h("button", { type: "submit", class: "primary" }, "Move");
-    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, sheetName), ...radios), h("div", { class: "actions" }, cancel, move));
+    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, name), ...radios), h("div", { class: "actions" }, cancel, move));
     const dialog = h("dialog", { class: "dialog", "aria-label": "Move to folder" }, form);
     /** @type {string | null} */
     let choice = null;
@@ -3183,10 +3201,11 @@ function pickFolder(sheetName, folders, now) {
 /**
  * One sheet in a list: open it, rename it, move it to a folder, delete it.
  * @param {SheetSummary} sheet
- * @param {FolderRow[]} folders
+ * @param {Lists} lists
  * @param {number} token
  */
-function sheetRow(sheet, folders, token, admin = false) {
+function sheetRow(sheet, lists, token, admin = false) {
+  const { folders } = lists;
   const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
   const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
@@ -3201,7 +3220,7 @@ function sheetRow(sheet, folders, token, admin = false) {
     reload();
   }));
   move.addEventListener("click", guarded(async () => {
-    const choice = await pickFolder(sheet.name, folders, sheet.folder);
+    const choice = await pickFolder(sheet.name, lists, sheet.folder);
     if (choice === null) return;
     await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: choice || null });
     reload();
@@ -3232,14 +3251,22 @@ function holds(id, folders, sheets) {
 }
 
 /**
- * One folder in a list: open it, rename it, delete it (its sheets return to the list).
+ * One folder in a list: open it, rename it, move it, delete it (its sheets return to the list).
  * @param {FolderRow} folder
- * @param {string} count what it holds
+ * @param {Lists} lists
  * @param {number} token
  */
-function folderRow(folder, count, token, admin = false) {
+function folderRow(folder, lists, token, admin = false) {
+  const count = holds(folder.id, lists.folders, lists.sheets);
   const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
   const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
+  const move = h("button", { type: "button", "aria-label": "Move " + folder.name + " to a folder" }, "Move");
+  move.addEventListener("click", guarded(async () => {
+    const choice = await pickFolder(folder.name, lists, folder.parent ?? null, folder.id);
+    if (choice === null) return;
+    await api("PUT", "/api/folders/" + folder.id + "/parent", { parent: choice || null });
+    void refreshList(token);
+  }));
   const del = h("button", { type: "button", class: "danger", "aria-label": "Delete folder " + folder.name }, "Delete");
   rename.addEventListener("click", guarded(async () => {
     const name = prompt("Rename folder", folder.name)?.trim();
@@ -3252,7 +3279,7 @@ function folderRow(folder, count, token, admin = false) {
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
-  const actions = h("div", { class: "actions" }, rename, del);
+  const actions = h("div", { class: "actions" }, rename, move, del);
   if (admin) actions.prepend(publicSwitch(folder.name, "Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
   return h("li", { class: "sheet folder" + (folder.public === true ? " is-public" : ""), "data-id": folder.id }, gripButton(folder.name), open, actions);
 }
@@ -3339,8 +3366,8 @@ function contents(id, { sheets, folders, order }) {
 function listOf(id, lists, token, admin) {
   const ul = h("ul", { class: "sheets mine" });
   for (const { folder, sheet } of contents(id, lists)) {
-    if (folder) ul.append(folderRow(folder, holds(folder.id, lists.folders, lists.sheets), token, admin));
-    else if (sheet) ul.append(sheetRow(sheet, lists.folders, token, admin));
+    if (folder) ul.append(folderRow(folder, lists, token, admin));
+    else if (sheet) ul.append(sheetRow(sheet, lists, token, admin));
   }
   makeSortable(ul, id || "main", token, (folderId) => contents(folderId, lists).map((i) => i.id));
   return ul;
@@ -3360,7 +3387,7 @@ function newFolderButton(parent) {
 
 /**
  * Let the handles in a list move its rows (agent ADR 0028): a row follows the pointer, the spot under it picks
- * a drop target (a folder's middle half files a sheet, any other spot is an insertion line), the order is saved.
+ * a drop target (a folder's middle half files a sheet or folder, any other spot is an insertion line), the order is saved.
  * @param {HTMLElement} ul
  * @param {string} listId "main" or the folder id the list shows
  * @param {number} token
@@ -3428,7 +3455,8 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
     if (!best || best === source) return null;
     const r = best.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (y - r.top) / r.height));
-    const into = best.classList.contains("folder") && !sourceIsFolder && f >= 0.25 && f <= 0.75; // a folder never goes into a folder
+    // A list shows one folder's direct contents, so no row in it is below the dragged one: only itself is barred.
+    const into = best.classList.contains("folder") && f >= 0.25 && f <= 0.75;
     return { li: best, zone: into ? "into" : f < 0.5 ? "before" : "after" };
   };
   const mark = () => {
@@ -3492,7 +3520,8 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
   const drop_ = async (hit) => {
     const targetId = hit.li.dataset.id ?? "";
     if (hit.zone === "into") {
-      await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
+      if (sourceIsFolder) await api("PUT", "/api/folders/" + sourceId + "/parent", { parent: targetId });
+      else await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
       await api("PUT", "/api/order", { list: targetId, ids: [sourceId, ...folderIds(targetId)] }); // lands at the top
     } else {
       const shown = Array.from(ul.children).map((li) => /** @type {HTMLElement} */ (li).dataset.id ?? "");

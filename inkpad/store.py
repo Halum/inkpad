@@ -1008,6 +1008,38 @@ class Store:
             self._write_folders(folders)
             return _reply_record(folder, parents[folder_id])
 
+    def move_folder(self, folder_id: str, parent: object) -> Folder:
+        """Put a folder in another one (None: the top), its contents and order with it.
+        The parent it already has changes nothing."""
+        if parent is not None and not _hex_id(parent):
+            raise InvalidError("parent must be a folder id or null")
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            parents = effective_parents(folders)
+            above = None if parent is None else self._find_folder(folders, str(parent))["id"]
+            if above == parents[folder_id]:
+                return _reply_record(folder, above)
+            height = 1  # levels in the moved subtree
+            for ident in parents:
+                chain = [ident]
+                while (up := parents[chain[-1]]) is not None:
+                    chain.append(up)
+                if folder_id in chain:
+                    if ident == above:
+                        raise InvalidError("a folder cannot move into itself or below it")
+                    height = max(height, chain.index(folder_id) + 1)
+            if _level(parents, above) + height > MAX_DEPTH:
+                raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
+            _refuse_clash([f for f in folders if parents[f["id"]] == above], folder["name"])
+            if above is None:
+                folder.pop("parent", None)
+            else:
+                folder["parent"] = above
+            self._write_folders(folders)
+            self._forget_place(folder_id)
+            return _reply_record(folder, above)
+
     def delete_folder(self, folder_id: str) -> None:
         """Move the folder record to the trash and send its sheets back to the main list."""
         with self._lock:
@@ -1305,15 +1337,15 @@ class Store:
     def _write_order(self, main: list[str], folders: dict[str, list[str]]) -> None:
         _atomic_write(self.data / "order.json", _dump({"main": main, "folders": folders}))
 
-    def _forget_place(self, sheet_id: str) -> None:
-        """A moved sheet has no saved place in any list: the page shows it on top."""
+    def _forget_place(self, ident: str) -> None:
+        """A moved sheet or folder has no saved place in any list: the page shows it on top."""
         if not (self.data / "order.json").exists():
             return
         main, folders = self._read_order()
-        if sheet_id in main or any(sheet_id in ids for ids in folders.values()):
+        if ident in main or any(ident in ids for ids in folders.values()):
             self._write_order(
-                [i for i in main if i != sheet_id],
-                {k: [i for i in v if i != sheet_id] for k, v in folders.items()},
+                [i for i in main if i != ident],
+                {k: [i for i in v if i != ident] for k, v in folders.items()},
             )
 
     def list_sheets(self) -> list[Json]:
