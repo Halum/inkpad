@@ -457,9 +457,9 @@ def _refuse_clash(siblings: list[Folder], name: str, keep: str | None = None) ->
 
 def _free_name(folders: list[Folder], name: str) -> str:
     """The name, or "<name> (n)" with the first n from 2 no folder has (agent ADR 0051)."""
-    taken = {f["name"].strip().casefold() for f in folders}
+    taken = {_name_key(f["name"]) for f in folders}
     found, number = name, 1
-    while found.casefold() in taken:
+    while _name_key(found) in taken:
         number += 1
         suffix = f" ({number})"
         found = name[: NAME_MAX - len(suffix)].rstrip() + suffix
