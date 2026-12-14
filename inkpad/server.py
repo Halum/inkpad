@@ -207,6 +207,11 @@ def make_handler(
             wants_body=True,
         ),
         route(
+            "GET",
+            f"/api/folders/(?P<folder>{ID})",
+            lambda m, b: (200, own().folder_contents(m["folder"])),
+        ),
+        route(
             "DELETE",
             f"/api/folders/(?P<folder>{ID})",
             lambda m, b: (200, _folder_deleted(m["folder"])),
