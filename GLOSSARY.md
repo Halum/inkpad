@@ -37,10 +37,10 @@ The wall's only way out to the network: a proxy the server opens for each Ask Cl
 The small program a walled Ask Claude run starts first: inside the wall it listens on the run's own loopback, hands each connection to the gate and starts Claude pointed at itself. _Avoid_: Tunnel, forwarder
 
 **Public**:
-A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet is public when switched public itself or when it sits in a public folder. Only the admin switches it. _Avoid_: Shared, published
+A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
-A snapshot of a public sheet (or of a public folder's sheets, in a folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
 
 ### Writing
 
@@ -72,10 +72,10 @@ A zigzag written back and forth over ink without lifting the Pencil; the strokes
 One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. A device logs in once with a member key and keeps that login. _Avoid_: Client, user, session, member
 
 **Folder**:
-A named group of sheets, one level deep (no folders inside folders); a sheet is in one folder or in none, and deleting a folder sends its sheets back to the main list. _Avoid_: Directory, notebook, collection
+A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, notebook, collection
 
 **Order**:
-The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder, set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
+The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
 
 ### Getting work in and out
 
@@ -83,7 +83,7 @@ The hand-made sequence of rows in the main list (folders and sheets mixed) or in
 The folder where a source waits before it becomes a sheet. _Avoid_: Upload folder, queue
 
 **Folder drop**:
-A folder put into the inbox under a folder's name, whose sources become sheets in that folder, which is made when none has the name. _Avoid_: Batch import, upload folder
+A folder put into the inbox under a folder's name, whose sources become sheets in that folder, which is made when none has the name; its subfolders do the same one level down, so its path is the folder path. _Avoid_: Batch import, upload folder
 
 **Instructions sidecar**:
 A file beside a source in the inbox, named after it, that becomes the new sheet's instructions for Ask Claude. _Avoid_: Notes file, metadata file
@@ -104,7 +104,7 @@ The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` i
 The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
 **Trash**:
-Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
+Where deleted sheets, folders and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 
 ### Corrections
 

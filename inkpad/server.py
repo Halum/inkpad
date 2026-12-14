@@ -24,6 +24,7 @@ from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
+    Folder,
     InvalidError,
     NotFoundError,
     QuotaError,
@@ -196,7 +197,7 @@ def make_handler(
         route(
             "POST",
             "/api/folders",
-            lambda m, b: (201, own().create_folder(_obj(b).get("name"))),
+            lambda m, b: (201, _folder_created(_obj(b))),
             wants_body=True,
         ),
         route(
@@ -206,14 +207,25 @@ def make_handler(
             wants_body=True,
         ),
         route(
+            "GET",
+            f"/api/folders/(?P<folder>{ID})",
+            lambda m, b: (200, own().folder_contents(m["folder"])),
+        ),
+        route(
             "DELETE",
             f"/api/folders/(?P<folder>{ID})",
             lambda m, b: (200, _folder_deleted(m["folder"])),
         ),
         route(
             "PUT",
+            f"/api/folders/(?P<folder>{ID})/parent",
+            lambda m, b: (200, own().move_folder(m["folder"], _required(b, "parent"))),
+            wants_body=True,
+        ),
+        route(
+            "PUT",
             f"/api/sheets/(?P<sheet>{ID})/folder",
-            lambda m, b: (200, own().set_sheet_folder(m["sheet"], _folder_field(b))),
+            lambda m, b: (200, own().set_sheet_folder(m["sheet"], _required(b, "folder"))),
             wants_body=True,
         ),
         route(
@@ -385,11 +397,11 @@ def make_handler(
             body = {k: v for k, v in body.items() if k != "ua"}
         return own().save_debug_log(body)
 
-    def _folder_field(body: object) -> object:
+    def _required(body: object, key: str) -> object:
         fields = _obj(body)
-        if "folder" not in fields:
-            raise InvalidError("folder is required (a folder id or null)")
-        return fields["folder"]
+        if key not in fields:
+            raise InvalidError(f"{key} is required (a folder id or null)")
+        return fields[key]
 
     def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
         own().set_order(fields.get("list"), fields.get("ids"))
@@ -398,6 +410,9 @@ def make_handler(
     def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
         own().set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
+
+    def _folder_created(fields: dict[str, Any]) -> Folder:
+        return own().create_folder(fields.get("name"), parent=fields.get("parent"))
 
     def _folder_deleted(folder_id: str) -> dict[str, bool]:
         own().delete_folder(folder_id)

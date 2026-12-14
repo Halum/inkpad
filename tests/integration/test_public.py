@@ -221,6 +221,7 @@ def test_every_other_route_on_a_public_sheet_answers_404_like_a_missing_one(
         ("PATCH", "/api/folders/{folder}", {"name": "mine now"}),
         ("PUT", "/api/order", {"list": "{folder}", "ids": []}),
         ("DELETE", "/api/sheets/{sheet}/pages/{page}", None),
+        ("GET", "/api/folders/{folder}", None),
         ("DELETE", "/api/folders/{folder}", None),
         ("DELETE", "/api/sheets/{sheet}", None),
         ("GET", "/files/{sheet}/{page}.png", None),
@@ -420,6 +421,16 @@ def test_copying_into_a_used_name_numbers_the_copy(three: tuple[App, Client, Cli
         ann.post(f"/api/folders/{folder['id']}/copy", {}).json["folder"]["name"] for _ in range(2)
     ]
     assert names == ["Lektion 3 (2)", "Lektion 3 (3)"]
+
+
+def test_a_decomposed_name_counts_as_used_when_copying(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    folder = _public_folder(app, "\u00dcbungen")  # Ü composed
+    assert ann.post("/api/folders", {"name": "U\u0308bungen"}).status == 201  # decomposed
+    copy = ann.post(f"/api/folders/{folder['id']}/copy", {}).json["folder"]["name"]
+    assert copy == "\u00dcbungen (2)"
 
 
 def test_copies_at_once_get_different_numbers(three: tuple[App, Client, Client]) -> None:

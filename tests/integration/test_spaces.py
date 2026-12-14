@@ -130,6 +130,7 @@ def test_every_route_on_another_members_things_answers_404_like_a_missing_one(
         ("PATCH", "/api/folders/{folder}", {"name": "mine now"}),
         ("PUT", "/api/order", {"list": "{folder}", "ids": []}),
         ("DELETE", "/api/sheets/{sheet}/pages/{page}", None),
+        ("GET", "/api/folders/{folder}", None),
         ("DELETE", "/api/folders/{folder}", None),
         ("DELETE", "/api/sheets/{sheet}", None),
         ("GET", "/files/{sheet}/" + page["background"], None),

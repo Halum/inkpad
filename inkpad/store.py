@@ -42,6 +42,16 @@ log = logging.getLogger("inkpad")
 Json = dict[str, Any]
 
 
+class PublicTree(NamedTuple):
+    """A public folder tree as a copy reads it (agent ADR 0056)."""
+
+    id: str
+    name: str
+    folders: list[tuple[str, str, str]]  # (folder id, parent id, name), top down
+    sheets: list[tuple[str, str]]  # (sheet id, folder id), in tree order
+    order: dict[str, list[str]]  # each level's saved order
+
+
 class Page(TypedDict):
     id: str
     background: str | None  # sheet.json from before the server PNG may also hold pngStale
@@ -62,6 +72,7 @@ class Folder(TypedDict):
     name: str
     created: str
     public: NotRequired[bool]  # the admin's switch: every sheet in it is public (agent ADR 0034)
+    parent: NotRequired[object]  # as stored, maybe damaged: read it through effective_parents
 
 
 class AudioSpot(TypedDict):
@@ -153,6 +164,7 @@ class InkView(TypedDict):
 ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 ORDER_MAX = 2000  # ids in one saved list order
+MAX_DEPTH = 10  # folder levels; a safety limit (agent ADR 0053)
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
@@ -234,23 +246,11 @@ class Limits(NamedTuple):
     """The caps on the space of every member but the admin (agent ADR 0039)."""
 
     space_mb: int = 500  # everything in the space: sheets, trash and inbox
-    sheets: int = 300
-    folders: int = 100
-    pages: int = 100  # per sheet, for new pages; a copy keeps all of its pages
 
 
 MB = 1024 * 1024
 SPACE_RECOUNT = 1.0  # seconds a space's measured size is trusted before it is walked again
 NEAR_FULL = 0.9  # past this share of the size cap an ink op measures the space again
-
-
-def _many(n: int, thing: str) -> str:
-    return f"{n} {thing}" + ("" if n == 1 else "s")
-
-
-def _count_ids(folder: Path) -> int:
-    """How many sheet folders (named by a 12-hex id) a folder holds."""
-    return sum(1 for entry in folder.iterdir() if ID_RE.fullmatch(entry.name))
 
 
 def _folder_bytes(folder: Path) -> int:
@@ -390,21 +390,86 @@ def _clean_name(name: object) -> str:
 
 
 def _same_name(a: str, b: str) -> bool:
-    """Folder names match ignoring case and surrounding spaces (agent ADR 0051)."""
-    return a.strip().casefold() == b.strip().casefold()
+    """Folder names match ignoring case, surrounding spaces and Unicode composition, so a
+    decomposed Übungen from a macOS tool matches a composed one (agent ADRs 0051, 0057)."""
+    return _name_key(a) == _name_key(b)
 
 
-def _refuse_clash(folders: list[Folder], name: str, keep: str | None = None) -> None:
-    """ConflictError when a folder other than `keep` already has the name."""
-    if any(f["id"] != keep and _same_name(f["name"], name) for f in folders):
+def _name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name.strip()).casefold()
+
+
+def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
+    """Each folder's parent as every rule reads it (agent ADR 0053): the stored `parent` when
+    it names a listed folder that may hold it; None (top level) when it is absent, wrong-typed
+    or unknown, when the folder is on a loop, or when it would sit below level MAX_DEPTH."""
+    stored = {f["id"]: f.get("parent") for f in folders}
+    parents: dict[str, str | None] = {}
+    level: dict[str, int] = {}
+    for start in stored:
+        path: list[str] = []  # this folder and its ancestors not yet settled
+        seen: set[str] = set()
+        node: object = start
+        while isinstance(node, str) and node in stored and node not in level:
+            if node in seen:  # a loop: every folder on it is top level
+                first = path.index(node)
+                for looped in path[first:]:
+                    parents[looped], level[looped] = None, 1
+                del path[first:]
+                break
+            path.append(node)
+            seen.add(node)
+            node = stored[node]
+        for child in reversed(path):  # nearest the top first
+            up = stored[child]
+            if isinstance(up, str) and up in level and level[up] < MAX_DEPTH:
+                parents[child], level[child] = up, level[up] + 1
+            else:
+                parents[child], level[child] = None, 1
+    return parents
+
+
+def _subtree(folders: list[Folder], parents: dict[str, str | None], folder_id: str) -> list[Folder]:
+    """The folder and every folder below it, level by level."""
+    below = [f for f in folders if f["id"] == folder_id]
+    for folder in below:  # grows as it is read
+        below += [f for f in folders if parents[f["id"]] == folder["id"]]
+    return below
+
+
+def _level(parents: dict[str, str | None], folder_id: str | None) -> int:
+    """How deep a folder sits: 1 at the top, 0 for the main list itself."""
+    level = 0
+    while folder_id is not None:
+        folder_id, level = parents[folder_id], level + 1
+    return level
+
+
+def _siblings(folders: list[Folder], parent: str | None) -> list[Folder]:
+    parents = effective_parents(folders)
+    return [f for f in folders if parents[f["id"]] == parent]
+
+
+def _reply_record(folder: Folder, parent: str | None) -> Folder:
+    """The record as replies carry it: `parent` is the effective one, absent at the top."""
+    record = folder.copy()
+    record.pop("parent", None)
+    if parent is not None:
+        record["parent"] = parent
+    return record
+
+
+def _refuse_clash(siblings: list[Folder], name: str, keep: str | None = None) -> None:
+    """ConflictError when a sibling other than `keep` already has the name."""
+    if any(f["id"] != keep and _same_name(f["name"], name) for f in siblings):
         raise ConflictError(f'A folder named "{name}" already exists.')
 
 
 def _free_name(folders: list[Folder], name: str) -> str:
     """The name, or "<name> (n)" with the first n from 2 no folder has (agent ADR 0051)."""
-    taken = {f["name"].strip().casefold() for f in folders}
+    taken = {_name_key(f["name"]) for f in folders}
     found, number = name, 1
-    while found.casefold() in taken:
+    while _name_key(found) in taken:
         number += 1
         suffix = f" ({number})"
         found = name[: NAME_MAX - len(suffix)].rstrip() + suffix
@@ -460,10 +525,7 @@ class Store:
             elif UPDATE_DIR.fullmatch(stuck.name):  # may be half applied: never rerun it
                 self._fail_update(stuck, "interrupted by a restart")
             else:  # a folder drop: what is left was not imported yet, and never runs twice
-                failed = _Failed(self.failed, stuck.name)
-                for entry in sorted(stuck.iterdir()):
-                    failed.put(entry, "interrupted by a restart")
-                stuck.rmdir()
+                _fail_leftovers(_Failed(self.failed, stuck.name, stuck), stuck)
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
         self._closed = False
@@ -837,7 +899,7 @@ class Store:
     def create_sheet(self, name: object = None) -> SheetView:
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
         with self.filling, self._lock:  # never beside a copy that has checked the same room
-            self._room(sheets=1)
+            self._room()
             sheet_id = _new_id()
             now = _now()
             sheet: Sheet = {
@@ -863,28 +925,17 @@ class Store:
             self._size = (now, _folder_bytes(self.data))
         return self._size[1]
 
-    def check_room(self, *, sheets: int = 0, folders: int = 0, size: int = 0) -> None:
-        """Refuse (QuotaError) a write of so many new sheets, folders and bytes past the caps."""
+    def check_room(self, *, size: int = 0) -> None:
+        """Refuse (QuotaError) a write of so many bytes past the size cap."""
         with self._lock:
-            self._room(sheets=sheets, folders=folders, size=size)
+            self._room(size=size)
 
-    def _room(
-        self, *, sheets: int = 0, folders: int = 0, size: int = 0, fresh: bool = True
-    ) -> None:
+    def _room(self, *, size: int = 0, fresh: bool = True) -> None:
         """check_room with the lock held; a space without limits takes anything. An ink op, the
         one frequent write, takes a size up to SPACE_RECOUNT s old (fresh False)."""
         limits = self.limits
         if limits is None:
             return
-        if sheets and _count_ids(self.sheets) + sheets > limits.sheets:
-            raise QuotaError(
-                f"Your space can hold {_many(limits.sheets, 'sheet')}. Delete a sheet to make room."
-            )
-        if folders and len(self._read_folders()) + folders > limits.folders:
-            raise QuotaError(
-                f"Your space can hold {_many(limits.folders, 'folder')}."
-                " Delete a folder to make room."
-            )
         cap = limits.space_mb * MB
         used = self.used(fresh=fresh)
         if not fresh and used + size > cap * NEAR_FULL:  # near the cap: measure again
@@ -927,19 +978,35 @@ class Store:
 
     def list_folders(self) -> list[Folder]:
         with self._lock:
-            return self._read_folders()
-
-    def create_folder(self, name: object, *, numbered: bool = False) -> Folder:
-        """A new folder; a used name is refused (ConflictError), or with `numbered` made free
-        as "Name (2)", "(3)", the first free number, the name cut so it fits NAME_MAX."""
-        clean = _clean_name(name)
-        with self._lock:
-            self._room(folders=1)
             folders = self._read_folders()
+        parents = effective_parents(folders)
+        return [_reply_record(f, parents[f["id"]]) for f in folders]
+
+    def create_folder(
+        self, name: object, *, parent: object = None, numbered: bool = False
+    ) -> Folder:
+        """A new folder in `parent` (None: the top). A name a sibling uses is refused
+        (ConflictError), or with `numbered` made free as "Name (2)", "(3)", the first free
+        number, the name cut so it fits NAME_MAX."""
+        clean = _clean_name(name)
+        if parent is not None and not _hex_id(parent):
+            raise InvalidError("parent must be a folder id or null")
+        with self._lock:
+            self._room()
+            folders = self._read_folders()
+            above = None
+            parents = effective_parents(folders)
+            if parent is not None:
+                above = self._find_folder(folders, str(parent))["id"]
+                if _level(parents, above) >= MAX_DEPTH:
+                    raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
+            siblings = [f for f in folders if parents[f["id"]] == above]
             if numbered:
-                clean = _free_name(folders, clean)
-            _refuse_clash(folders, clean)
+                clean = _free_name(siblings, clean)
+            _refuse_clash(siblings, clean)
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
+            if above is not None:
+                folder["parent"] = above
             self._write_folders([*folders, folder])
             return folder
 
@@ -955,28 +1022,88 @@ class Store:
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
-            _refuse_clash(folders, clean, keep=folder_id)
+            parents = effective_parents(folders)
+            _refuse_clash(_siblings(folders, parents[folder_id]), clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
-            return folder
+            return _reply_record(folder, parents[folder_id])
 
-    def delete_folder(self, folder_id: str) -> None:
-        """Move the folder record to the trash and send its sheets back to the main list."""
+    def move_folder(self, folder_id: str, parent: object) -> Folder:
+        """Put a folder in another one (None: the top), its contents and order with it.
+        The parent it already has changes nothing."""
+        if parent is not None and not _hex_id(parent):
+            raise InvalidError("parent must be a folder id or null")
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
-            _atomic_write(self.trash / f"{_trash_stamp()}-{folder_id}.folder.json", _dump(folder))
-            self._write_folders([f for f in folders if f["id"] != folder_id])
-            for entry in self.sheets.iterdir():
-                if not ID_RE.fullmatch(entry.name):
-                    continue
-                try:
-                    sheet = self._read_sheet(entry.name)
-                except StoreError:
-                    continue
-                if sheet.get("folder") == folder_id:
-                    sheet["folder"] = None  # a move is not an edit: `updated` stays
-                    self._write_sheet(sheet)
+            parents = effective_parents(folders)
+            above = None if parent is None else self._find_folder(folders, str(parent))["id"]
+            if above == parents[folder_id]:
+                return _reply_record(folder, above)
+            height = 1  # levels in the moved subtree
+            for ident in parents:
+                chain = [ident]
+                while (up := parents[chain[-1]]) is not None:
+                    chain.append(up)
+                if folder_id in chain:
+                    if ident == above:
+                        raise InvalidError("a folder cannot move into itself or below it")
+                    height = max(height, chain.index(folder_id) + 1)
+            if _level(parents, above) + height > MAX_DEPTH:
+                raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
+            _refuse_clash([f for f in folders if parents[f["id"]] == above], folder["name"])
+            if above is None:
+                folder.pop("parent", None)
+            else:
+                folder["parent"] = above
+            self._write_folders(folders)
+            self._forget_place(folder_id)
+            return _reply_record(folder, above)
+
+    def folder_contents(self, folder_id: str) -> Json:
+        """The folder's record with `folders` and `sheets`: how many sit below it at any depth."""
+        with self._lock:
+            folders = self._read_folders()
+            folder = self._find_folder(folders, folder_id)
+            parents = effective_parents(folders)
+            below = _subtree(folders, parents, folder_id)
+            return {
+                **_reply_record(folder, parents[folder_id]),
+                "folders": len(below) - 1,
+                "sheets": len(self._sheets_in(below)),
+            }
+
+    def _sheets_in(self, folders: list[Folder]) -> list[tuple[str, str]]:
+        """(sheet id, folder id) of each readable sheet filed in one of these folders."""
+        ids = {f["id"] for f in folders}
+        found = []
+        for entry in self.sheets.iterdir():
+            if not ID_RE.fullmatch(entry.name):
+                continue
+            try:
+                folder = self._folder_of(self._read_sheet(entry.name), ids)
+            except StoreError:
+                continue
+            if folder is not None:
+                found.append((entry.name, folder))
+        return found
+
+    def delete_folder(self, folder_id: str) -> None:
+        """Move the folder, the folders below it and their sheets to the trash (agent ADR 0054).
+        Sheets go first, deepest folder first, then the records' file, then folders.json: a
+        delete stopped part way leaves the folders, and repeating it finishes."""
+        with self._lock:
+            folders = self._read_folders()
+            self._find_folder(folders, folder_id)
+            below = _subtree(folders, effective_parents(folders), folder_id)
+            rank = {folder["id"]: i for i, folder in enumerate(below)}  # parents before children
+            sheets = sorted(self._sheets_in(below), key=lambda s: -rank[s[1]])
+            stamp = _trash_stamp()
+            for sheet_id, _ in sheets:
+                self._trash_sheet(sheet_id, stamp)
+            tree = {"folders": below, "sheets": [sheet_id for sheet_id, _ in sheets]}
+            _atomic_write(self.trash / f"{stamp}-{folder_id}.tree.json", _dump(tree))
+            self._write_folders([f for f in folders if f["id"] not in rank])
 
     def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
         """Put a sheet in a folder, or in none when `folder` is None."""
@@ -1011,7 +1138,7 @@ class Store:
             folder = self._find_folder(folders, folder_id)
             folder["public"] = flag
             self._write_folders(folders)
-            return folder
+            return _reply_record(folder, effective_parents(folders)[folder_id])
 
     def _each_sheet(self) -> Iterator[Sheet]:
         """Every readable sheet in id order; damaged ones are skipped (and logged on read)."""
@@ -1020,25 +1147,40 @@ class Store:
                 with contextlib.suppress(StoreError):
                     yield self._read_sheet(entry.name)
 
-    def _public_folders(self) -> list[Folder]:
+    def _public_scope(self) -> tuple[list[Folder], dict[str, str | None], set[str]]:
+        """The folders, their effective parents, and the ids of the folders that are public:
+        flagged themselves or below a flagged one (agent ADR 0056)."""
         try:
-            return [f for f in self._read_folders() if f.get("public") is True]
+            folders = self._read_folders()
         except CorruptError:
-            return []
+            return [], {}, set()
+        parents = effective_parents(folders)
+        flagged = {f["id"] for f in folders if f.get("public") is True}
+        public: set[str] = set()
+        for folder in folders:
+            node: str | None = folder["id"]
+            while node is not None and node not in flagged:  # effective parents never loop
+                node = parents[node]
+            if node is not None:
+                public.add(folder["id"])
+        return folders, parents, public
 
     def _public_sheet(self, sheet_id: str) -> Sheet:
         """A sheet that is public now: flagged itself or in a public folder; else not found."""
         sheet = self._read_sheet(sheet_id)
-        shared = {f["id"] for f in self._public_folders()}
-        if sheet.get("public") is not True and sheet.get("folder") not in shared:
+        _, _, public = self._public_scope()
+        if sheet.get("public") is not True and self._folder_of(sheet, public) is None:
             raise NotFoundError("not found")
         return sheet
 
     def public_list(self) -> Json:
-        """The Public section: public folders with their sheets, public sheets outside them."""
+        """The Public section: the top public folders (no public folder above them), each with
+        its subfolders, sheets and saved order, and public sheets outside public folders. A
+        folder that is not public is never named, not even as a parent."""
         with self._lock:
-            folders = self._public_folders()
-            inside: dict[str, list[Json]] = {f["id"]: [] for f in folders}
+            folders, parents, public = self._public_scope()
+            _, order = self._clean_order()
+            inside: dict[str, list[Json]] = {f: [] for f in public}
             alone: list[Json] = []
             for sheet in self._each_sheet():
                 row = {
@@ -1048,8 +1190,8 @@ class Store:
                     "updated": sheet["updated"],
                     "pageCount": len(sheet["pages"]),
                 }
-                folder = sheet.get("folder")
-                if isinstance(folder, str) and folder in inside:
+                folder = self._folder_of(sheet, public)
+                if folder is not None:
                     inside[folder].append(row)
                 elif sheet.get("public") is True:
                     alone.append(row)
@@ -1057,11 +1199,22 @@ class Store:
         def newest(rows: list[Json]) -> list[Json]:
             return sorted(rows, key=lambda r: str(r["updated"]), reverse=True)
 
+        shared = sorted(
+            (f for f in folders if f["id"] in public), key=lambda f: f["created"], reverse=True
+        )
+
+        def node(folder: Folder) -> Json:
+            return {
+                "id": folder["id"],
+                "name": folder["name"],
+                "created": folder["created"],
+                "order": order.get(folder["id"], []),
+                "folders": [node(f) for f in shared if parents[f["id"]] == folder["id"]],
+                "sheets": newest(inside[folder["id"]]),
+            }
+
         return {
-            "folders": [
-                {"id": f["id"], "name": f["name"], "sheets": newest(inside[f["id"]])}
-                for f in sorted(folders, key=lambda f: f["created"], reverse=True)
-            ],
+            "folders": [node(f) for f in shared if parents[f["id"]] not in public],
             "sheets": newest(alone),
         }
 
@@ -1112,7 +1265,7 @@ class Store:
             pages.append({"id": new_page, "background": background})
         with target.filling:  # copies into one space go one at a time, each checked first
             size = sum((origin / source).lstat().st_size for source, _ in files)
-            target.check_room(sheets=1, size=size)
+            target.check_room(size=size)
             new_id = _new_id()
             building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
             building.mkdir()
@@ -1156,12 +1309,40 @@ class Store:
             self._size = None  # measured again at the next check
             return self._full(sheet)
 
-    def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
-        """A public folder's name and its sheet ids (all public, being in it)."""
+    def public_tree(self, folder_id: str) -> "PublicTree":
+        """A public folder's tree for a copy, read once under the lock: its subfolders top
+        down and its sheets, both in tree order (each level as the list shows it, depth first),
+        and each level's saved order."""
         with self._lock:
-            folder = self._find_folder(self._public_folders(), folder_id)
-            inside = [s["id"] for s in self._each_sheet() if s.get("folder") == folder_id]
-            return folder["name"], inside
+            folders, parents, public = self._public_scope()
+            top = self._find_folder([f for f in folders if f["id"] in public], folder_id)
+            _, order = self._clean_order()
+            sheets = [(s, self._folder_of(s, public)) for s in self._each_sheet()]
+        names = {f["id"]: f["name"] for f in folders}
+        level: dict[str, list[tuple[str, str, bool]]] = {f: [] for f in public}
+        for f in folders:
+            above = parents[f["id"]]
+            if f["id"] in public and above in level:
+                level[above].append((f["id"], f["created"], True))
+        for s, at in sheets:
+            if at is not None:
+                level[at].append((s["id"], s["updated"], False))
+        tree = PublicTree(top["id"], top["name"], [], [], {})
+
+        def walk(at: str) -> None:
+            saved = order.get(at, [])
+            tree.order[at] = saved
+            items = sorted(sorted(level[at]), key=lambda i: i[1], reverse=True)  # ties by id
+            ranked = {i: n for n, i in enumerate(saved)}  # unordered items first, newest first
+            for item, _, is_folder in sorted(items, key=lambda i: ranked.get(i[0], -1)):
+                if is_folder:
+                    tree.folders.append((item, at, names[item]))
+                    walk(item)
+                else:
+                    tree.sheets.append((item, at))
+
+        walk(top["id"])
+        return tree
 
     def is_public(self, sheet_id: str) -> bool:
         with self._lock:
@@ -1203,10 +1384,17 @@ class Store:
         return list(main), {k: list(v) for k, v in folders.items()}
 
     def _members(self) -> dict[str, set[str]]:
-        """The ids each list holds now: "main" (folders, unfiled sheets), then one per folder."""
-        known = self._known_folders()
-        members: dict[str, set[str]] = {"main": set(known)}
+        """The ids each list holds now: "main" (top folders, unfiled sheets), then one per
+        folder (its direct subfolders and sheets)."""
+        try:
+            parents = effective_parents(self._read_folders())
+        except CorruptError:
+            parents = {}
+        known = set(parents)
+        members: dict[str, set[str]] = {"main": set()}
         members.update({folder: set() for folder in known})
+        for folder, parent in parents.items():
+            members[parent or "main"].add(folder)
         for entry in self.sheets.iterdir():
             if not ID_RE.fullmatch(entry.name):
                 continue
@@ -1250,15 +1438,15 @@ class Store:
     def _write_order(self, main: list[str], folders: dict[str, list[str]]) -> None:
         _atomic_write(self.data / "order.json", _dump({"main": main, "folders": folders}))
 
-    def _forget_place(self, sheet_id: str) -> None:
-        """A moved sheet has no saved place in any list: the page shows it on top."""
+    def _forget_place(self, ident: str) -> None:
+        """A moved sheet or folder has no saved place in any list: the page shows it on top."""
         if not (self.data / "order.json").exists():
             return
         main, folders = self._read_order()
-        if sheet_id in main or any(sheet_id in ids for ids in folders.values()):
+        if ident in main or any(ident in ids for ids in folders.values()):
             self._write_order(
-                [i for i in main if i != sheet_id],
-                {k: [i for i in v if i != sheet_id] for k, v in folders.items()},
+                [i for i in main if i != ident],
+                {k: [i for i in v if i != ident] for k, v in folders.items()},
             )
 
     def list_sheets(self) -> list[Json]:
@@ -1300,8 +1488,6 @@ class Store:
         """Add a blank page right after page `after`, or at the end when `after` is None."""
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            if self.limits and len(sheet["pages"]) >= self.limits.pages:
-                raise QuotaError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
             self._room()
             self._insert_page(sheet, after)
             return self._full(sheet)
@@ -1376,7 +1562,7 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
-            self._room_for_changes(sheet, ops)
+            self._room_for_changes()
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             drawn = self._draw_changes(sheet, ops)
@@ -1392,15 +1578,8 @@ class Store:
                         self._remove_page(sheet, op["page"])
             return len(ops)
 
-    def _room_for_changes(self, sheet: Sheet, ops: list[Json]) -> None:
-        """A run's changes keep to the space's caps too: past one the whole file is refused."""
-        if self.limits is None:
-            return
-        grows = sum(op["op"] == "add_page" for op in ops) - sum(
-            op["op"] == "delete_page" for op in ops
-        )
-        if len(sheet["pages"]) + grows > self.limits.pages:
-            raise InvalidError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
+    def _room_for_changes(self) -> None:
+        """A run's changes keep to the size cap too: past it the whole file is refused."""
         try:
             self._room()
         except QuotaError as exc:
@@ -1842,31 +2021,27 @@ class Store:
 
     # -- folder drops: new sheets into a named folder (agent ADR 0052) ---------
 
-    def _claim_drop(self, entry: Path) -> tuple[Path, str] | None:
-        """Claim a settled folder drop into .processing/ and find or make its folder, under the
-        lock so an HTTP create cannot make a duplicate. None when it waits or failed whole."""
+    def _claim_drop(self, entry: Path) -> tuple[Path, dict[Path, str]] | None:
+        """Claim a settled folder drop into .processing/ and find or make the folder of each of
+        its directory levels, under the lock so an HTTP create cannot make a duplicate. None
+        when it waits or failed whole; then no folder was made."""
         if entry.is_symlink() or not entry.is_dir() or not _settled(entry):
             return None
-        name = entry.name.strip()
         with self._lock:
             folders = self._read_folders()  # CorruptError: the drop stays untouched
-            matches = [f for f in folders if _same_name(f["name"], name)]
             claimed = _unique_dir(self.processing, entry.name)
             entry.rename(claimed)
             if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check
                 why = "not a regular folder"
-            elif len(matches) > 1:
-                why = f'{len(matches)} folders are named "{name}"; rename one first'
-            elif not 1 <= len(name) <= NAME_MAX:
-                why = f"a folder name must be 1..{NAME_MAX} characters"
             else:
-                why = ""
-            if not why and matches:
-                return claimed, matches[0]["id"]
-            if not why:  # folder drops are not capped, like root imports (agent ADR 0039)
-                folder: Folder = {"id": _new_id(), "name": name, "created": _now()}
-                self._write_folders([*folders, folder])
-                return claimed, folder["id"]
+                try:
+                    plan, made = _plan_drop(folders, claimed)
+                except InvalidError as exc:
+                    why = str(exc)
+                else:  # folder drops are not capped, like root imports (agent ADR 0039)
+                    if made:
+                        self._write_folders([*folders, *made])
+                    return claimed, plan
         log.warning("inbox folder drop %s failed: %s", entry.name, why)
         if stat.S_ISDIR(os.lstat(claimed).st_mode):
             _Failed(self.failed, entry.name).whole(claimed, why)
@@ -1874,16 +2049,24 @@ class Store:
             _Failed(self.failed, entry.name).put(claimed, why)
         return None
 
-    def _import_drop(self, drop: str, claimed: Path, folder_id: str) -> None:
-        """Import each file of a claimed drop on its own, in name order, into the folder; each
-        leaves the drop once its sheet is in sheets/ or it moved to failed."""
-        failed = _Failed(self.failed, drop)
-        for entry in sorted(claimed.iterdir()):
+    def _import_drop(self, drop: str, claimed: Path, plan: dict[Path, str]) -> None:
+        """Import each file of a claimed drop on its own, level by level in name order, into
+        its level's folder; each leaves the drop once its sheet is in sheets/ or it moved to
+        failed, and each emptied level is removed."""
+        self._import_level(drop, claimed, plan, _Failed(self.failed, drop, claimed))
+
+    def _import_level(
+        self, drop: str, level: Path, plan: dict[Path, str], failed: "_Failed"
+    ) -> None:
+        folder_id = plan[level]
+        for entry in sorted(level.iterdir()):
             try:
                 if not os.path.lexists(entry):  # a sidecar that went with its file
                     continue
                 mode = os.lstat(entry).st_mode
-                if stat.S_ISDIR(mode) or entry.name.startswith("."):
+                if entry in plan and stat.S_ISDIR(mode):
+                    self._import_level(drop, entry, plan, failed)
+                elif stat.S_ISDIR(mode) or _dot_entry(entry):
                     failed.put(entry, "not a sheet file", with_sidecar=True)
                 elif not stat.S_ISREG(mode):
                     failed.put(entry, "not a regular file", with_sidecar=True)
@@ -1896,9 +2079,9 @@ class Store:
             except OSError:
                 log.exception("inbox folder drop %s: could not handle %s", drop, entry.name)
         try:
-            claimed.rmdir()
+            level.rmdir()
         except OSError:
-            log.exception("inbox folder drop %s: could not remove %s", drop, claimed)
+            log.exception("inbox folder drop %s: could not remove %s", drop, level)
 
     def _import_drop_file(self, entry: Path, folder_id: str, failed: "_Failed") -> None:
         sidecar = entry.with_name(entry.name + SIDECAR)
@@ -2015,7 +2198,10 @@ class Store:
         with self._lock:
             if not self._sheet_dir(sheet_id).is_dir():  # even a damaged sheet can be deleted
                 raise NotFoundError("not found")
-            self._sheet_dir(sheet_id).rename(self.trash / f"{_trash_stamp()}-{sheet_id}")
+            self._trash_sheet(sheet_id, _trash_stamp())
+
+    def _trash_sheet(self, sheet_id: str, stamp: str) -> None:
+        self._sheet_dir(sheet_id).rename(self.trash / f"{stamp}-{sheet_id}")
 
 
 def _read_update(folder: Path) -> list[Json]:
@@ -2091,8 +2277,71 @@ def _young(path: Path) -> bool:
 
 
 def _settled(folder: Path) -> bool:
-    """A folder drop is settled when it and every entry in it are FRESH_SECONDS or older."""
-    return not _young(folder) and not any(_young(entry) for entry in folder.iterdir())
+    """A folder drop is settled when it and every entry at any depth are FRESH_SECONDS or
+    older; links are not followed."""
+    if _young(folder):
+        return False
+    for root, dirs, files in os.walk(folder):  # os.walk lists links but never enters them
+        if any(_young(Path(root) / name) for name in [*dirs, *files]):
+            return False
+    return True
+
+
+def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], list[Folder]]:
+    """The folder of each directory level of a claimed drop (its dot directories left out:
+    they fail as entries), and the folders to make, top down (agent ADR 0057). Checks the
+    whole tree first; InvalidError names the first level that cannot be placed."""
+    parents = effective_parents(folders)
+    plan: dict[Path, str] = {}
+    made: list[Folder] = []
+
+    def place(path: Path, parent: str | None, level: int) -> None:
+        name = path.name.strip()
+        where = "" if level == 1 else f"{path.relative_to(claimed).as_posix()}: "
+        if level > MAX_DEPTH:
+            raise InvalidError(f"{where}folders nest at most {MAX_DEPTH} levels deep")
+        if not 1 <= len(name) <= NAME_MAX:
+            raise InvalidError(f"{where}a folder name must be 1..{NAME_MAX} characters")
+        matches = [
+            f for f in folders if parents[f["id"]] == parent and _same_name(f["name"], name)
+        ] + [f for f in made if f.get("parent") == parent and _same_name(f["name"], name)]
+        if len(matches) > 1:
+            raise InvalidError(
+                f'{where}{len(matches)} folders are named "{name}"; rename one first'
+            )
+        if matches:
+            folder = matches[0]
+        else:
+            folder = {"id": _new_id(), "name": name, "created": _now()}
+            if parent is not None:
+                folder["parent"] = parent
+            made.append(folder)
+        plan[path] = folder["id"]
+        for entry in sorted(path.iterdir()):
+            if not _dot_entry(entry) and stat.S_ISDIR(os.lstat(entry).st_mode):
+                place(entry, folder["id"], level + 1)
+
+    place(claimed, None, 1)
+    return plan, made
+
+
+def _fail_leftovers(failed: "_Failed", drop: Path) -> None:
+    """At start: every entry a claimed folder drop still holds, at any depth, goes to failed
+    with its relative path; emptied levels are removed, deepest first, without recursion
+    (agent ADR 0057)."""
+    for root, dirs, files in os.walk(drop, topdown=False):  # links are listed, never entered
+        level = Path(root)
+        for name in sorted(files):
+            failed.put(level / name, "interrupted by a restart")
+        for name in sorted(dirs):
+            if (level / name).is_symlink():  # a link to a folder is an entry, not a level
+                failed.put(level / name, "interrupted by a restart")
+        level.rmdir()
+
+
+def _dot_entry(entry: Path) -> bool:
+    """A dot name inside a drop, compared after trim as at the inbox root: never a level."""
+    return entry.name.strip().startswith(".")
 
 
 def _reserved_drop(name: str) -> bool:
@@ -2145,10 +2394,11 @@ def _unique_dir(folder: Path, name: str) -> Path:
 
 class _Failed:
     """failed/<drop name>/ of one run of a folder drop, made at its first failed entry, with
-    reason.txt holding one line per failed entry (agent ADR 0052)."""
+    reason.txt holding one line per failed entry (agent ADR 0052). An entry below `base`, the
+    claimed drop, keeps its path relative to it (agent ADR 0057)."""
 
-    def __init__(self, root: Path, drop: str) -> None:
-        self.root, self.drop = root, drop
+    def __init__(self, root: Path, drop: str, base: Path | None = None) -> None:
+        self.root, self.drop, self.base = root, drop, base
         self.folder: Path | None = None
 
     def _open(self, line: str) -> Path:
@@ -2167,7 +2417,16 @@ class _Failed:
 
     def put(self, entry: Path, reason: str, *, with_sidecar: bool = False) -> None:
         """Move one entry here; with_sidecar moves the entry's sidecar too, as its file failed."""
-        folder = self._open(f"{entry.name}: {reason}\n")
+        rel = entry.relative_to(self.base) if self.base else Path(entry.name)
+        folder = self._open(f"{rel.as_posix()}: {reason}\n")
+        if rel.parent.parts:  # levels made here by this run, never through a link
+            for part in range(1, len(rel.parent.parts) + 1):
+                level = folder.joinpath(*rel.parent.parts[:part])
+                if not os.path.lexists(level):
+                    level.mkdir()
+                elif not stat.S_ISDIR(os.lstat(level).st_mode):
+                    raise NotADirectoryError(level)
+            folder = folder / rel.parent
         entry.rename(_unique(folder, entry.name))
         sidecar = entry.with_name(entry.name + SIDECAR)
         if with_sidecar and os.path.lexists(sidecar):

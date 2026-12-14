@@ -47,10 +47,13 @@ def test_folder_create_move_open_back_and_delete(page: Page, app: App) -> None:
     page.get_by_role("button", name="Rename folder Deutsch").click()
     expect(folders).to_contain_text("Kapitel")
 
-    page.get_by_role("button", name="Delete folder Kapitel").click()
+    with page.expect_event("dialog") as asked:
+        page.get_by_role("button", name="Delete folder Kapitel").click()
+    assert asked.value.message == "Delete Kapitel? Its 1 sheet goes to the trash."
     expect(folders).to_have_count(0)
-    expect(rows).to_have_count(2)  # Alpha is back in the main list, nothing was deleted
-    assert len(list((app.data / "trash").glob("*.folder.json"))) == 1
+    expect(rows).to_have_count(1)  # Alpha went with its folder
+    expect(rows).to_contain_text("Beta")
+    assert len(list((app.data / "trash").glob("*.tree.json"))) == 1
 
 
 def test_folder_rename_and_new_sheet_inside(page: Page, app: App) -> None:
@@ -93,18 +96,6 @@ def test_back_from_a_sheet_in_no_folder_lands_in_the_main_list(page: Page, app: 
     expect(page).to_have_url(re.compile(r"#/$"))
 
 
-def test_back_from_a_sheet_whose_folder_was_deleted_lands_in_the_main_list(
-    page: Page, app: App
-) -> None:
-    folder = app.client.post("/api/folders", {"name": "Weg"}).json
-    sheet = app.new_sheet("Gamma")
-    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
-    app.client.delete("/api/folders/" + folder["id"])
-    page.goto("/#/sheet/" + sheet["id"])
-    page.get_by_role("link", name="Sheets").click()
-    expect(page).to_have_url(re.compile(r"#/$"))
-
-
 def test_a_used_folder_name_shows_the_servers_error_and_changes_nothing(
     page: Page, app: App
 ) -> None:
@@ -120,8 +111,6 @@ def test_a_used_folder_name_shows_the_servers_error_and_changes_nothing(
         assert alert.value.message == 'A folder named "deutsch" already exists.'
     expect(folders).to_have_count(2)
     for name in ("Deutsch", "Englisch"):  # by name: two folders made in one second may tie in order
-        expect(folders.filter(has=page.get_by_role("link", name=f"{name} 0 sheets"))).to_have_count(
-            1
-        )
+        expect(folders.filter(has=page.get_by_role("link", name=name, exact=True))).to_have_count(1)
     names = sorted(f["name"] for f in app.client.get("/api/folders").json["folders"])
     assert names == ["Deutsch", "Englisch"]

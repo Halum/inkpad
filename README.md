@@ -14,8 +14,8 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Pencil draws, fingers scroll; pressure-sensitive black, blue and red pens in three sizes
 - Eraser, scratch-out (zigzag over a word to erase it), Undo and Redo; Add page and Delete page under each page, each asking first; deleted things go to a trash folder
 - Typed answers: a Text tool for typing a short answer onto the page with the on-screen keyboard, saved like ink; German and Bengali both draw
-- Public sheets: the admin switches a sheet or folder Public in the list (the switch fills, the row takes a light tint and a short note confirms it); every member sees it in a Public section, opens it read-only (its pages, backgrounds and audio, never the admin's ink or marks) and taps Copy to get their own clean copy to write on
-- Folders, one level deep, each with its own name (a name already in use, in any case, is refused; copying a public folder whose name you have makes "Name (2)"): drag a sheet by its handle into a folder or to a new place in the list, or use its Move button
+- Public sheets: the admin switches a sheet or folder Public in the list (the switch fills, the row takes a light tint and a short note confirms it); every member sees it in a Public section, opens it read-only (its pages, backgrounds and audio, never the admin's ink or marks) and taps Copy to get their own clean copy to write on; a public folder shares everything below it, a subfolder can be public on its own, and copying a folder copies its whole tree
+- Folders inside folders, up to 10 levels, with a tappable path at the top and Back one level up; names are unique within their parent (a name already in use there, in any case, is refused; copying a public folder whose name you have makes "Name (2)"): drag a sheet or folder by its handle into a folder or to a new place in the list, or use its Move button, which shows the folder tree; deleting a folder deletes everything inside it, after a question that names how much that is
 - Each sheet remembers where you were and opens there again, on any device
 - Several devices on one sheet: strokes, erases and marks reach the others live over a WebSocket
 - The server draws each page PNG itself, so what the checker reads always matches the saved ink
@@ -23,7 +23,7 @@ It was built for practising a language by hand: drop a worksheet PDF into the in
 - Audio for listening practice: a small player placed anywhere on a page, with play, pause, skip 5 seconds and stop
 - Speaking practice: recorders placed next to questions; record (pause, resume, stop, up to 10 minutes), pick EN or DE, listen back, then submit; the server transcribes it on its own machine and the transcript appears under the recorder on every open device, for Ask Claude to grade (recording needs HTTPS)
 - Update a sheet in place: drop a folder into the inbox to add, replace or delete pages without losing the sheet's place, folder or position
-- New sheets straight into a folder: drop a folder named after it into the inbox and each PDF or image in it becomes a sheet there (the folder is made when it does not exist yet); a `<file name>.instructions.md` beside any dropped file becomes that sheet's grading instructions for Ask Claude
+- New sheets straight into a folder: drop a folder named after it into the inbox and each PDF or image in it becomes a sheet there (the folder is made when it does not exist yet), subfolders included, so `inbox/A1/Übungen/` fills A1 > Übungen; a `<file name>.instructions.md` beside any dropped file becomes that sheet's grading instructions for Ask Claude
 - Installs as a web app: Share, Add to Home Screen on the iPad, or Install in Chrome or Edge
 - A debug log for Pencil trouble: it records pen and touch input on the page, and a Flag button saves the last 30 seconds to the server. While debug is on, two switches turn the palm guard off and let one finger scroll from script, for testing
 - Experimental: a native iPad app shell (in `ios/`) that wraps the same page and keeps strokes alive under a resting palm, with no pinch or double-tap zoom, and recorders work in it (iOS asks for the microphone once); still a spike and may change
@@ -69,11 +69,8 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_TRANSCRIBE_TIMEOUT` | 900 | seconds before a transcription is stopped |
 | `INKPAD_TRANSCRIBE_COMMAND` | faster-whisper inside bubblewrap | the transcriber; the language and the recording's path are appended and it prints `{"text", "seconds"}`; a custom command is not walled |
 | `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
-| `INKPAD_MEMBER_SHEETS` | 300 | most sheets in a member's space |
-| `INKPAD_MEMBER_FOLDERS` | 100 | most folders in a member's space |
-| `INKPAD_MEMBER_PAGES` | 100 | most pages a member can give a sheet |
 
-Past a cap, the member's New sheet, New folder, Add page, Copy and Ask Claude say why and make nothing, and new ink waits on the device; deleting frees a sheet or folder place, but the space's size only shrinks when its trash is emptied on the server.
+Past the size cap, the member's New sheet, New folder, Add page, Copy and Ask Claude say why and make nothing (a folder copy may stop part way), and new ink waits on the device; deleting moves things to the trash, so the space only shrinks when its trash is emptied on the server. There is no cap on the number of sheets, folders or pages.
 
 ## Log in
 

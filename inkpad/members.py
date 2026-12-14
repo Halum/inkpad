@@ -361,15 +361,9 @@ def registry(root: Path) -> list[Json]:
 
 
 def limits_from_env(environ: Mapping[str, str]) -> Limits:
-    """The caps on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB, _SHEETS,
-    _FOLDERS and _PAGES (agent ADR 0039)."""
-    default = Limits()
-    return Limits(
-        **{
-            f: int(environ.get(f"INKPAD_MEMBER_{f.upper()}", getattr(default, f)))
-            for f in Limits._fields
-        }
-    )
+    """The size cap on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB
+    (agent ADR 0039)."""
+    return Limits(int(environ.get("INKPAD_MEMBER_SPACE_MB", Limits().space_mb)))
 
 
 def _hidden[T](
@@ -557,20 +551,38 @@ class Spaces:
         return dict(_hidden(lambda: source.copy_public(sheet_id, own), SOURCE_GONE))
 
     def copy_folder(self, member_id: str, folder_id: str) -> Json:
-        """A same-named folder ("Name (2)" when the name is used) in the member's space
-        holding copies of the public folder's sheets; one that stops being public meanwhile
-        is skipped. The caps on sheets and folders
-        are checked for the whole folder first; one on size may stop it part way."""
+        """The public folder's whole tree as a new top-level folder in the member's space
+        (agent ADR 0056): the top named like the original ("Name (2)" when the member's top
+        level has the name), its subfolders made first, top down, then its sheets in tree
+        order; each level's saved order is mapped to the new ids. A sheet that stops being
+        public meanwhile is skipped. The size cap may stop it part way, keeping what it made."""
         source, own = self.store(self.admin()), self.store(member_id)
-        name, sheet_ids = source.public_folder(folder_id)
+        tree = source.public_tree(folder_id)
         with own.filling:
-            own.check_room(sheets=len(sheet_ids), folders=1)
-            folder = own.create_folder(name, numbered=True)
-            copies = []
-            for sheet_id in sheet_ids:
-                with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
-                    copies.append(dict(source.copy_public(sheet_id, own, folder["id"])))
-        return {"folder": folder, "sheets": copies}
+            top = own.create_folder(tree.name, numbered=True)
+            new_id = {tree.id: top["id"]}  # each original folder or sheet id to its copy's
+            folders: list[Json] = []
+            copies: list[Json] = []
+            try:
+                for old, parent, name in tree.folders:
+                    # numbered only meets duplicates made before unique names (agent ADR 0051)
+                    folder = own.create_folder(name, parent=new_id[parent], numbered=True)
+                    new_id[old] = folder["id"]
+                    folders.append(dict(folder))
+                for sheet_id, at in tree.sheets:
+                    with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
+                        copy = dict(source.copy_public(sheet_id, own, new_id[at]))
+                        new_id[sheet_id] = str(copy["id"])
+                        copies.append(copy)
+            finally:  # what was made keeps its order, also after a size stop
+                for old, ids in tree.order.items():
+                    mapped = [new_id[i] for i in ids if i in new_id]
+                    if old in new_id and mapped:
+                        try:
+                            own.set_order(new_id[old], mapped)
+                        except (StoreError, OSError) as exc:  # the first error is the answer
+                            log.error("copied folder %s: order not saved: %s", new_id[old], exc)  # noqa: TRY400
+        return {"folder": top, "folders": folders, "sheets": copies}
 
     def member_stats(self) -> list[Json]:
         """The Members page's rows: the trace stats plus each space's size and its cap."""
