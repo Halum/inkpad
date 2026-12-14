@@ -69,11 +69,8 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_TRANSCRIBE_TIMEOUT` | 900 | seconds before a transcription is stopped |
 | `INKPAD_TRANSCRIBE_COMMAND` | faster-whisper inside bubblewrap | the transcriber; the language and the recording's path are appended and it prints `{"text", "seconds"}`; a custom command is not walled |
 | `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
-| `INKPAD_MEMBER_SHEETS` | 300 | most sheets in a member's space |
-| `INKPAD_MEMBER_FOLDERS` | 100 | most folders in a member's space |
-| `INKPAD_MEMBER_PAGES` | 100 | most pages a member can give a sheet |
 
-Past a cap, the member's New sheet, New folder, Add page, Copy and Ask Claude say why and make nothing, and new ink waits on the device; deleting frees a sheet or folder place, but the space's size only shrinks when its trash is emptied on the server.
+Past the size cap, the member's New sheet, New folder, Add page, Copy and Ask Claude say why and make nothing (a folder copy may stop part way), and new ink waits on the device; deleting moves things to the trash, so the space only shrinks when its trash is emptied on the server. There is no cap on the number of sheets, folders or pages.
 
 ## Log in
 

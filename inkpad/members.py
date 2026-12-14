@@ -361,15 +361,9 @@ def registry(root: Path) -> list[Json]:
 
 
 def limits_from_env(environ: Mapping[str, str]) -> Limits:
-    """The caps on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB, _SHEETS,
-    _FOLDERS and _PAGES (agent ADR 0039)."""
-    default = Limits()
-    return Limits(
-        **{
-            f: int(environ.get(f"INKPAD_MEMBER_{f.upper()}", getattr(default, f)))
-            for f in Limits._fields
-        }
-    )
+    """The size cap on every member's space but the admin's, from INKPAD_MEMBER_SPACE_MB
+    (agent ADR 0039)."""
+    return Limits(int(environ.get("INKPAD_MEMBER_SPACE_MB", Limits().space_mb)))
 
 
 def _hidden[T](
@@ -559,12 +553,10 @@ class Spaces:
     def copy_folder(self, member_id: str, folder_id: str) -> Json:
         """A same-named folder ("Name (2)" when the name is used) in the member's space
         holding copies of the public folder's sheets; one that stops being public meanwhile
-        is skipped. The caps on sheets and folders
-        are checked for the whole folder first; one on size may stop it part way."""
+        is skipped. The size cap may stop it part way."""
         source, own = self.store(self.admin()), self.store(member_id)
         name, sheet_ids = source.public_folder(folder_id)
         with own.filling:
-            own.check_room(sheets=len(sheet_ids), folders=1)
             folder = own.create_folder(name, numbered=True)
             copies = []
             for sheet_id in sheet_ids:
