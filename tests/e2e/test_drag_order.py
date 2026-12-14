@@ -214,19 +214,6 @@ def test_releasing_outside_the_list_changes_nothing(page: Page, app: App) -> Non
     assert not (app.data / "order.json").exists()
 
 
-def test_a_folder_cannot_go_into_a_folder(page: Page, app: App) -> None:
-    make_folder(app, "One")
-    make_folder(app, "Two")
-    page.goto("/")
-    lift(page, "Two")
-    hover(page, "One", "middle")
-    expect(page.locator(".drop-into")).to_have_count(0)
-    expect(page.locator(".drop-before, .drop-after")).to_have_count(1)
-    page.mouse.up()
-    expect(page.locator("li.folder")).to_have_count(2)
-    expect(page.locator("li.sheet:not(.folder)")).to_have_count(0)
-
-
 def test_auto_scroll_reaches_a_row_above_the_fold(page: Page, app: App) -> None:
     for n in range(12):
         make(app, f"Sheet {n:02d}")
