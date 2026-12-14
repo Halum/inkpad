@@ -23,3 +23,5 @@ ios/build*/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+# local agent rules for this checkout
+CLAUDE.local.md
