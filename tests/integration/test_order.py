@@ -120,7 +120,7 @@ def test_deleted_folder_keeps_the_file_and_reads_clean(app: App) -> None:
     put_order(app, folder["id"], [sheet["id"]])
     app.client.delete(f"/api/folders/{folder['id']}")
     assert order(app)["folders"] == {}
-    assert order(app)["main"] == []  # the sheet is back in main, with no saved place
+    assert order(app)["main"] == []  # the sheet went to the trash with its folder
 
 
 def test_moving_to_the_folder_it_is_already_in_keeps_its_place(app: App) -> None:
