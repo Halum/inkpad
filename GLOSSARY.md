@@ -83,7 +83,7 @@ The hand-made sequence of rows in the main list (folders and sheets mixed) or in
 The folder where a source waits before it becomes a sheet. _Avoid_: Upload folder, queue
 
 **Folder drop**:
-A folder put into the inbox under a folder's name, whose sources become sheets in that folder, which is made when none has the name. _Avoid_: Batch import, upload folder
+A folder put into the inbox under a folder's name, whose sources become sheets in that folder, which is made when none has the name; its subfolders do the same one level down, so its path is the folder path. _Avoid_: Batch import, upload folder
 
 **Instructions sidecar**:
 A file beside a source in the inbox, named after it, that becomes the new sheet's instructions for Ask Claude. _Avoid_: Notes file, metadata file
