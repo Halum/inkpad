@@ -42,6 +42,16 @@ log = logging.getLogger("inkpad")
 Json = dict[str, Any]
 
 
+class PublicTree(NamedTuple):
+    """A public folder tree as a copy reads it (agent ADR 0056)."""
+
+    id: str
+    name: str
+    folders: list[tuple[str, str, str]]  # (folder id, parent id, name), top down
+    sheets: list[tuple[str, str]]  # (sheet id, folder id), in tree order
+    order: dict[str, list[str]]  # each level's saved order
+
+
 class Page(TypedDict):
     id: str
     background: str | None  # sheet.json from before the server PNG may also hold pngStale
@@ -1068,25 +1078,40 @@ class Store:
                 with contextlib.suppress(StoreError):
                     yield self._read_sheet(entry.name)
 
-    def _public_folders(self) -> list[Folder]:
+    def _public_scope(self) -> tuple[list[Folder], dict[str, str | None], set[str]]:
+        """The folders, their effective parents, and the ids of the folders that are public:
+        flagged themselves or below a flagged one (agent ADR 0056)."""
         try:
-            return [f for f in self._read_folders() if f.get("public") is True]
+            folders = self._read_folders()
         except CorruptError:
-            return []
+            return [], {}, set()
+        parents = effective_parents(folders)
+        flagged = {f["id"] for f in folders if f.get("public") is True}
+        public: set[str] = set()
+        for folder in folders:
+            node: str | None = folder["id"]
+            while node is not None and node not in flagged:  # effective parents never loop
+                node = parents[node]
+            if node is not None:
+                public.add(folder["id"])
+        return folders, parents, public
 
     def _public_sheet(self, sheet_id: str) -> Sheet:
         """A sheet that is public now: flagged itself or in a public folder; else not found."""
         sheet = self._read_sheet(sheet_id)
-        shared = {f["id"] for f in self._public_folders()}
-        if sheet.get("public") is not True and sheet.get("folder") not in shared:
+        _, _, public = self._public_scope()
+        if sheet.get("public") is not True and self._folder_of(sheet, public) is None:
             raise NotFoundError("not found")
         return sheet
 
     def public_list(self) -> Json:
-        """The Public section: public folders with their sheets, public sheets outside them."""
+        """The Public section: the top public folders (no public folder above them), each with
+        its subfolders, sheets and saved order, and public sheets outside public folders. A
+        folder that is not public is never named, not even as a parent."""
         with self._lock:
-            folders = self._public_folders()
-            inside: dict[str, list[Json]] = {f["id"]: [] for f in folders}
+            folders, parents, public = self._public_scope()
+            _, order = self._clean_order()
+            inside: dict[str, list[Json]] = {f: [] for f in public}
             alone: list[Json] = []
             for sheet in self._each_sheet():
                 row = {
@@ -1096,8 +1121,8 @@ class Store:
                     "updated": sheet["updated"],
                     "pageCount": len(sheet["pages"]),
                 }
-                folder = sheet.get("folder")
-                if isinstance(folder, str) and folder in inside:
+                folder = self._folder_of(sheet, public)
+                if folder is not None:
                     inside[folder].append(row)
                 elif sheet.get("public") is True:
                     alone.append(row)
@@ -1105,11 +1130,22 @@ class Store:
         def newest(rows: list[Json]) -> list[Json]:
             return sorted(rows, key=lambda r: str(r["updated"]), reverse=True)
 
+        shared = sorted(
+            (f for f in folders if f["id"] in public), key=lambda f: f["created"], reverse=True
+        )
+
+        def node(folder: Folder) -> Json:
+            return {
+                "id": folder["id"],
+                "name": folder["name"],
+                "created": folder["created"],
+                "order": order.get(folder["id"], []),
+                "folders": [node(f) for f in shared if parents[f["id"]] == folder["id"]],
+                "sheets": newest(inside[folder["id"]]),
+            }
+
         return {
-            "folders": [
-                {"id": f["id"], "name": f["name"], "sheets": newest(inside[f["id"]])}
-                for f in sorted(folders, key=lambda f: f["created"], reverse=True)
-            ],
+            "folders": [node(f) for f in shared if parents[f["id"]] not in public],
             "sheets": newest(alone),
         }
 
@@ -1204,12 +1240,39 @@ class Store:
             self._size = None  # measured again at the next check
             return self._full(sheet)
 
-    def public_folder(self, folder_id: str) -> tuple[str, list[str]]:
-        """A public folder's name and its sheet ids (all public, being in it)."""
+    def public_tree(self, folder_id: str) -> "PublicTree":
+        """A public folder's tree for a copy, read once under the lock: its subfolders top
+        down and its sheets, both in tree order (each level as the list shows it, depth first),
+        and each level's saved order."""
         with self._lock:
-            folder = self._find_folder(self._public_folders(), folder_id)
-            inside = [s["id"] for s in self._each_sheet() if s.get("folder") == folder_id]
-            return folder["name"], inside
+            folders, parents, public = self._public_scope()
+            top = self._find_folder([f for f in folders if f["id"] in public], folder_id)
+            _, order = self._clean_order()
+            sheets = [s for s in self._each_sheet() if self._folder_of(s, public) is not None]
+        names = {f["id"]: f["name"] for f in folders}
+        level: dict[str, list[tuple[str, str, bool]]] = {f: [] for f in public}
+        for f in folders:
+            above = parents[f["id"]]
+            if f["id"] in public and above in level:
+                level[above].append((f["id"], f["created"], True))
+        for s in sheets:
+            level[str(s["folder"])].append((s["id"], s["updated"], False))
+        tree = PublicTree(top["id"], top["name"], [], [], {})
+
+        def walk(at: str) -> None:
+            saved = order.get(at, [])
+            tree.order[at] = saved
+            items = sorted(level[at], key=lambda i: i[1], reverse=True)
+            ranked = {i: n for n, i in enumerate(saved)}  # unordered items first, newest first
+            for item, _, is_folder in sorted(items, key=lambda i: ranked.get(i[0], -1)):
+                if is_folder:
+                    tree.folders.append((item, at, names[item]))
+                    walk(item)
+                else:
+                    tree.sheets.append((item, at))
+
+        walk(top["id"])
+        return tree
 
     def is_public(self, sheet_id: str) -> bool:
         with self._lock:

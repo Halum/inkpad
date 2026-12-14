@@ -551,18 +551,35 @@ class Spaces:
         return dict(_hidden(lambda: source.copy_public(sheet_id, own), SOURCE_GONE))
 
     def copy_folder(self, member_id: str, folder_id: str) -> Json:
-        """A same-named folder ("Name (2)" when the name is used) in the member's space
-        holding copies of the public folder's sheets; one that stops being public meanwhile
-        is skipped. The size cap may stop it part way."""
+        """The public folder's whole tree as a new top-level folder in the member's space
+        (agent ADR 0056): the top named like the original ("Name (2)" when the member's top
+        level has the name), its subfolders made first, top down, then its sheets in tree
+        order; each level's saved order is mapped to the new ids. A sheet that stops being
+        public meanwhile is skipped. The size cap may stop it part way, keeping what it made."""
         source, own = self.store(self.admin()), self.store(member_id)
-        name, sheet_ids = source.public_folder(folder_id)
+        tree = source.public_tree(folder_id)
         with own.filling:
-            folder = own.create_folder(name, numbered=True)
-            copies = []
-            for sheet_id in sheet_ids:
-                with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
-                    copies.append(dict(source.copy_public(sheet_id, own, folder["id"])))
-        return {"folder": folder, "sheets": copies}
+            top = own.create_folder(tree.name, numbered=True)
+            made = {tree.id: top["id"]}
+            folders: list[Json] = []
+            copies: list[Json] = []
+            try:
+                for old, parent, name in tree.folders:
+                    # numbered only meets duplicates made before unique names (agent ADR 0051)
+                    folder = own.create_folder(name, parent=made[parent], numbered=True)
+                    made[old] = folder["id"]
+                    folders.append(dict(folder))
+                for sheet_id, at in tree.sheets:
+                    with contextlib.suppress(*SOURCE_GONE):  # no longer public, damaged, or gone
+                        copy = dict(source.copy_public(sheet_id, own, made[at]))
+                        made[sheet_id] = str(copy["id"])
+                        copies.append(copy)
+            finally:  # what was made keeps its order, also after a size stop
+                for old, ids in tree.order.items():
+                    mapped = [made[i] for i in ids if i in made]
+                    if old in made and mapped:
+                        own.set_order(made[old], mapped)
+        return {"folder": top, "folders": folders, "sheets": copies}
 
     def member_stats(self) -> list[Json]:
         """The Members page's rows: the trace stats plus each space's size and its cap."""
