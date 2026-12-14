@@ -3364,7 +3364,7 @@ function newFolderButton(parent) {
  * @param {HTMLElement} ul
  * @param {string} listId "main" or the folder id the list shows
  * @param {number} token
- * @param {(folderId: string) => string[]} folderIds the sheet ids a folder shows, in order
+ * @param {(folderId: string) => string[]} folderIds the ids a folder shows (subfolders and sheets), in order
  */
 function makeSortable(ul, listId, token, folderIds) {
   ul.addEventListener("pointerdown", (e) => {

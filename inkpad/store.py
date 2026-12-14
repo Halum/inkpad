@@ -236,23 +236,11 @@ class Limits(NamedTuple):
     """The caps on the space of every member but the admin (agent ADR 0039)."""
 
     space_mb: int = 500  # everything in the space: sheets, trash and inbox
-    sheets: int = 300
-    folders: int = 100
-    pages: int = 100  # per sheet, for new pages; a copy keeps all of its pages
 
 
 MB = 1024 * 1024
 SPACE_RECOUNT = 1.0  # seconds a space's measured size is trusted before it is walked again
 NEAR_FULL = 0.9  # past this share of the size cap an ink op measures the space again
-
-
-def _many(n: int, thing: str) -> str:
-    return f"{n} {thing}" + ("" if n == 1 else "s")
-
-
-def _count_ids(folder: Path) -> int:
-    """How many sheet folders (named by a 12-hex id) a folder holds."""
-    return sum(1 for entry in folder.iterdir() if ID_RE.fullmatch(entry.name))
 
 
 def _folder_bytes(folder: Path) -> int:
@@ -439,7 +427,7 @@ def _siblings(folders: list[Folder], parent: str | None) -> list[Folder]:
     return [f for f in folders if parents[f["id"]] == parent]
 
 
-def _public_record(folder: Folder, parent: str | None) -> Folder:
+def _reply_record(folder: Folder, parent: str | None) -> Folder:
     """The record as replies carry it: `parent` is the effective one, absent at the top."""
     record = folder.copy()
     record.pop("parent", None)
@@ -891,7 +879,7 @@ class Store:
     def create_sheet(self, name: object = None) -> SheetView:
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
         with self.filling, self._lock:  # never beside a copy that has checked the same room
-            self._room(sheets=1)
+            self._room()
             sheet_id = _new_id()
             now = _now()
             sheet: Sheet = {
@@ -917,28 +905,17 @@ class Store:
             self._size = (now, _folder_bytes(self.data))
         return self._size[1]
 
-    def check_room(self, *, sheets: int = 0, folders: int = 0, size: int = 0) -> None:
-        """Refuse (QuotaError) a write of so many new sheets, folders and bytes past the caps."""
+    def check_room(self, *, size: int = 0) -> None:
+        """Refuse (QuotaError) a write of so many bytes past the size cap."""
         with self._lock:
-            self._room(sheets=sheets, folders=folders, size=size)
+            self._room(size=size)
 
-    def _room(
-        self, *, sheets: int = 0, folders: int = 0, size: int = 0, fresh: bool = True
-    ) -> None:
+    def _room(self, *, size: int = 0, fresh: bool = True) -> None:
         """check_room with the lock held; a space without limits takes anything. An ink op, the
         one frequent write, takes a size up to SPACE_RECOUNT s old (fresh False)."""
         limits = self.limits
         if limits is None:
             return
-        if sheets and _count_ids(self.sheets) + sheets > limits.sheets:
-            raise QuotaError(
-                f"Your space can hold {_many(limits.sheets, 'sheet')}. Delete a sheet to make room."
-            )
-        if folders and len(self._read_folders()) + folders > limits.folders:
-            raise QuotaError(
-                f"Your space can hold {_many(limits.folders, 'folder')}."
-                " Delete a folder to make room."
-            )
         cap = limits.space_mb * MB
         used = self.used(fresh=fresh)
         if not fresh and used + size > cap * NEAR_FULL:  # near the cap: measure again
@@ -983,7 +960,7 @@ class Store:
         with self._lock:
             folders = self._read_folders()
         parents = effective_parents(folders)
-        return [_public_record(f, parents[f["id"]]) for f in folders]
+        return [_reply_record(f, parents[f["id"]]) for f in folders]
 
     def create_folder(
         self, name: object, *, parent: object = None, numbered: bool = False
@@ -995,14 +972,15 @@ class Store:
         if parent is not None and not _hex_id(parent):
             raise InvalidError("parent must be a folder id or null")
         with self._lock:
-            self._room(folders=1)
+            self._room()
             folders = self._read_folders()
             above = None
+            parents = effective_parents(folders)
             if parent is not None:
                 above = self._find_folder(folders, str(parent))["id"]
-                if _level(effective_parents(folders), above) >= MAX_DEPTH:
+                if _level(parents, above) >= MAX_DEPTH:
                     raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            siblings = _siblings(folders, above)
+            siblings = [f for f in folders if parents[f["id"]] == above]
             if numbered:
                 clean = _free_name(siblings, clean)
             _refuse_clash(siblings, clean)
@@ -1028,7 +1006,7 @@ class Store:
             _refuse_clash(_siblings(folders, parents[folder_id]), clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
-            return _public_record(folder, parents[folder_id])
+            return _reply_record(folder, parents[folder_id])
 
     def delete_folder(self, folder_id: str) -> None:
         """Move the folder record to the trash and send its sheets back to the main list."""
@@ -1081,7 +1059,7 @@ class Store:
             folder = self._find_folder(folders, folder_id)
             folder["public"] = flag
             self._write_folders(folders)
-            return _public_record(folder, effective_parents(folders)[folder_id])
+            return _reply_record(folder, effective_parents(folders)[folder_id])
 
     def _each_sheet(self) -> Iterator[Sheet]:
         """Every readable sheet in id order; damaged ones are skipped (and logged on read)."""
@@ -1182,7 +1160,7 @@ class Store:
             pages.append({"id": new_page, "background": background})
         with target.filling:  # copies into one space go one at a time, each checked first
             size = sum((origin / source).lstat().st_size for source, _ in files)
-            target.check_room(sheets=1, size=size)
+            target.check_room(size=size)
             new_id = _new_id()
             building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
             building.mkdir()
@@ -1377,8 +1355,6 @@ class Store:
         """Add a blank page right after page `after`, or at the end when `after` is None."""
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            if self.limits and len(sheet["pages"]) >= self.limits.pages:
-                raise QuotaError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
             self._room()
             self._insert_page(sheet, after)
             return self._full(sheet)
@@ -1453,7 +1429,7 @@ class Store:
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
-            self._room_for_changes(sheet, ops)
+            self._room_for_changes()
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             drawn = self._draw_changes(sheet, ops)
@@ -1469,15 +1445,8 @@ class Store:
                         self._remove_page(sheet, op["page"])
             return len(ops)
 
-    def _room_for_changes(self, sheet: Sheet, ops: list[Json]) -> None:
-        """A run's changes keep to the space's caps too: past one the whole file is refused."""
-        if self.limits is None:
-            return
-        grows = sum(op["op"] == "add_page" for op in ops) - sum(
-            op["op"] == "delete_page" for op in ops
-        )
-        if len(sheet["pages"]) + grows > self.limits.pages:
-            raise InvalidError(f"A sheet can have {_many(self.limits.pages, 'page')}.")
+    def _room_for_changes(self) -> None:
+        """A run's changes keep to the size cap too: past it the whole file is refused."""
         try:
             self._room()
         except QuotaError as exc:
