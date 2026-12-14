@@ -137,7 +137,8 @@ def test_an_old_duplicate_pair_below_the_top_or_more_than_10_levels_fail_whole(
         'ÜBUNGEN: 2 folders are named "ÜBUNGEN"; rename one first'
     ]
     assert (failed_dir(app, "A1") / "ÜBUNGEN" / "a.png").read_bytes() == PNG
-    assert reasons(failed_dir(app, "L1")) == ["folders nest at most 10 levels deep"]
+    too_deep = "/".join(f"L{n}" for n in range(2, 12))
+    assert reasons(failed_dir(app, "L1")) == [f"{too_deep}: folders nest at most 10 levels deep"]
 
 
 def test_entries_that_fail_inside_a_drop_keep_their_relative_path(start: Any) -> None:
@@ -150,12 +151,14 @@ def test_entries_that_fail_inside_a_drop_keep_their_relative_path(start: Any) ->
             "Übungen/notes.txt": b"hi",
             "Übungen/.hidden/x.png": PNG,
             "Übungen/.dot.png": PNG,
+            "Übungen/ .spaced/y.png": PNG,
         },
     )
     wait_for(lambda: done(app, drop))
     assert [r["name"] for r in sheets(app)] == ["good"]
     bad = failed_dir(app, "A1")
     assert sorted(reasons(bad)) == [
+        "Übungen/ .spaced: not a sheet file",
         "Übungen/.dot.png: not a sheet file",
         "Übungen/.hidden: not a sheet file",
         "Übungen/notes.txt: not a sheet file",
@@ -163,6 +166,16 @@ def test_entries_that_fail_inside_a_drop_keep_their_relative_path(start: Any) ->
     assert (bad / "Übungen" / ".hidden" / "x.png").read_bytes() == PNG
     assert (bad / "Übungen" / "notes.txt").read_bytes() == b"hi"
     assert sorted(tree(app).values()) == ["A1", "A1/Übungen"]
+
+
+def test_a_decomposed_level_name_matches_its_composed_folder(start: Any) -> None:
+    app = start(update_scan=0.05)
+    a1 = app.client.post("/api/folders", {"name": "A1"}).json
+    composed = app.client.post("/api/folders", {"name": "\u00dcbungen", "parent": a1["id"]}).json
+    drop = drop_tree(app, "A1", {"U\u0308bungen/a.png": PNG})  # Ü written decomposed
+    wait_for(lambda: done(app, drop))
+    assert len(folders(app)) == 2
+    assert [r["folder"] for r in sheets(app)] == [composed["id"]]
 
 
 def test_a_restart_of_a_nested_drop_keeps_relative_paths_and_imports_nothing_twice(

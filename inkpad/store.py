@@ -380,8 +380,13 @@ def _clean_name(name: object) -> str:
 
 
 def _same_name(a: str, b: str) -> bool:
-    """Folder names match ignoring case and surrounding spaces (agent ADR 0051)."""
-    return a.strip().casefold() == b.strip().casefold()
+    """Folder names match ignoring case, surrounding spaces and Unicode composition, so a
+    decomposed Übungen from a macOS tool matches a composed one (agent ADRs 0051, 0057)."""
+    return _name_key(a) == _name_key(b)
+
+
+def _name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name.strip()).casefold()
 
 
 def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
@@ -1965,7 +1970,7 @@ class Store:
                 mode = os.lstat(entry).st_mode
                 if entry in plan and stat.S_ISDIR(mode):
                     self._import_level(drop, entry, plan, failed)
-                elif stat.S_ISDIR(mode) or entry.name.startswith("."):
+                elif stat.S_ISDIR(mode) or _dot_entry(entry):
                     failed.put(entry, "not a sheet file", with_sidecar=True)
                 elif not stat.S_ISREG(mode):
                     failed.put(entry, "not a regular file", with_sidecar=True)
@@ -2196,11 +2201,9 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
 
     def place(path: Path, parent: str | None, level: int) -> None:
         name = path.name.strip()
-        where = (
-            "" if level == 1 else f"{path.relative_to(claimed.parent).relative_to(claimed.name)}: "
-        )
+        where = "" if level == 1 else f"{path.relative_to(claimed).as_posix()}: "
         if level > MAX_DEPTH:
-            raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
+            raise InvalidError(f"{where}folders nest at most {MAX_DEPTH} levels deep")
         if not 1 <= len(name) <= NAME_MAX:
             raise InvalidError(f"{where}a folder name must be 1..{NAME_MAX} characters")
         matches = [
@@ -2219,22 +2222,30 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
             made.append(folder)
         plan[path] = folder["id"]
         for entry in sorted(path.iterdir()):
-            if not entry.name.startswith(".") and stat.S_ISDIR(os.lstat(entry).st_mode):
+            if not _dot_entry(entry) and stat.S_ISDIR(os.lstat(entry).st_mode):
                 place(entry, folder["id"], level + 1)
 
     place(claimed, None, 1)
     return plan, made
 
 
-def _fail_leftovers(failed: "_Failed", level: Path) -> None:
+def _fail_leftovers(failed: "_Failed", drop: Path) -> None:
     """At start: every entry a claimed folder drop still holds, at any depth, goes to failed
-    with its relative path; emptied levels are removed (agent ADR 0057)."""
-    for entry in sorted(level.iterdir()):
-        if stat.S_ISDIR(os.lstat(entry).st_mode):
-            _fail_leftovers(failed, entry)
-        else:
-            failed.put(entry, "interrupted by a restart")
-    level.rmdir()
+    with its relative path; emptied levels are removed, deepest first, without recursion
+    (agent ADR 0057)."""
+    for root, dirs, files in os.walk(drop, topdown=False):  # links are listed, never entered
+        level = Path(root)
+        for name in sorted(files):
+            failed.put(level / name, "interrupted by a restart")
+        for name in sorted(dirs):
+            if (level / name).is_symlink():  # a link to a folder is an entry, not a level
+                failed.put(level / name, "interrupted by a restart")
+        level.rmdir()
+
+
+def _dot_entry(entry: Path) -> bool:
+    """A dot name inside a drop, compared after trim as at the inbox root: never a level."""
+    return entry.name.strip().startswith(".")
 
 
 def _reserved_drop(name: str) -> bool:
