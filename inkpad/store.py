@@ -1052,14 +1052,14 @@ class Store:
             folders = self._read_folders()
             self._find_folder(folders, folder_id)
             below = _subtree(folders, effective_parents(folders), folder_id)
-            depth = {folder["id"]: i for i, folder in enumerate(below)}
-            sheets = sorted(self._sheets_in(below), key=lambda s: -depth[s[1]])
+            rank = {folder["id"]: i for i, folder in enumerate(below)}  # parents before children
+            sheets = sorted(self._sheets_in(below), key=lambda s: -rank[s[1]])
             stamp = _trash_stamp()
             for sheet_id, _ in sheets:
                 self._trash_sheet(sheet_id, stamp)
             tree = {"folders": below, "sheets": [sheet_id for sheet_id, _ in sheets]}
             _atomic_write(self.trash / f"{stamp}-{folder_id}.tree.json", _dump(tree))
-            self._write_folders([f for f in folders if f["id"] not in depth])
+            self._write_folders([f for f in folders if f["id"] not in rank])
 
     def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
         """Put a sheet in a folder, or in none when `folder` is None."""
