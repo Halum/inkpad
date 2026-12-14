@@ -1,6 +1,6 @@
 # Folder drops and instructions sidecars
 
-Status: agent decision, awaiting review. Builds on 0022 (folders), 0031 (update folders in the inbox, amended here), 0038 (links and FIFOs), 0039 (caps) and 0051 (unique folder names). Spec #140, ticket #142.
+Status: agent decision, awaiting review; amended by 0057 (drops nest: subdirectories are subfolders, failures keep their relative path). Builds on 0022 (folders), 0031 (update folders in the inbox, amended here), 0038 (links and FIFOs), 0039 (caps) and 0051 (unique folder names). Spec #140, ticket #142.
 
 Agents that make sheets for Sajjad could only drop files into the inbox root, so every new sheet landed in the main list, and filing it or writing its `instructions.md` for Ask Claude meant finding the sheet afterwards (spec #140).
 

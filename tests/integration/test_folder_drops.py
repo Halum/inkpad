@@ -116,12 +116,9 @@ def test_bad_entries_go_to_failed_with_one_reason_line_each_and_good_files_impor
         "Mix",
         {"a good.png": PNG, "broken.pdf": b"not a pdf", "notes.txt": b"hi", ".hidden": b"x"},
     )
-    (drop / "inner").mkdir()
-    (drop / "inner" / "deep.png").write_bytes(PNG)
     (drop / "link.png").symlink_to(tmp_path / "elsewhere.png")
     (tmp_path / "elsewhere.png").write_bytes(PNG)
-    for entry in ("inner", "link.png"):
-        age(drop / entry)
+    age(drop / "link.png")
     age(drop)
     wait_for(lambda: done(app, drop))
     assert [r["name"] for r in sheets(app)] == ["a good"]
@@ -130,16 +127,13 @@ def test_bad_entries_go_to_failed_with_one_reason_line_each_and_good_files_impor
     assert sorted(line.split(":")[0] for line in lines) == [
         ".hidden",
         "broken.pdf",
-        "inner",
         "link.png",
         "notes.txt",
     ]
     assert ".hidden: not a sheet file" in lines
-    assert "inner: not a sheet file" in lines
     assert "link.png: not a regular file" in lines
     assert "notes.txt: not a sheet file" in lines
     assert (bad / "link.png").is_symlink()
-    assert (bad / "inner" / "deep.png").read_bytes() == PNG
     assert (bad / "broken.pdf").read_bytes() == b"not a pdf"
 
 

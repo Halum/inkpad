@@ -390,8 +390,13 @@ def _clean_name(name: object) -> str:
 
 
 def _same_name(a: str, b: str) -> bool:
-    """Folder names match ignoring case and surrounding spaces (agent ADR 0051)."""
-    return a.strip().casefold() == b.strip().casefold()
+    """Folder names match ignoring case, surrounding spaces and Unicode composition, so a
+    decomposed Übungen from a macOS tool matches a composed one (agent ADRs 0051, 0057)."""
+    return _name_key(a) == _name_key(b)
+
+
+def _name_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name.strip()).casefold()
 
 
 def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
@@ -462,9 +467,9 @@ def _refuse_clash(siblings: list[Folder], name: str, keep: str | None = None) ->
 
 def _free_name(folders: list[Folder], name: str) -> str:
     """The name, or "<name> (n)" with the first n from 2 no folder has (agent ADR 0051)."""
-    taken = {f["name"].strip().casefold() for f in folders}
+    taken = {_name_key(f["name"]) for f in folders}
     found, number = name, 1
-    while found.casefold() in taken:
+    while _name_key(found) in taken:
         number += 1
         suffix = f" ({number})"
         found = name[: NAME_MAX - len(suffix)].rstrip() + suffix
@@ -520,10 +525,7 @@ class Store:
             elif UPDATE_DIR.fullmatch(stuck.name):  # may be half applied: never rerun it
                 self._fail_update(stuck, "interrupted by a restart")
             else:  # a folder drop: what is left was not imported yet, and never runs twice
-                failed = _Failed(self.failed, stuck.name)
-                for entry in sorted(stuck.iterdir()):
-                    failed.put(entry, "interrupted by a restart")
-                stuck.rmdir()
+                _fail_leftovers(_Failed(self.failed, stuck.name, stuck), stuck)
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
         self._closed = False
@@ -2019,31 +2021,27 @@ class Store:
 
     # -- folder drops: new sheets into a named folder (agent ADR 0052) ---------
 
-    def _claim_drop(self, entry: Path) -> tuple[Path, str] | None:
-        """Claim a settled folder drop into .processing/ and find or make its folder, under the
-        lock so an HTTP create cannot make a duplicate. None when it waits or failed whole."""
+    def _claim_drop(self, entry: Path) -> tuple[Path, dict[Path, str]] | None:
+        """Claim a settled folder drop into .processing/ and find or make the folder of each of
+        its directory levels, under the lock so an HTTP create cannot make a duplicate. None
+        when it waits or failed whole; then no folder was made."""
         if entry.is_symlink() or not entry.is_dir() or not _settled(entry):
             return None
-        name = entry.name.strip()
         with self._lock:
             folders = self._read_folders()  # CorruptError: the drop stays untouched
-            matches = [f for f in _siblings(folders, None) if _same_name(f["name"], name)]
             claimed = _unique_dir(self.processing, entry.name)
             entry.rename(claimed)
             if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check
                 why = "not a regular folder"
-            elif len(matches) > 1:
-                why = f'{len(matches)} folders are named "{name}"; rename one first'
-            elif not 1 <= len(name) <= NAME_MAX:
-                why = f"a folder name must be 1..{NAME_MAX} characters"
             else:
-                why = ""
-            if not why and matches:
-                return claimed, matches[0]["id"]
-            if not why:  # folder drops are not capped, like root imports (agent ADR 0039)
-                folder: Folder = {"id": _new_id(), "name": name, "created": _now()}
-                self._write_folders([*folders, folder])
-                return claimed, folder["id"]
+                try:
+                    plan, made = _plan_drop(folders, claimed)
+                except InvalidError as exc:
+                    why = str(exc)
+                else:  # folder drops are not capped, like root imports (agent ADR 0039)
+                    if made:
+                        self._write_folders([*folders, *made])
+                    return claimed, plan
         log.warning("inbox folder drop %s failed: %s", entry.name, why)
         if stat.S_ISDIR(os.lstat(claimed).st_mode):
             _Failed(self.failed, entry.name).whole(claimed, why)
@@ -2051,16 +2049,24 @@ class Store:
             _Failed(self.failed, entry.name).put(claimed, why)
         return None
 
-    def _import_drop(self, drop: str, claimed: Path, folder_id: str) -> None:
-        """Import each file of a claimed drop on its own, in name order, into the folder; each
-        leaves the drop once its sheet is in sheets/ or it moved to failed."""
-        failed = _Failed(self.failed, drop)
-        for entry in sorted(claimed.iterdir()):
+    def _import_drop(self, drop: str, claimed: Path, plan: dict[Path, str]) -> None:
+        """Import each file of a claimed drop on its own, level by level in name order, into
+        its level's folder; each leaves the drop once its sheet is in sheets/ or it moved to
+        failed, and each emptied level is removed."""
+        self._import_level(drop, claimed, plan, _Failed(self.failed, drop, claimed))
+
+    def _import_level(
+        self, drop: str, level: Path, plan: dict[Path, str], failed: "_Failed"
+    ) -> None:
+        folder_id = plan[level]
+        for entry in sorted(level.iterdir()):
             try:
                 if not os.path.lexists(entry):  # a sidecar that went with its file
                     continue
                 mode = os.lstat(entry).st_mode
-                if stat.S_ISDIR(mode) or entry.name.startswith("."):
+                if entry in plan and stat.S_ISDIR(mode):
+                    self._import_level(drop, entry, plan, failed)
+                elif stat.S_ISDIR(mode) or _dot_entry(entry):
                     failed.put(entry, "not a sheet file", with_sidecar=True)
                 elif not stat.S_ISREG(mode):
                     failed.put(entry, "not a regular file", with_sidecar=True)
@@ -2073,9 +2079,9 @@ class Store:
             except OSError:
                 log.exception("inbox folder drop %s: could not handle %s", drop, entry.name)
         try:
-            claimed.rmdir()
+            level.rmdir()
         except OSError:
-            log.exception("inbox folder drop %s: could not remove %s", drop, claimed)
+            log.exception("inbox folder drop %s: could not remove %s", drop, level)
 
     def _import_drop_file(self, entry: Path, folder_id: str, failed: "_Failed") -> None:
         sidecar = entry.with_name(entry.name + SIDECAR)
@@ -2271,8 +2277,71 @@ def _young(path: Path) -> bool:
 
 
 def _settled(folder: Path) -> bool:
-    """A folder drop is settled when it and every entry in it are FRESH_SECONDS or older."""
-    return not _young(folder) and not any(_young(entry) for entry in folder.iterdir())
+    """A folder drop is settled when it and every entry at any depth are FRESH_SECONDS or
+    older; links are not followed."""
+    if _young(folder):
+        return False
+    for root, dirs, files in os.walk(folder):  # os.walk lists links but never enters them
+        if any(_young(Path(root) / name) for name in [*dirs, *files]):
+            return False
+    return True
+
+
+def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], list[Folder]]:
+    """The folder of each directory level of a claimed drop (its dot directories left out:
+    they fail as entries), and the folders to make, top down (agent ADR 0057). Checks the
+    whole tree first; InvalidError names the first level that cannot be placed."""
+    parents = effective_parents(folders)
+    plan: dict[Path, str] = {}
+    made: list[Folder] = []
+
+    def place(path: Path, parent: str | None, level: int) -> None:
+        name = path.name.strip()
+        where = "" if level == 1 else f"{path.relative_to(claimed).as_posix()}: "
+        if level > MAX_DEPTH:
+            raise InvalidError(f"{where}folders nest at most {MAX_DEPTH} levels deep")
+        if not 1 <= len(name) <= NAME_MAX:
+            raise InvalidError(f"{where}a folder name must be 1..{NAME_MAX} characters")
+        matches = [
+            f for f in folders if parents[f["id"]] == parent and _same_name(f["name"], name)
+        ] + [f for f in made if f.get("parent") == parent and _same_name(f["name"], name)]
+        if len(matches) > 1:
+            raise InvalidError(
+                f'{where}{len(matches)} folders are named "{name}"; rename one first'
+            )
+        if matches:
+            folder = matches[0]
+        else:
+            folder = {"id": _new_id(), "name": name, "created": _now()}
+            if parent is not None:
+                folder["parent"] = parent
+            made.append(folder)
+        plan[path] = folder["id"]
+        for entry in sorted(path.iterdir()):
+            if not _dot_entry(entry) and stat.S_ISDIR(os.lstat(entry).st_mode):
+                place(entry, folder["id"], level + 1)
+
+    place(claimed, None, 1)
+    return plan, made
+
+
+def _fail_leftovers(failed: "_Failed", drop: Path) -> None:
+    """At start: every entry a claimed folder drop still holds, at any depth, goes to failed
+    with its relative path; emptied levels are removed, deepest first, without recursion
+    (agent ADR 0057)."""
+    for root, dirs, files in os.walk(drop, topdown=False):  # links are listed, never entered
+        level = Path(root)
+        for name in sorted(files):
+            failed.put(level / name, "interrupted by a restart")
+        for name in sorted(dirs):
+            if (level / name).is_symlink():  # a link to a folder is an entry, not a level
+                failed.put(level / name, "interrupted by a restart")
+        level.rmdir()
+
+
+def _dot_entry(entry: Path) -> bool:
+    """A dot name inside a drop, compared after trim as at the inbox root: never a level."""
+    return entry.name.strip().startswith(".")
 
 
 def _reserved_drop(name: str) -> bool:
@@ -2325,10 +2394,11 @@ def _unique_dir(folder: Path, name: str) -> Path:
 
 class _Failed:
     """failed/<drop name>/ of one run of a folder drop, made at its first failed entry, with
-    reason.txt holding one line per failed entry (agent ADR 0052)."""
+    reason.txt holding one line per failed entry (agent ADR 0052). An entry below `base`, the
+    claimed drop, keeps its path relative to it (agent ADR 0057)."""
 
-    def __init__(self, root: Path, drop: str) -> None:
-        self.root, self.drop = root, drop
+    def __init__(self, root: Path, drop: str, base: Path | None = None) -> None:
+        self.root, self.drop, self.base = root, drop, base
         self.folder: Path | None = None
 
     def _open(self, line: str) -> Path:
@@ -2347,7 +2417,16 @@ class _Failed:
 
     def put(self, entry: Path, reason: str, *, with_sidecar: bool = False) -> None:
         """Move one entry here; with_sidecar moves the entry's sidecar too, as its file failed."""
-        folder = self._open(f"{entry.name}: {reason}\n")
+        rel = entry.relative_to(self.base) if self.base else Path(entry.name)
+        folder = self._open(f"{rel.as_posix()}: {reason}\n")
+        if rel.parent.parts:  # levels made here by this run, never through a link
+            for part in range(1, len(rel.parent.parts) + 1):
+                level = folder.joinpath(*rel.parent.parts[:part])
+                if not os.path.lexists(level):
+                    level.mkdir()
+                elif not stat.S_ISDIR(os.lstat(level).st_mode):
+                    raise NotADirectoryError(level)
+            folder = folder / rel.parent
         entry.rename(_unique(folder, entry.name))
         sidecar = entry.with_name(entry.name + SIDECAR)
         if with_sidecar and os.path.lexists(sidecar):
