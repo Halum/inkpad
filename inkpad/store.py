@@ -62,6 +62,7 @@ class Folder(TypedDict):
     name: str
     created: str
     public: NotRequired[bool]  # the admin's switch: every sheet in it is public (agent ADR 0034)
+    parent: NotRequired[object]  # as stored, maybe damaged: read it through effective_parents
 
 
 class AudioSpot(TypedDict):
@@ -153,6 +154,7 @@ class InkView(TypedDict):
 ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 ORDER_MAX = 2000  # ids in one saved list order
+MAX_DEPTH = 10  # folder levels; a safety limit (agent ADR 0053)
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
@@ -382,9 +384,61 @@ def _same_name(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
-def _refuse_clash(folders: list[Folder], name: str, keep: str | None = None) -> None:
-    """ConflictError when a folder other than `keep` already has the name."""
-    if any(f["id"] != keep and _same_name(f["name"], name) for f in folders):
+def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
+    """Each folder's parent as every rule reads it (agent ADR 0053): the stored `parent` when
+    it names a listed folder that may hold it; None (top level) when it is absent, wrong-typed
+    or unknown, when the folder is on a loop, or when it would sit below level MAX_DEPTH."""
+    stored = {f["id"]: f.get("parent") for f in folders}
+    parents: dict[str, str | None] = {}
+    level: dict[str, int] = {}
+    for start in stored:
+        path: list[str] = []  # this folder and its ancestors not yet settled
+        seen: set[str] = set()
+        node: object = start
+        while isinstance(node, str) and node in stored and node not in level:
+            if node in seen:  # a loop: every folder on it is top level
+                first = path.index(node)
+                for looped in path[first:]:
+                    parents[looped], level[looped] = None, 1
+                del path[first:]
+                break
+            path.append(node)
+            seen.add(node)
+            node = stored[node]
+        for child in reversed(path):  # nearest the top first
+            up = stored[child]
+            if isinstance(up, str) and up in level and level[up] < MAX_DEPTH:
+                parents[child], level[child] = up, level[up] + 1
+            else:
+                parents[child], level[child] = None, 1
+    return parents
+
+
+def _level(parents: dict[str, str | None], folder_id: str | None) -> int:
+    """How deep a folder sits: 1 at the top, 0 for the main list itself."""
+    level = 0
+    while folder_id is not None:
+        folder_id, level = parents[folder_id], level + 1
+    return level
+
+
+def _siblings(folders: list[Folder], parent: str | None) -> list[Folder]:
+    parents = effective_parents(folders)
+    return [f for f in folders if parents[f["id"]] == parent]
+
+
+def _reply_record(folder: Folder, parent: str | None) -> Folder:
+    """The record as replies carry it: `parent` is the effective one, absent at the top."""
+    record = folder.copy()
+    record.pop("parent", None)
+    if parent is not None:
+        record["parent"] = parent
+    return record
+
+
+def _refuse_clash(siblings: list[Folder], name: str, keep: str | None = None) -> None:
+    """ConflictError when a sibling other than `keep` already has the name."""
+    if any(f["id"] != keep and _same_name(f["name"], name) for f in siblings):
         raise ConflictError(f'A folder named "{name}" already exists.')
 
 
@@ -904,19 +958,35 @@ class Store:
 
     def list_folders(self) -> list[Folder]:
         with self._lock:
-            return self._read_folders()
+            folders = self._read_folders()
+        parents = effective_parents(folders)
+        return [_reply_record(f, parents[f["id"]]) for f in folders]
 
-    def create_folder(self, name: object, *, numbered: bool = False) -> Folder:
-        """A new folder; a used name is refused (ConflictError), or with `numbered` made free
-        as "Name (2)", "(3)", the first free number, the name cut so it fits NAME_MAX."""
+    def create_folder(
+        self, name: object, *, parent: object = None, numbered: bool = False
+    ) -> Folder:
+        """A new folder in `parent` (None: the top). A name a sibling uses is refused
+        (ConflictError), or with `numbered` made free as "Name (2)", "(3)", the first free
+        number, the name cut so it fits NAME_MAX."""
         clean = _clean_name(name)
+        if parent is not None and not _hex_id(parent):
+            raise InvalidError("parent must be a folder id or null")
         with self._lock:
             self._room()
             folders = self._read_folders()
+            above = None
+            parents = effective_parents(folders)
+            if parent is not None:
+                above = self._find_folder(folders, str(parent))["id"]
+                if _level(parents, above) >= MAX_DEPTH:
+                    raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
+            siblings = [f for f in folders if parents[f["id"]] == above]
             if numbered:
-                clean = _free_name(folders, clean)
-            _refuse_clash(folders, clean)
+                clean = _free_name(siblings, clean)
+            _refuse_clash(siblings, clean)
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
+            if above is not None:
+                folder["parent"] = above
             self._write_folders([*folders, folder])
             return folder
 
@@ -932,10 +1002,11 @@ class Store:
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
-            _refuse_clash(folders, clean, keep=folder_id)
+            parents = effective_parents(folders)
+            _refuse_clash(_siblings(folders, parents[folder_id]), clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
-            return folder
+            return _reply_record(folder, parents[folder_id])
 
     def delete_folder(self, folder_id: str) -> None:
         """Move the folder record to the trash and send its sheets back to the main list."""
@@ -988,7 +1059,7 @@ class Store:
             folder = self._find_folder(folders, folder_id)
             folder["public"] = flag
             self._write_folders(folders)
-            return folder
+            return _reply_record(folder, effective_parents(folders)[folder_id])
 
     def _each_sheet(self) -> Iterator[Sheet]:
         """Every readable sheet in id order; damaged ones are skipped (and logged on read)."""
@@ -1180,10 +1251,17 @@ class Store:
         return list(main), {k: list(v) for k, v in folders.items()}
 
     def _members(self) -> dict[str, set[str]]:
-        """The ids each list holds now: "main" (folders, unfiled sheets), then one per folder."""
-        known = self._known_folders()
-        members: dict[str, set[str]] = {"main": set(known)}
+        """The ids each list holds now: "main" (top folders, unfiled sheets), then one per
+        folder (its direct subfolders and sheets)."""
+        try:
+            parents = effective_parents(self._read_folders())
+        except CorruptError:
+            parents = {}
+        known = set(parents)
+        members: dict[str, set[str]] = {"main": set()}
         members.update({folder: set() for folder in known})
+        for folder, parent in parents.items():
+            members[parent or "main"].add(folder)
         for entry in self.sheets.iterdir():
             if not ID_RE.fullmatch(entry.name):
                 continue
@@ -1818,7 +1896,7 @@ class Store:
         name = entry.name.strip()
         with self._lock:
             folders = self._read_folders()  # CorruptError: the drop stays untouched
-            matches = [f for f in folders if _same_name(f["name"], name)]
+            matches = [f for f in _siblings(folders, None) if _same_name(f["name"], name)]
             claimed = _unique_dir(self.processing, entry.name)
             entry.rename(claimed)
             if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check

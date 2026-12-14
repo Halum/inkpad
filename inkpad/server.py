@@ -24,6 +24,7 @@ from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
 from inkpad.render import BENGALI_FONT, FONT
 from inkpad.store import (
     ConflictError,
+    Folder,
     InvalidError,
     NotFoundError,
     QuotaError,
@@ -196,7 +197,7 @@ def make_handler(
         route(
             "POST",
             "/api/folders",
-            lambda m, b: (201, own().create_folder(_obj(b).get("name"))),
+            lambda m, b: (201, _folder_created(_obj(b))),
             wants_body=True,
         ),
         route(
@@ -398,6 +399,9 @@ def make_handler(
     def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
         own().set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
+
+    def _folder_created(fields: dict[str, Any]) -> Folder:
+        return own().create_folder(fields.get("name"), parent=fields.get("parent"))
 
     def _folder_deleted(folder_id: str) -> dict[str, bool]:
         own().delete_folder(folder_id)
