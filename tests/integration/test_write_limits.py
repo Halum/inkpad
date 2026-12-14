@@ -1,5 +1,5 @@
-"""Members 6: per-member caps on writes, so no member but the admin can fill the server's disk
-(issue #97): sheets, folders, pages per sheet and the space's size, over HTTP and the socket."""
+"""Members 6: a per-member cap on writes, so no member but the admin can fill the server's disk
+(issue #97): the space's size, over HTTP and the socket."""
 
 import json
 import os
@@ -27,12 +27,12 @@ from tests.integration.test_spaces import (
 )
 
 MB = 1024 * 1024
-SMALL = Limits(space_mb=1, sheets=2, folders=1, pages=3)
+SMALL = Limits(space_mb=1)
 
 
 @pytest.fixture
 def capped(start: Callable[..., App], capsys: pytest.CaptureFixture[str]) -> tuple[App, Client]:
-    """The admin plus Ann, under small caps: 1 MB, 2 sheets, 1 folder, 3 pages a sheet."""
+    """The admin plus Ann, under a small size cap: 1 MB."""
     app = start(agent_command=FAKE, limits=SMALL)
     return app, _login(app, _add(app, capsys, "Ann"))
 
@@ -61,57 +61,27 @@ def _fill_trash(app: App, size: int = MB + 1) -> None:
     (trash / "big.bin").write_bytes(b"\0" * size)
 
 
-def test_a_member_past_the_sheet_cap_is_refused_and_deleting_a_sheet_makes_room(
-    capped: tuple[App, Client],
+OLD_COUNT_SETTINGS = ("INKPAD_MEMBER_SHEETS", "INKPAD_MEMBER_FOLDERS", "INKPAD_MEMBER_PAGES")
+
+
+def test_a_member_has_no_sheet_folder_or_page_count_caps(
+    start: Callable[..., App], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    app, ann = capped
-    first, _ = _sheet(ann, "One"), _sheet(ann, "Two")
-    _refused(ann.post("/api/sheets", {"name": "Three"}), "2 sheets")
-    shared = _public_sheet(app, "Shared")
-    _refused(ann.post(f"/api/sheets/{shared['id']}/copy", {}), "2 sheets")
-    assert len(ann.get("/api/sheets").json["sheets"]) == 2
-    assert ann.delete(f"/api/sheets/{first['id']}").status == 200
-    assert ann.post(f"/api/sheets/{shared['id']}/copy", {}).status == 201
-    for n in range(3):  # the admin has no caps
-        app.new_sheet(f"Admin {n}")
-
-
-def test_a_member_past_the_folder_cap_is_refused(capped: tuple[App, Client]) -> None:
-    app, ann = capped
-    assert ann.post("/api/folders", {"name": "One"}).status == 201
-    _refused(ann.post("/api/folders", {"name": "Two"}), "1 folder.")
-    shared = app.client.post("/api/folders", {"name": "Set"}).json
-    app.client.put(f"/api/folders/{shared['id']}/public", {"public": True})
-    _refused(ann.post(f"/api/folders/{shared['id']}/copy", {}), "1 folder.")
-    assert [f["name"] for f in ann.get("/api/folders").json["folders"]] == ["One"]
-    for name in ("A", "B"):
-        assert app.client.post("/api/folders", {"name": name}).status == 201
-
-
-def test_a_folder_copy_that_would_pass_the_sheet_cap_copies_nothing(
-    capped: tuple[App, Client],
-) -> None:
-    app, ann = capped
-    shared = app.client.post("/api/folders", {"name": "Set"}).json
-    for name in ("A", "B", "C"):
-        sheet = app.new_sheet(name)
-        app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": shared["id"]})
-    app.client.put(f"/api/folders/{shared['id']}/public", {"public": True})
-    _refused(ann.post(f"/api/folders/{shared['id']}/copy", {}), "2 sheets")
-    assert ann.get("/api/sheets").json["sheets"] == []
-    assert ann.get("/api/folders").json["folders"] == []
-
-
-def test_a_sheet_past_the_page_cap_is_refused(capped: tuple[App, Client]) -> None:
-    app, ann = capped
-    sheet = _sheet(ann)
+    env = dict.fromkeys(OLD_COUNT_SETTINGS, "1")  # a server's old settings, now ignored
+    app = start(limits=limits_from_env(env))
+    ann = _login(app, _add(app, capsys, "Ann"))
+    sheet, _ = _sheet(ann, "One"), _sheet(ann, "Two")
+    for name in ("One", "Two"):
+        assert ann.post("/api/folders", {"name": name}).status == 201
     for _ in range(2):
         assert ann.post(f"/api/sheets/{sheet['id']}/pages", {}).status == 200
-    _refused(ann.post(f"/api/sheets/{sheet['id']}/pages", {}), "3 pages")
-    assert len(ann.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 3
-    mine = app.new_sheet("Admin's")
-    for _ in range(4):
-        assert app.client.post(f"/api/sheets/{mine['id']}/pages", {}).status == 200
+    shared = app.client.post("/api/folders", {"name": "Set"}).json
+    for name in ("A", "B"):
+        inside = app.new_sheet(name)
+        app.client.put(f"/api/sheets/{inside['id']}/folder", {"folder": shared["id"]})
+    app.client.put(f"/api/folders/{shared['id']}/public", {"public": True})
+    assert ann.post(f"/api/folders/{shared['id']}/copy", {}).status == 201
+    assert len(ann.get("/api/sheets").json["sheets"]) == 4
 
 
 def test_a_copy_that_would_pass_the_space_size_is_refused_and_leaves_nothing(
@@ -186,15 +156,10 @@ def test_the_members_page_shows_each_space_and_its_cap(capped: tuple[App, Client
     assert rows["Admin"]["space"] > 5000
 
 
-def test_the_caps_are_settings_with_defaults() -> None:
-    assert limits_from_env({}) == Limits(space_mb=500, sheets=300, folders=100, pages=100)
-    env = {
-        "INKPAD_MEMBER_SPACE_MB": "50",
-        "INKPAD_MEMBER_SHEETS": "20",
-        "INKPAD_MEMBER_FOLDERS": "5",
-        "INKPAD_MEMBER_PAGES": "10",
-    }
-    assert limits_from_env(env) == Limits(space_mb=50, sheets=20, folders=5, pages=10)
+def test_the_size_cap_is_a_setting_and_the_old_count_settings_are_ignored() -> None:
+    assert limits_from_env({}) == Limits(space_mb=500)
+    env = {"INKPAD_MEMBER_SPACE_MB": "50", **dict.fromkeys(OLD_COUNT_SETTINGS, "none")}
+    assert limits_from_env(env) == Limits(space_mb=50)
 
 
 def _disk(path: Path) -> int:
@@ -238,20 +203,46 @@ def test_an_ink_flood_stops_near_the_size_cap(capped: tuple[App, Client]) -> Non
     assert _disk(_space(app, "Ann")) <= MB * 1.15
 
 
-def test_ask_claude_changes_cannot_pass_the_page_cap(
-    capped: tuple[App, Client], tmp_path: Path
+def _make(app: App, client: Client, sheet_id: str, tmp_path: Path, pages: int) -> Path:
+    """Ask a make run whose changes file adds pages; returns the sheet's requests folder."""
+    changes = tmp_path / "changes.json"
+    changes.write_text(json.dumps({"ops": [{"op": "add_page"}] * pages}))
+    reply = client.post(
+        f"/api/sheets/{sheet_id}/ask", {"kind": "make", "note": f"changes:{changes}"}
+    )
+    assert reply.status == 202, reply.body
+    return _space(app, "Ann") / "sheets" / sheet_id / "requests"
+
+
+def _result(requests: Path) -> dict[str, Any]:
+    _wait(lambda: any(requests.glob("*.result.json")))
+    result: dict[str, Any] = json.loads(next(requests.glob("*.result.json")).read_text())
+    return result
+
+
+def test_ask_claude_adds_pages_past_100_on_a_members_sheet(
+    start: Callable[..., App], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    app = start(agent_command=FAKE)
+    ann = _login(app, _add(app, capsys, "Ann"))
+    sheet = _sheet(ann)
+    for _ in range(99):
+        assert ann.post(f"/api/sheets/{sheet['id']}/pages", {}).status == 200
+    assert _result(_make(app, ann, sheet["id"], tmp_path, 2))["state"] == "done"
+    assert len(ann.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 102
+
+
+def test_ask_claude_changes_are_refused_when_the_space_fills_during_the_run(
+    capped: tuple[App, Client], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, ann = capped
     sheet = _sheet(ann)
-    changes = tmp_path / "changes.json"
-    changes.write_text(json.dumps({"ops": [{"op": "add_page"}] * 3}))
-    reply = ann.post(
-        f"/api/sheets/{sheet['id']}/ask", {"kind": "make", "note": f"changes:{changes}"}
-    )
-    assert reply.status == 202, reply.body
-    folder = _space(app, "Ann") / "sheets" / sheet["id"] / "requests"
-    _wait(lambda: any(folder.glob("*.result.json")))
-    result = json.loads(next(folder.glob("*.result.json")).read_text())
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("INKPAD_FAKE_GATE", str(gate))
+    requests = _make(app, ann, sheet["id"], tmp_path, 1)
+    _fill_trash(app)
+    gate.touch()
+    result = _result(requests)
     assert result["state"] == "failed"
+    assert "full" in result["reply"]
     assert len(ann.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 1
-    assert "A sheet can have 3 pages." in result["reply"]
