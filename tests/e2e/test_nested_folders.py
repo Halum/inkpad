@@ -3,6 +3,7 @@
 import re
 from typing import Any
 
+import pytest
 from playwright.sync_api import Page, expect
 
 from tests.conftest import App, wait_past
@@ -92,3 +93,40 @@ def test_subfolders_and_sheets_share_one_draggable_order(page: Page, app: App) -
     drag(page, "Alpha", "Hören")  # a sheet dropped on a folder goes into it
     expect(names(page)).to_have_text(["Hören", "Wortschatz"])
     expect(page.locator("li.folder").first.locator(".meta")).to_have_text("1 sheet")
+
+
+def test_delete_names_what_goes_with_the_folder(page: Page, app: App) -> None:
+    a1 = make_folder(app, "A1")
+    unit = make_folder(app, "Unit 1", a1["id"])
+    make_folder(app, "Unit 2", a1["id"])
+    make_folder(app, "Hören", unit["id"])
+    file_sheet(app, "Alpha", a1["id"])
+    file_sheet(app, "Beta", unit["id"])
+    make_folder(app, "Leer")
+    page.goto("/")
+    for name, message in (
+        ("A1", "Delete A1? Its 3 folders and 2 sheets go to the trash."),
+        ("Leer", "Delete Leer? It goes to the trash."),
+    ):
+        with page.expect_event("dialog") as asked:
+            page.get_by_role("button", name="Delete folder " + name).click()
+        assert asked.value.message == message
+    expect(page.locator("li.folder")).to_have_count(0)
+    expect(page.locator("li.sheet")).to_have_count(0)
+    assert app.client.get("/api/folders").json == {"folders": []}
+
+
+@pytest.mark.parametrize("how", ["back", "return to the app"])
+def test_a_gone_folder_leads_to_the_nearest_one_left(page: Page, app: App, how: str) -> None:
+    a1 = make_folder(app, "A1")
+    unit = make_folder(app, "Unit 1", a1["id"])
+    deep = make_folder(app, "Hören", unit["id"])
+    page.goto("/#/folder/" + deep["id"])
+    expect(page.get_by_role("heading", level=1)).to_have_text("Hören")
+    assert app.client.delete("/api/folders/" + unit["id"]).status == 200
+    if how == "back":
+        page.get_by_role("link", name="Back to Unit 1").click()
+    else:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page).to_have_url(at(a1))
+    expect(page.get_by_role("heading", level=1)).to_have_text("A1")

@@ -221,6 +221,7 @@ def test_every_other_route_on_a_public_sheet_answers_404_like_a_missing_one(
         ("PATCH", "/api/folders/{folder}", {"name": "mine now"}),
         ("PUT", "/api/order", {"list": "{folder}", "ids": []}),
         ("DELETE", "/api/sheets/{sheet}/pages/{page}", None),
+        ("GET", "/api/folders/{folder}", None),
         ("DELETE", "/api/folders/{folder}", None),
         ("DELETE", "/api/sheets/{sheet}", None),
         ("GET", "/files/{sheet}/{page}.png", None),

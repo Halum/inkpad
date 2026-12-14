@@ -12,6 +12,6 @@ The list is not live: there is no socket message for folders. A device sees a ch
 
 The page has its own hash route for a folder, `#/folder/<id>`, so reload and Back work. The main list shows the folders and the sheets in no folder together in one order (amended by 0028: it was folders first, by name, then sheets). "Move" on a sheet opens a dialog with one choice per folder and "No folder".
 
-Superseded in part by 0053: folders nest.
+Superseded in part by 0053: folders nest. Superseded in part by 0054: deleting a folder deletes what is in it (its sheets go to the trash, not back to the main list).
 
 Amended by 0051: folder names are unique per space (casefold after trimming); a clashing create or rename answers 409, and a folder copy into a used name is numbered "Name (2)", "(3)".

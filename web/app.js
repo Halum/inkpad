@@ -3146,23 +3146,41 @@ const localDate = () => {
 };
 
 /**
- * Ask which folder a sheet goes in: one radio per folder plus "No folder".
- * Resolves with the folder id, "" for no folder, or null when cancelled.
- * @param {string} sheetName
- * @param {FolderRow[]} folders
- * @param {string | null} now the sheet's folder at the moment
+ * The folder tree as the Move dialog lists it: each folder, in the order its list shows, before its subfolders.
+ * The moved folder and everything below it are disabled.
+ * @param {Lists} lists @param {string} moving the moved folder's id, "" for a sheet
+ * @returns {{ id: string, name: string, depth: number, disabled: boolean }[]}
+ */
+function folderTree(lists, moving, parent = "", depth = 0, below = false) {
+  return contents(parent, lists).flatMap(({ folder }) => {
+    if (!folder) return [];
+    const disabled = below || folder.id === moving;
+    return [{ id: folder.id, name: folder.name, depth, disabled }, ...folderTree(lists, moving, folder.id, depth + 1, disabled)];
+  });
+}
+
+/**
+ * Ask where a sheet or folder goes: one radio for the main list and one per folder, indented as a tree.
+ * Resolves with the folder id, "" for the main list, or null when cancelled.
+ * @param {string} name the sheet's or folder's
+ * @param {Lists} lists
+ * @param {string | null} now the folder it is in at the moment
+ * @param {string} [moving] the id of the folder being moved
  * @returns {Promise<string | null>}
  */
-function pickFolder(sheetName, folders, now) {
+function pickFolder(name, lists, now, moving = "") {
   return new Promise((resolve) => {
-    const radios = [{ id: "", name: "No folder" }, ...folders].map((f) => {
+    const radios = [{ id: "", name: "Main list", depth: 0, disabled: false }, ...folderTree(lists, moving)].map((f) => {
       const input = h("input", { type: "radio", name: "folder", value: f.id });
       input.checked = f.id === (now ?? "");
-      return h("label", { class: "choice" }, input, h("span", {}, f.name));
+      input.disabled = f.disabled;
+      const label = h("label", { class: "choice" }, input, h("span", {}, f.name));
+      label.style.paddingInlineStart = f.depth * 1.5 + "rem";
+      return label;
     });
     const cancel = h("button", { type: "button" }, "Cancel");
     const move = h("button", { type: "submit", class: "primary" }, "Move");
-    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, sheetName), ...radios), h("div", { class: "actions" }, cancel, move));
+    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, name), ...radios), h("div", { class: "actions" }, cancel, move));
     const dialog = h("dialog", { class: "dialog", "aria-label": "Move to folder" }, form);
     /** @type {string | null} */
     let choice = null;
@@ -3185,10 +3203,11 @@ function pickFolder(sheetName, folders, now) {
 /**
  * One sheet in a list: open it, rename it, move it to a folder, delete it.
  * @param {SheetSummary} sheet
- * @param {FolderRow[]} folders
+ * @param {Lists} lists
  * @param {number} token
  */
-function sheetRow(sheet, folders, token, admin = false) {
+function sheetRow(sheet, lists, token, admin = false) {
+  const { folders } = lists;
   const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
   const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
@@ -3203,7 +3222,7 @@ function sheetRow(sheet, folders, token, admin = false) {
     reload();
   }));
   move.addEventListener("click", guarded(async () => {
-    const choice = await pickFolder(sheet.name, folders, sheet.folder);
+    const choice = await pickFolder(sheet.name, lists, sheet.folder);
     if (choice === null) return;
     await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: choice || null });
     reload();
@@ -3226,16 +3245,13 @@ function sheetRow(sheet, folders, token, admin = false) {
  * @param {string} id @param {FolderRow[]} folders @param {SheetSummary[]} sheets
  */
 function holds(id, folders, sheets) {
-  return counted(folders.filter((f) => f.parent === id).length, sheets.filter((s) => s.folder === id).length);
+  return counted(folders.filter((f) => f.parent === id).length, sheets.filter((s) => s.folder === id).length).join(", ");
 }
 
-/** "N folders, M sheets", zero parts left out. @param {number} folders @param {number} sheets */
+/** ["2 folders", "1 sheet"], zero parts left out. @param {number} folders @param {number} sheets */
 function counted(folders, sheets) {
-  const parts = /** @type {[number, string][]} */ ([
-    [folders, "folder"],
-    [sheets, "sheet"],
-  ]);
-  return parts.filter(([n]) => n).map(([n, word]) => n + " " + word + (n === 1 ? "" : "s")).join(", ");
+  const parts = /** @type {[number, string][]} */ ([[folders, "folder"], [sheets, "sheet"]]);
+  return parts.filter(([n]) => n).map(([n, word]) => n + " " + word + (n === 1 ? "" : "s"));
 }
 
 /**
@@ -3250,15 +3266,23 @@ function publicAbove(id, folders) {
 }
 
 /**
- * One folder in a list: open it, rename it, delete it (its sheets return to the list).
+ * One folder in a list: open it, rename it, move it, delete it with everything in it.
  * @param {FolderRow} folder
- * @param {string} count what it holds
+ * @param {Lists} lists
  * @param {number} token
- * @param {boolean} viaParent public through a folder above it
  */
-function folderRow(folder, count, token, admin = false, viaParent = false) {
+function folderRow(folder, lists, token, admin = false) {
+  const count = holds(folder.id, lists.folders, lists.sheets);
+  const viaParent = publicAbove(folder.parent, lists.folders); // public through a folder above it
   const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
   const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
+  const move = h("button", { type: "button", "aria-label": "Move " + folder.name + " to a folder" }, "Move");
+  move.addEventListener("click", guarded(async () => {
+    const choice = await pickFolder(folder.name, lists, folder.parent ?? null, folder.id);
+    if (choice === null) return;
+    await api("PUT", "/api/folders/" + folder.id + "/parent", { parent: choice || null });
+    void refreshList(token);
+  }));
   const del = h("button", { type: "button", class: "danger", "aria-label": "Delete folder " + folder.name }, "Delete");
   rename.addEventListener("click", guarded(async () => {
     const name = prompt("Rename folder", folder.name)?.trim();
@@ -3267,11 +3291,14 @@ function folderRow(folder, count, token, admin = false, viaParent = false) {
     void refreshList(token);
   }));
   del.addEventListener("click", guarded(async () => {
-    if (!confirm('Delete folder "' + folder.name + '"? Its sheets move back to the main list.')) return;
+    const below = /** @type {{ folders: number, sheets: number }} */ (await api("GET", "/api/folders/" + folder.id));
+    const parts = counted(below.folders, below.sheets);
+    const what = parts.length ? "Its " + parts.join(" and ") + (below.folders + below.sheets === 1 ? " goes" : " go") : "It goes";
+    if (!confirm("Delete " + folder.name + "? " + what + " to the trash.")) return;
     await api("DELETE", "/api/folders/" + folder.id);
     void refreshList(token);
   }));
-  const actions = h("div", { class: "actions" }, rename, del);
+  const actions = h("div", { class: "actions" }, rename, move, del);
   // A folder below a public one is public through it: no switch, its own flag is kept (agent ADR 0056).
   if (admin && !viaParent) actions.prepend(publicSwitch(folder.name, "Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
   return h("li", { class: "sheet folder" + (folder.public === true || viaParent ? " is-public" : ""), "data-id": folder.id }, gripButton(folder.name), open, actions);
@@ -3297,7 +3324,7 @@ function publicSwitch(name, label, on, path, token) {
  */
 function publicRow(item) {
   const folder = "sheets" in item;
-  const meta = folder ? counted(item.folders.length, item.sheets.length) : item.pageCount + (item.pageCount === 1 ? " page" : " pages");
+  const meta = folder ? counted(item.folders.length, item.sheets.length).join(", ") : item.pageCount + (item.pageCount === 1 ? " page" : " pages");
   const open = h("a", { class: "open", href: (folder ? "#/public/" : "#/sheet/") + item.id }, h("span", { class: "name" }, item.name), h("span", { class: "meta" }, meta));
   const copy = h("button", { type: "button", "aria-label": "Copy " + item.name + " to my sheets" }, "Copy");
   copy.addEventListener("click", guarded(() => copyPublic(folder ? "folders" : "sheets", item.id)));
@@ -3359,8 +3386,8 @@ function contents(id, { sheets, folders, order }) {
 function listOf(id, lists, token, admin) {
   const ul = h("ul", { class: "sheets mine" });
   for (const { folder, sheet } of contents(id, lists)) {
-    if (folder) ul.append(folderRow(folder, holds(folder.id, lists.folders, lists.sheets), token, admin, publicAbove(folder.parent, lists.folders)));
-    else if (sheet) ul.append(sheetRow(sheet, lists.folders, token, admin));
+    if (folder) ul.append(folderRow(folder, lists, token, admin));
+    else if (sheet) ul.append(sheetRow(sheet, lists, token, admin));
   }
   makeSortable(ul, id || "main", token, (folderId) => contents(folderId, lists).map((i) => i.id));
   return ul;
@@ -3380,7 +3407,7 @@ function newFolderButton(parent) {
 
 /**
  * Let the handles in a list move its rows (agent ADR 0028): a row follows the pointer, the spot under it picks
- * a drop target (a folder's middle half files a sheet, any other spot is an insertion line), the order is saved.
+ * a drop target (a folder's middle half files a sheet or folder, any other spot is an insertion line), the order is saved.
  * @param {HTMLElement} ul
  * @param {string} listId "main" or the folder id the list shows
  * @param {number} token
@@ -3448,7 +3475,8 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
     if (!best || best === source) return null;
     const r = best.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (y - r.top) / r.height));
-    const into = best.classList.contains("folder") && !sourceIsFolder && f >= 0.25 && f <= 0.75; // a folder never goes into a folder
+    // A list shows one folder's direct contents, so no row in it is below the dragged one: only itself is barred.
+    const into = best.classList.contains("folder") && f >= 0.25 && f <= 0.75;
     return { li: best, zone: into ? "into" : f < 0.5 ? "before" : "after" };
   };
   const mark = () => {
@@ -3512,7 +3540,8 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
   const drop_ = async (hit) => {
     const targetId = hit.li.dataset.id ?? "";
     if (hit.zone === "into") {
-      await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
+      if (sourceIsFolder) await api("PUT", "/api/folders/" + sourceId + "/parent", { parent: targetId });
+      else await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
       await api("PUT", "/api/order", { list: targetId, ids: [sourceId, ...folderIds(targetId)] }); // lands at the top
     } else {
       const shown = Array.from(ul.children).map((li) => /** @type {HTMLElement} */ (li).dataset.id ?? "");
@@ -3547,13 +3576,32 @@ const whoAmI = () =>
     throw err;
   }));
 
+/** Where each folder this device has listed last sat ("" for the main list), kept after it is gone. @type {Map<string, string>} */
+const lastParent = new Map();
+
+/**
+ * The nearest folder above a gone one that still exists, "" for the main list.
+ * @param {string} id @param {FolderRow[]} folders
+ */
+function survivor(id, folders) {
+  const seen = new Set([id]); // answers from different moments may disagree and loop
+  let at = lastParent.get(id) ?? "";
+  while (at && !seen.has(at) && !folders.some((f) => f.id === at)) {
+    seen.add(at);
+    at = lastParent.get(at) ?? "";
+  }
+  return folders.some((f) => f.id === at) ? at : "";
+}
+
 /** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply }>} */
 async function loadLists() {
   const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
   const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply }} */ (s);
+  const { folders } = /** @type {{ folders: FolderRow[] }} */ (f);
+  for (const folder of folders) lastParent.set(folder.id, folder.parent ?? "");
   return {
     sheets: list.sheets,
-    folders: /** @type {{ folders: FolderRow[] }} */ (f).folders,
+    folders,
     order: list.order ?? { main: [], folders: {} },
     shared: list.public ?? { folders: [], sheets: [] },
   };
@@ -3619,7 +3667,8 @@ async function showFolder(id, token) {
   const { folders } = lists;
   const folder = folders.find((f) => f.id === id);
   if (!folder) {
-    location.hash = "#/"; // deleted on another device
+    const up = survivor(id, folders); // deleted on another device
+    location.hash = up ? "#/folder/" + up : "#/";
     return;
   }
   /** The folders above this one, the top one first. @type {FolderRow[]} */
@@ -3834,6 +3883,15 @@ function navigate() {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });
 }
+
+// A folder view learns that its folder is gone when the device comes back to it.
+document.addEventListener("visibilitychange", () => {
+  const id = inFolder;
+  if (document.visibilityState !== "visible" || location.hash !== "#/folder/" + id) return;
+  api("GET", "/api/folders/" + id).catch((err) => {
+    if (err instanceof ApiError && err.status === 404 && location.hash === "#/folder/" + id) void refreshList(route);
+  });
+});
 
 migrateV1();
 refreshStatus();

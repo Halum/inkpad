@@ -61,7 +61,7 @@ def test_moving_does_not_change_the_updated_time(app: App) -> None:
     assert moved["updated"] == sheet["updated"]
 
 
-def test_delete_folder_returns_its_sheets_to_the_main_list(app: App) -> None:
+def test_delete_folder_takes_its_sheets_to_the_trash_and_leaves_the_others(app: App) -> None:
     folder = new_folder(app)
     other = new_folder(app, "Other")
     inside = app.new_sheet("In")
@@ -72,13 +72,13 @@ def test_delete_folder_returns_its_sheets_to_the_main_list(app: App) -> None:
     assert reply.status == 200
     assert reply.json == {"ok": True}
     assert app.client.get("/api/folders").json == {"folders": [other]}
-    rows = {r["id"]: r for r in app.client.get("/api/sheets").json["sheets"]}
-    assert set(rows) == {inside["id"], kept["id"]}  # no sheet was deleted
-    assert rows[inside["id"]]["folder"] is None
-    assert rows[kept["id"]]["folder"] == other["id"]
-    assert not list((app.data / "trash").glob("*-" + inside["id"]))
-    (trashed,) = (app.data / "trash").glob(f"*-{folder['id']}.folder.json")
-    assert json.loads(trashed.read_text("utf-8")) == folder
+    (row,) = app.client.get("/api/sheets").json["sheets"]
+    assert (row["id"], row["folder"]) == (kept["id"], other["id"])
+    (trashed,) = (app.data / "trash").glob(f"*-{folder['id']}.tree.json")
+    assert json.loads(trashed.read_text("utf-8")) == {
+        "folders": [folder],
+        "sheets": [inside["id"]],
+    }
 
 
 def test_new_sheets_land_in_no_folder_and_a_dangling_folder_reads_as_none(app: App) -> None:
@@ -157,7 +157,9 @@ def test_delete_folder_skips_a_damaged_sheet_and_a_stray_entry(app: App) -> None
     (app.data / "sheets" / bad["id"] / "sheet.json").write_text("{", "utf-8")
     (app.data / "sheets" / "stray-file").write_text("x", "utf-8")
     assert app.client.delete(f"/api/folders/{folder['id']}").status == 200
-    assert app.client.get(f"/api/sheets/{good['id']}").json["folder"] is None
+    assert app.client.get(f"/api/sheets/{good['id']}").status == 404
+    assert (app.data / "sheets" / bad["id"]).is_dir()  # unreadable: nothing says where it is
+    assert (app.data / "sheets" / "stray-file").is_file()
 
 
 def test_creating_a_folder_with_a_used_name_answers_409(app: App) -> None:

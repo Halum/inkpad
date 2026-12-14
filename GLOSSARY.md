@@ -72,7 +72,7 @@ A zigzag written back and forth over ink without lifting the Pencil; the strokes
 One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. A device logs in once with a member key and keeps that login. _Avoid_: Client, user, session, member
 
 **Folder**:
-A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder sends its sheets back to the main list. _Avoid_: Directory, notebook, collection
+A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, notebook, collection
 
 **Order**:
 The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
@@ -104,7 +104,7 @@ The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` i
 The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
 **Trash**:
-Where deleted sheets and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
+Where deleted sheets, folders and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 
 ### Corrections
 
