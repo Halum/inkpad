@@ -1,4 +1,4 @@
-"""Seam 1: folders (one level), moving sheets in and out, deleting a folder."""
+"""Seam 1: folders, moving sheets in and out, deleting a folder."""
 
 import json
 import re

@@ -74,6 +74,16 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
   padding-right: max(calc(var(--s2) + var(--sar)), calc((100vw - 720px) / 2));
 }
 #bar h1 { margin: 0; min-width: 0; }
+/* The folder path: it gives way first and scrolls sideways when it is long. */
+#bar .path { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex-shrink: 1; overflow-x: auto; white-space: nowrap; color: var(--muted); }
+#bar .path a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
+#bar .path > * { flex-shrink: 0; }
+#bar .path h1 { flex: none; color: var(--text); }
+/* On a phone the path takes a row of its own under the buttons, or nothing of it would show. */
+@media (max-width: 560px) {
+  #bar.aligned:has(.path) { flex-wrap: wrap; }
+  #bar .path { order: 1; flex-basis: 100%; }
+}
 /* Who is logged in, beside Log out: a long name ellipsizes instead of pushing the buttons. */
 #bar a.who { text-decoration: underline dotted; text-underline-offset: 3px; } /* the admin's way to the Members page */
 #bar .who { flex-shrink: 1; min-width: 2em; max-width: 10em; color: var(--muted); font-size: var(--fs-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
