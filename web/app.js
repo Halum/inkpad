@@ -103,7 +103,9 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, name: string, created: string, public?: boolean, parent?: string }} FolderRow */
 /** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number }} PublicSheet */
-/** @typedef {{ folders: { id: string, name: string, sheets: PublicSheet[] }[], sheets: PublicSheet[] }} PublicReply */
+/** A public folder with everything below it, each level with the admin's saved order (agent ADR 0056). */
+/** @typedef {{ id: string, name: string, created: string, order: string[], folders: PublicFolder[], sheets: PublicSheet[] }} PublicFolder */
+/** @typedef {{ folders: PublicFolder[], sheets: PublicSheet[] }} PublicReply */
 /** @typedef {{ main: string[], folders: Record<string, string[]> }} OrderReply */
 /** @typedef {{ id: string, stamp: string, folder?: FolderRow, sheet?: SheetSummary }} ListItem */
 /** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
@@ -3231,8 +3233,8 @@ function sheetRow(sheet, lists, token, admin = false) {
     reload();
   }));
   const actions = h("div", { class: "actions" }, rename, move, del);
-  const viaFolder = folders.find((f) => f.id === sheet.folder)?.public === true;
-  // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADR 0034).
+  const viaFolder = publicAbove(sheet.folder, folders);
+  // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADRs 0034, 0056).
   if (admin && !viaFolder) actions.prepend(publicSwitch(sheet.name, "Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
   const pub = sheet.public === true || viaFolder;
   return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), open, actions);
@@ -3253,6 +3255,17 @@ function counted(folders, sheets) {
 }
 
 /**
+ * Whether a folder or one above it is public, so everything in it is (agent ADR 0056).
+ * @param {string | null | undefined} id @param {FolderRow[]} folders
+ */
+function publicAbove(id, folders) {
+  for (let at = folders.find((f) => f.id === id); at; at = folders.find((f) => f.id === at?.parent)) {
+    if (at.public === true) return true;
+  }
+  return false;
+}
+
+/**
  * One folder in a list: open it, rename it, move it, delete it with everything in it.
  * @param {FolderRow} folder
  * @param {Lists} lists
@@ -3260,6 +3273,7 @@ function counted(folders, sheets) {
  */
 function folderRow(folder, lists, token, admin = false) {
   const count = holds(folder.id, lists.folders, lists.sheets);
+  const viaParent = publicAbove(folder.parent, lists.folders); // public through a folder above it
   const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
   const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
   const move = h("button", { type: "button", "aria-label": "Move " + folder.name + " to a folder" }, "Move");
@@ -3285,8 +3299,9 @@ function folderRow(folder, lists, token, admin = false) {
     void refreshList(token);
   }));
   const actions = h("div", { class: "actions" }, rename, move, del);
-  if (admin) actions.prepend(publicSwitch(folder.name, "Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
-  return h("li", { class: "sheet folder" + (folder.public === true ? " is-public" : ""), "data-id": folder.id }, gripButton(folder.name), open, actions);
+  // A folder below a public one is public through it: no switch, its own flag is kept (agent ADR 0056).
+  if (admin && !viaParent) actions.prepend(publicSwitch(folder.name, "Public folder " + folder.name, folder.public === true, "/api/folders/" + folder.id, token));
+  return h("li", { class: "sheet folder" + (folder.public === true || viaParent ? " is-public" : ""), "data-id": folder.id }, gripButton(folder.name), open, actions);
 }
 
 /**
@@ -3305,11 +3320,11 @@ function publicSwitch(name, label, on, path, token) {
 
 /**
  * One row of the Public section: open it read-only, or copy it into this member's space.
- * @param {PublicSheet | { id: string, name: string, sheets: PublicSheet[] }} item
+ * @param {PublicSheet | PublicFolder} item
  */
 function publicRow(item) {
   const folder = "sheets" in item;
-  const meta = folder ? item.sheets.length + (item.sheets.length === 1 ? " sheet" : " sheets") : item.pageCount + (item.pageCount === 1 ? " page" : " pages");
+  const meta = folder ? counted(item.folders.length, item.sheets.length).join(", ") : item.pageCount + (item.pageCount === 1 ? " page" : " pages");
   const open = h("a", { class: "open", href: (folder ? "#/public/" : "#/sheet/") + item.id }, h("span", { class: "name" }, item.name), h("span", { class: "meta" }, meta));
   const copy = h("button", { type: "button", "aria-label": "Copy " + item.name + " to my sheets" }, "Copy");
   copy.addEventListener("click", guarded(() => copyPublic(folder ? "folders" : "sheets", item.id)));
@@ -3663,10 +3678,7 @@ async function showFolder(id, token) {
     if (!up) break;
     above.unshift((at = up));
   }
-  const parent = above.at(-1);
-  const back = h("a", { class: "btn", href: parent ? "#/folder/" + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
-  const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: "#/folder/" + f.id, name: f.name }))];
-  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, folder.name));
+  const { back, path } = folderPath(above, folder.name, "#/folder/");
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
     const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
@@ -3680,24 +3692,67 @@ async function showFolder(id, token) {
 }
 
 /**
- * A public folder of the admin's: its sheets, read-only, and a control that copies the whole folder (agent ADR 0034).
+ * A folder view's Back link (to the folder above, else the main list) and its tappable path (agent ADR 0053).
+ * @param {{ id: string, name: string }[]} above the folders above it, the top one first
+ * @param {string} name this folder's @param {"#/folder/" | "#/public/"} prefix
+ */
+function folderPath(above, name, prefix) {
+  const parent = above.at(-1);
+  const back = h("a", { class: "btn", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
+  const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
+  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
+  return { back, path };
+}
+
+/**
+ * The public folders from a top one down to the folder with this id, or null when it is not in the tree.
+ * @param {PublicFolder[]} level @param {string} id @returns {PublicFolder[] | null}
+ */
+function publicTrail(level, id) {
+  for (const f of level) {
+    const below = f.id === id ? [] : publicTrail(f.folders, id);
+    if (below) return [f, ...below];
+  }
+  return null;
+}
+
+/**
+ * The ids above each public folder this device has shown, so a folder that left the tree goes to its nearest
+ * ancestor still in it (spec #151, Gone folders). Kept in memory only: after a page reload a gone folder goes to the
+ * main list (sessionStorage would keep it across reloads, if that ever matters).
+ * @type {Map<string, string[]>}
+ */
+const shownAbove = new Map();
+
+/**
+ * A public folder of the admin's at any depth of the Public section: its subfolders and sheets, read-only, in the
+ * admin's saved order, a path from the top public folder, and a control that copies the whole tree (agent ADRs 0034, 0056).
  * @param {string} id @param {number} token
  */
 async function showPublicFolder(id, token) {
   inFolder = "";
   const { shared } = await loadLists();
   if (token !== route) return;
-  const folder = shared.folders.find((f) => f.id === id);
-  if (!folder) {
-    location.hash = "#/"; // no longer public
+  const trail = publicTrail(shared.folders, id);
+  const folder = trail?.pop();
+  if (!trail || !folder) {
+    const up = [...(shownAbove.get(id) ?? [])].reverse().find((above) => publicTrail(shared.folders, above));
+    location.hash = up ? "#/public/" + up : "#/"; // no longer public
     return;
   }
-  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  shownAbove.set(id, trail.map((f) => f.id));
+  const { back, path } = folderPath(trail, folder.name, "#/public/");
   const copy = h("button", { type: "button", class: "primary" }, "Copy folder to my sheets");
   copy.addEventListener("click", guarded(() => copyPublic("folders", id)));
   bar.className = "aligned";
-  bar.replaceChildren(back, h("h1", {}, folder.name), copy);
-  view.replaceChildren(folder.sheets.length ? h("ul", { class: "sheets shared" }, ...folder.sheets.map(publicRow)) : h("p", { class: "empty" }, "No sheets in this folder."));
+  bar.replaceChildren(back, path, copy);
+  path.scrollLeft = path.scrollWidth;
+  const items = arrange(
+    [...folder.folders.map((f) => ({ id: f.id, stamp: f.created, item: /** @type {PublicFolder | PublicSheet} */ (f) })), ...folder.sheets.map((s) => ({ id: s.id, stamp: s.updated, item: /** @type {PublicFolder | PublicSheet} */ (s) }))],
+    folder.order,
+    (i) => i.stamp,
+  );
+  view.replaceChildren(items.length ? h("ul", { class: "sheets shared" }, ...items.map((i) => publicRow(i.item))) : h("p", { class: "empty" }, "Nothing in this folder yet."));
 }
 
 /**

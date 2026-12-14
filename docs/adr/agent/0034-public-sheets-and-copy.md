@@ -17,3 +17,5 @@ Spec #87 lets the admin share exercises with every member without anyone being a
 Amended by 0038: Copy never carries a link, FIFO or socket from a public sheet's folder: a planted `instructions.md` is left out, a planted background fails the copy like one gone meanwhile, a planted audio file drops its item.
 
 Amended by 0051: folder names are unique per space (casefold after trimming); a clashing create or rename answers 409, and a folder copy into a used name is numbered "Name (2)", "(3)".
+
+Amended by 0056: a folder below a public folder is public too, and so is every sheet in it; the Public section lists the top public folders as trees, and Copy folder copies the whole tree.
