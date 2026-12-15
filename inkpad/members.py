@@ -38,6 +38,7 @@ from inkpad.store import (
     Limits,
     NotFoundError,
     NotRegularError,
+    Photo,
     QuotaError,
     Store,
     StoreError,
@@ -417,7 +418,8 @@ class Spaces:
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
-        # (member id, sheet id, recorder message), called with no lock held; the socket sets it
+        # (member id, sheet id, recorder or camera message), called with no lock held; the socket
+        # sets it
         self.recorder_listener: Callable[[str, str, Json], None] | None = None
         self.transcriber = transcribe.Transcriber(
             transcribe_command, model=transcribe_model, timeout=transcribe_timeout
@@ -491,6 +493,26 @@ class Spaces:
         self._recorder_changed(member_id, sheet_id, news)  # before the job can end and say so
         self.transcriber.add(job)
         return str(record["state"])
+
+    def save_photo(
+        self,
+        member_id: str,
+        sheet_id: str,
+        camera_id: str,
+        *,
+        kind: str,
+        body: io.BufferedIOBase,
+        length: int,
+    ) -> Photo:
+        """Store an uploaded photo and tell the member's devices on the sheet the camera's photos
+        (the socket's camera message, review S10); it starts nothing else (story 19)."""
+        photo, photos = self.store(member_id).save_photo(
+            sheet_id, camera_id, kind=kind, body=body, length=length
+        )
+        self._recorder_changed(
+            member_id, sheet_id, {"type": "camera", "id": camera_id, "photos": photos}
+        )
+        return photo
 
     def _resume(self, member_id: str, store: Store) -> None:
         """At start, a transcription a restart cut off runs again once; cut off again, it fails."""
