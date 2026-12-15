@@ -707,7 +707,7 @@ class Store:
                 continue
             if not (type(w) is int and type(h) is int and w > 0 and h > 0):
                 continue
-            name = f"photo-{cam}-{pid}.jpg"
+            name = photo_name(str(cam), str(pid))
             if regular(folder / name):
                 found.append(
                     (str(cam), {"id": str(pid), "file": name, "uploaded": uploaded, "w": w, "h": h})
@@ -800,14 +800,14 @@ class Store:
                 with self._lock:
                     camera = self._camera(sheet_id, camera_id)  # it may have gone meanwhile
                     _room_on(camera)
+                    pid = _new_id()
                     photo: Photo = {
-                        "id": _new_id(),
-                        "file": "",
+                        "id": pid,
+                        "file": photo_name(camera_id, pid),
                         "uploaded": _now(),
                         "w": w,
                         "h": h,
                     }
-                    photo["file"] = f"photo-{camera_id}-{photo['id']}.jpg"
                     jpg.replace(folder / photo["file"])
                     record = {
                         "camera": camera_id,
@@ -888,9 +888,9 @@ class Store:
     def _load_placed[T](
         self, sheet: Sheet, name: str, finish: Callable[[dict[str, object], AudioSpot], T | None]
     ) -> list[T]:
-        """Items placed on pages (audio.json, recorders.json), validated one by one: bad id,
-        unknown page, off the page, bad label or duplicate id (the first item with an id wins,
-        valid or not), then `finish`'s own check; at most 20 per page, file order kept. A
+        """Items placed on pages (audio.json, recorders.json, cameras.json), validated one by one:
+        bad id, unknown page, off the page, bad label or duplicate id (the first item with an id
+        wins, valid or not), then `finish`'s own check; at most 20 per page, file order kept. A
         malformed file means no items (logged)."""
         path = self.sheets / sheet["id"] / name
         try:
@@ -2786,6 +2786,11 @@ def sniff_recording(head: bytes) -> str | None:
     return None
 
 
+def photo_name(camera_id: str, photo_id: str) -> str:
+    """A photo's file in the sheet folder; PHOTO_RE matches exactly these."""
+    return f"photo-{camera_id}-{photo_id}.jpg"
+
+
 def sniff_photo(head: bytes) -> str | None:
     """The picture type the first bytes show: jpeg, png or webp (review B3)."""
     if head[:3] == b"\xff\xd8\xff":
@@ -2839,6 +2844,7 @@ def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
             flat = Image.new("RGB", pic.size, "white")
             flat.paste(pic, mask=pic.getchannel("A"))
             pic = flat
+        pic.info = {}  # Pillow carries a JPEG comment (and the like) through to save otherwise
         pic.save(out, "JPEG", quality=PHOTO_QUALITY)  # no exif, icc_profile or xmp passed
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
         raise InvalidError(unreadable) from exc

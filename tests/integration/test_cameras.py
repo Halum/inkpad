@@ -177,7 +177,14 @@ def test_orientation_is_applied_and_every_bit_of_metadata_is_gone(app: App) -> N
     exif[0x0112] = 6  # Orientation: rotate 90 degrees clockwise to show
     exif[0x8825] = {2: (52.0, 31.0, 0.0)}  # GPSInfo: a latitude
     exif[0x010F] = "PhoneMaker"
-    body = image_bytes("JPEG", (300, 200), exif=exif.tobytes(), icc_profile=b"fake-icc" * 20)
+    body = image_bytes(
+        "JPEG",
+        (300, 200),
+        exif=exif.tobytes(),
+        icc_profile=b"fake-icc" * 20,
+        comment=b"SecretComment",
+        xmp=b"<x:xmpmeta>SecretXmp</x:xmpmeta>",
+    )
     sid, _ = sheet_with_camera(app)
     reply = upload(app.client, sid, body=body)
     assert reply.status == 201, reply.body
@@ -188,6 +195,8 @@ def test_orientation_is_applied_and_every_bit_of_metadata_is_gone(app: App) -> N
         assert "icc_profile" not in im.info
         assert "exif" not in im.info
     assert b"PhoneMaker" not in data
+    assert b"SecretComment" not in data
+    assert b"SecretXmp" not in data
     assert b"Exif" not in data
 
 
