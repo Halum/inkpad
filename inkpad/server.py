@@ -50,12 +50,16 @@ HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})
 ID = "[0-9a-f]{12}"
 FILE_RE = re.compile(
     rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a)"
-    rf"|recording-{ID}\.(?:m4a|webm|ogg))"
+    rf"|recording-{ID}\.(?:m4a|webm|ogg)|photo-{ID}-{ID}\.jpg)"
 )
-# The one mutating route that is not JSON (agent ADR 0041): matched before the JSON check.
+# The two mutating routes that are not JSON (agent ADRs 0041 and 0058): matched before the JSON
+# check.
 RECORDING_PATH = re.compile(rf"/api/sheets/(?P<sheet>{ID})/recorders/(?P<recorder>{ID})/recording")
 RECORDING_TYPES = {"audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg"}
 MAX_RECORDING = 50 * 1024 * 1024
+PHOTO_PATH = re.compile(rf"/api/sheets/(?P<sheet>{ID})/cameras/(?P<camera>{ID})/photos")
+PHOTO_TYPES = {"image/jpeg": "jpeg", "image/png": "png", "image/webp": "webp"}
+MAX_PHOTO = 25 * 1024 * 1024
 RANGE_RE = re.compile(
     r"bytes=(\d{0,15})-(\d{0,15})"
 )  # one range; anything else gets the whole file
@@ -536,6 +540,9 @@ def make_handler(
             if method == "POST" and (upload := RECORDING_PATH.fullmatch(path)):
                 self._upload(upload)
                 return
+            if method == "POST" and (upload := PHOTO_PATH.fullmatch(path)):
+                self._photo(upload)
+                return
             table = routes + admin_routes if _is_admin() else routes
             found = [(r, m) for r in table if (m := r[1].fullmatch(path))]
             if not found:
@@ -570,37 +577,72 @@ def make_handler(
                     return
             self._answer(method, path, lambda: fn(match, parse_json(raw) if raw else None))
 
-        def _upload(self, match: re.Match[str]) -> None:
-            """A recording upload: an audio/* body, never JSON (agent ADR 0041)."""
+        def _upload_head(
+            self, types: dict[str, str], limit: int, too_big: str
+        ) -> tuple[str, int] | None:
+            """The checks a non-JSON upload passes before its body is read, in agent ADR 0041's
+            order: 403 Origin, 415 Content-Type, 411 and 400 Content-Length, 413 over the limit.
+            Returns the type's short name and the length, or None once it has answered."""
             origin = self.headers.get("Origin")
             port = cast("tuple[str, int]", self.server.server_address)[1]
             if origin is not None and not origin_ok(
                 origin, self.headers.get("Host") or "", allowed, int(port)
             ):
                 self._json(403, {"error": "forbidden"})
-                return
+                return None
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            ext = RECORDING_TYPES.get(ctype)
-            if ext is None:
-                self._json(
-                    415, {"error": "Content-Type must be audio/mp4, audio/webm or audio/ogg"}
-                )
-                return
+            kind = types.get(ctype)
+            if kind is None:
+                self._json(415, {"error": "Content-Type must be " + _either(list(types))})
+                return None
             length = self.headers.get("Content-Length")
             if length is None:
                 self._json(411, {"error": "Content-Length required"})
-                return
+                return None
             if not CONTENT_LENGTH_RE.fullmatch(length):
                 self._json(400, {"error": "bad Content-Length"})
+                return None
+            if int(length) > limit:
+                self._json(413, {"error": too_big})
+                return None
+            return kind, int(length)
+
+        def _photo(self, match: re.Match[str]) -> None:
+            """A photo upload: an image/* body, never JSON (agent ADR 0058)."""
+            head = self._upload_head(PHOTO_TYPES, MAX_PHOTO, "a photo can be at most 25 MB")
+            if head is None:
                 return
-            if int(length) > MAX_RECORDING:
-                self._json(413, {"error": "a recording can be at most 50 MB"})
+            kind, size = head
+
+            def save() -> tuple[int, object]:
+                photo = spaces.save_photo(
+                    ctx.member,
+                    match["sheet"],
+                    match["camera"],
+                    kind=kind,
+                    body=self.rfile,
+                    length=size,
+                )
+                return 201, {"photo": photo}
+
+            try:
+                self._answer("POST", match[0], save)
+            except TimeoutError:
+                self._json(408, {"error": "request timed out"})
+
+        def _upload(self, match: re.Match[str]) -> None:
+            """A recording upload: an audio/* body, never JSON (agent ADR 0041)."""
+            head = self._upload_head(
+                RECORDING_TYPES, MAX_RECORDING, "a recording can be at most 50 MB"
+            )
+            if head is None:
                 return
+            ext, size = head
             lang = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("lang", [])
             if lang not in (["de"], ["en"]):
                 self._json(400, {"error": "lang must be de or en"})
                 return
-            sheet_id, recorder_id, size = match["sheet"], match["recorder"], int(length)
+            sheet_id, recorder_id = match["sheet"], match["recorder"]
 
             def save() -> tuple[int, object]:
                 state = spaces.save_recording(
@@ -654,7 +696,12 @@ def make_handler(
                     return
                 with open_regular(target) as handle:  # never a link, FIFO or socket (ADR 0038)
                     body = handle.read()
-                self._send(200, "image/png" if target.suffix == ".png" else "image/jpeg", body)
+                ctype = "image/png" if target.suffix == ".png" else "image/jpeg"
+                photo = target.name.startswith("photo-")
+                self._head(
+                    200, ctype, len(body), {"X-Content-Type-Options": "nosniff"} if photo else None
+                )
+                self.wfile.write(body)
             except (StoreError, OSError):
                 self._json(404, {"error": "not found"})
 
@@ -715,6 +762,11 @@ def make_handler(
             self._send(200, ctype, body)
 
     return RequestHandler
+
+
+def _either(names: list[str]) -> str:
+    """ "a, b or c"."""
+    return ", ".join(names[:-1]) + " or " + names[-1]
 
 
 def _stamp_assets(html: bytes, root: Path) -> bytes:

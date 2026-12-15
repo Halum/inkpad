@@ -21,12 +21,13 @@ import tempfile
 import threading
 import time
 import unicodedata
+import warnings
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageOps, PngImagePlugin
 
 from inkpad.render import (
     HEX_RE,
@@ -117,10 +118,27 @@ class Recorder(RecorderSpot):
     recording: NotRequired[Recording]
 
 
+class Photo(TypedDict):
+    """A photo of the writer's notebook answer, as the sheet reply carries it (spec #164)."""
+
+    id: str
+    file: str  # photo-<cameraId>-<photoId>.jpg in the sheet folder
+    uploaded: str
+    w: int
+    h: int
+
+
+class Camera(AudioSpot):
+    """A camera as the sheet maker placed it in cameras.json, with its photos in upload order."""
+
+    photos: list[Photo]
+
+
 class SheetView(Sheet):
     marks: dict[str, list[Json]]
     audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
     recorders: list[Recorder]  # only in replies, read from recorders.json at request time
+    cameras: list[Camera]  # only in replies, read from cameras.json and photos.json (spec #164)
     position: Json | None  # only in replies: { page, y } from position.json (agent ADR 0029)
 
 
@@ -180,6 +198,10 @@ TRANSCRIPT_STATES = ("transcribing", "done", "failed")
 RECORDING_CHUNK = 64 * 1024
 DAMAGED_TRANSCRIPT = "the transcript is damaged"
 AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
+PHOTO_RE = re.compile(r"photo-([0-9a-f]{12})-([0-9a-f]{12})\.jpg")
+MAX_PHOTOS = 5  # per camera
+PHOTO_SIDE = 2400  # px: the long side of a stored photo, at most
+PHOTO_QUALITY = 85
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
 MAX_POINTS_PER_STROKE = 5000
@@ -581,6 +603,7 @@ class Store:
             "marks": self._load_marks(sheet),
             "audio": self._load_audio(sheet),
             "recorders": [self._recorder_view(sheet["id"], r) for r in self._load_recorders(sheet)],
+            "cameras": self._cameras(sheet),
             "position": self._load_position(sheet),
         }
 
@@ -644,6 +667,53 @@ class Store:
 
         return self._load_placed(sheet, "recorders.json", with_lang)
 
+    def _cameras(self, sheet: Sheet) -> list[Camera]:
+        """The sheet's placed cameras, each with its listed photos in upload order."""
+        photos = self._photos(sheet["id"])
+        return [
+            {**spot, "photos": [p for cam, p in photos if cam == spot["id"]]}
+            for spot in self._load_placed(sheet, "cameras.json", lambda _raw, spot: spot)
+        ]
+
+    def _camera(self, sheet_id: str, camera_id: str) -> Camera:
+        """A camera still placed in the sheet's cameras.json, with its photos; the lock is held."""
+        sheet = self._read_sheet(sheet_id)
+        found = next((c for c in self._cameras(sheet) if c["id"] == camera_id), None)
+        if found is None:
+            raise NotFoundError("not found")
+        return found
+
+    def _photo_records(self, sheet_id: str) -> list[Json]:
+        """photos.json's items as written (only the server writes it); malformed means none."""
+        path = self.sheets / sheet_id / "photos.json"
+        try:
+            data = parse_json(read_regular(path))
+        except FileNotFoundError:
+            return []
+        except (OSError, InvalidError) as exc:
+            self._warn_malformed(path, str(exc))
+            return []
+        items = data.get("items") if isinstance(data, dict) else None
+        return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+    def _photos(self, sheet_id: str) -> list[tuple[str, Photo]]:
+        """(camera id, photo) for each record whose JPEG is on disk as a regular file: a record
+        without its file, or a file without a record, is not listed (spec #164, review S1)."""
+        folder = self.sheets / sheet_id
+        found: list[tuple[str, Photo]] = []
+        for r in self._photo_records(sheet_id):
+            cam, pid, uploaded, w, h = (r.get(k) for k in ("camera", "id", "uploaded", "w", "h"))
+            if not (_hex_id(cam) and _hex_id(pid) and isinstance(uploaded, str)):
+                continue
+            if not (type(w) is int and type(h) is int and w > 0 and h > 0):
+                continue
+            name = f"photo-{cam}-{pid}.jpg"
+            if regular(folder / name):
+                found.append(
+                    (str(cam), {"id": str(pid), "file": name, "uploaded": uploaded, "w": w, "h": h})
+                )
+        return found
+
     def _recorder_view(self, sheet_id: str, spot: RecorderSpot) -> Recorder:
         """A recorder with its recording's state; a recording without a readable transcript
         reads as failed (spec #113)."""
@@ -692,18 +762,7 @@ class Store:
                 self._room(size=length)
             tmp = folder / f".tmp-{secrets.token_hex(6)}"
             try:
-                with open(tmp, "xb") as out:  # noqa: PTH123  # exclusive: never through a link
-                    left, head = length, b""
-                    while left > 0:
-                        chunk = body.read(min(RECORDING_CHUNK, left))
-                        if not chunk:
-                            raise InvalidError("the recording was cut short")
-                        if len(head) < 12:
-                            head += chunk[: 12 - len(head)]
-                        out.write(chunk)
-                        left -= len(chunk)
-                    out.flush()
-                    os.fsync(out.fileno())
+                head = _receive(body, length, tmp, "the recording was cut short")
                 if sniff_recording(head) != ext:
                     raise UnsupportedError("the body is not audio/mp4, audio/webm or audio/ogg")
                 with self._lock:
@@ -715,6 +774,51 @@ class Store:
             finally:
                 tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
         return record
+
+    def save_photo(
+        self, sheet_id: str, camera_id: str, *, kind: str, body: io.BufferedIOBase, length: int
+    ) -> tuple[Photo, list[Photo]]:
+        """Take an uploaded picture of `length` bytes (agent ADR 0058): streamed to a dotfile,
+        checked by its first bytes against `kind` (UnsupportedError), decoded by Pillow
+        (InvalidError when it cannot be or is over MAX_PIXELS), turned upright, scaled to at most
+        PHOTO_SIDE and written as a fresh JPEG without metadata, then listed in photos.json.
+        Returns the photo and the camera's photos. A full camera (ConflictError) is refused
+        before the body and again under the lock at the rename."""
+        _check_id(camera_id)
+        folder = self._sheet_dir(sheet_id)
+        with self.filling:  # one upload and one decode into this space at a time (review S4)
+            with self._lock:
+                _room_on(self._camera(sheet_id, camera_id))
+                self._room(size=length)
+            tmp = folder / f".tmp-{secrets.token_hex(6)}"
+            jpg = folder / f".tmp-{secrets.token_hex(6)}"
+            try:
+                head = _receive(body, length, tmp, "the photo was cut short")
+                if sniff_photo(head) != kind:
+                    raise UnsupportedError("the body is not image/jpeg, image/png or image/webp")
+                w, h = _photo_jpeg(tmp, jpg)
+                with self._lock:
+                    camera = self._camera(sheet_id, camera_id)  # it may have gone meanwhile
+                    _room_on(camera)
+                    photo: Photo = {
+                        "id": _new_id(),
+                        "file": "",
+                        "uploaded": _now(),
+                        "w": w,
+                        "h": h,
+                    }
+                    photo["file"] = f"photo-{camera_id}-{photo['id']}.jpg"
+                    jpg.replace(folder / photo["file"])
+                    record = {
+                        "camera": camera_id,
+                        **{k: photo[k] for k in ("id", "uploaded", "w", "h")},
+                    }
+                    items = [*self._photo_records(sheet_id), record]
+                    _atomic_write(folder / "photos.json", _dump({"items": items}))
+            finally:
+                tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
+                jpg.unlink(missing_ok=True)
+        return photo, [*camera["photos"], photo]
 
     def pending_transcript(
         self, sheet_id: str, recorder_id: str, recorded: str
@@ -1353,8 +1457,9 @@ class Store:
             return True
 
     def public_file(self, sheet_id: str, filename: str) -> Path:
-        """A public sheet's background or audio file; a recording is only ever its owner's."""
-        if RECORDING_RE.fullmatch(filename):
+        """A public sheet's background or audio file; a recording or a photo is only ever its
+        owner's."""
+        if RECORDING_RE.fullmatch(filename) or PHOTO_RE.fullmatch(filename):
             raise NotFoundError("not found")
         with self._lock:
             self._public_sheet(sheet_id)
@@ -1806,6 +1911,8 @@ class Store:
         """A sheet's background, audio file or recording, by its name."""
         if filename.startswith("recording-"):
             return self.recording_path(sheet_id, filename)
+        if filename.startswith("photo-"):
+            return self.photo_path(sheet_id, filename)
         if filename.startswith("audio-"):
             return self.audio_path(sheet_id, filename)
         return self.background_path(sheet_id, filename)
@@ -1828,6 +1935,17 @@ class Store:
         if _recording_name(folder, match[1]) != filename:
             raise NotFoundError("not found")
         return folder / filename
+
+    def photo_path(self, sheet_id: str, filename: str) -> Path:
+        """A photo listed for a camera still placed (photos.json and cameras.json)."""
+        match = PHOTO_RE.fullmatch(filename)
+        if match is None:
+            raise NotFoundError("not found")
+        with self._lock:
+            camera = self._camera(sheet_id, match[1])
+        if filename not in {p["file"] for p in camera["photos"]}:
+            raise NotFoundError("not found")
+        return self.sheets / sheet_id / filename
 
     # -- inbox import -------------------------------------------------------
 
@@ -2666,6 +2784,65 @@ def sniff_recording(head: bytes) -> str | None:
     if head[:4] == b"OggS":
         return "ogg"
     return None
+
+
+def sniff_photo(head: bytes) -> str | None:
+    """The picture type the first bytes show: jpeg, png or webp (review B3)."""
+    if head[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if head[:8] == PNG_SIGNATURE:
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _room_on(camera: Camera) -> None:
+    if len(camera["photos"]) >= MAX_PHOTOS:
+        raise ConflictError(f"This camera already holds {MAX_PHOTOS} photos: delete one first.")
+
+
+def _receive(body: io.BufferedIOBase, length: int, tmp: Path, short: str) -> bytes:
+    """Stream `length` bytes of an upload to a new dotfile; return its first 12 bytes."""
+    with open(tmp, "xb") as out:  # noqa: PTH123  # exclusive: never through a link
+        left, head = length, b""
+        while left > 0:
+            chunk = body.read(min(RECORDING_CHUNK, left))
+            if not chunk:
+                raise InvalidError(short)
+            if len(head) < 12:
+                head += chunk[: 12 - len(head)]
+            out.write(chunk)
+            left -= len(chunk)
+        out.flush()
+        os.fsync(out.fileno())
+    return head
+
+
+def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
+    """Decode an uploaded picture and write it upright, at most PHOTO_SIDE on its long side, as a
+    JPEG with no EXIF, GPS, XMP or ICC data (review S4); its size."""
+    unreadable = "the photo could not be read"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(src) as im:
+                if im.width * im.height > MAX_PIXELS:  # checked before a pixel is decoded
+                    raise InvalidError(f"a photo can have at most {MAX_PIXELS} pixels")
+                if im.format == "JPEG":
+                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))  # a big JPEG decodes smaller
+                pic = ImageOps.exif_transpose(im)
+        alpha = "A" in pic.mode or "transparency" in pic.info
+        pic = pic.convert("RGBA" if alpha else "RGB")
+        pic.thumbnail((PHOTO_SIDE, PHOTO_SIDE))  # never scales up
+        if alpha:
+            flat = Image.new("RGB", pic.size, "white")
+            flat.paste(pic, mask=pic.getchannel("A"))
+            pic = flat
+        pic.save(out, "JPEG", quality=PHOTO_QUALITY)  # no exif, icc_profile or xmp passed
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
+        raise InvalidError(unreadable) from exc
+    return pic.size
 
 
 def _recording_files(recorder_id: str) -> list[str]:
