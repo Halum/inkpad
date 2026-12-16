@@ -56,6 +56,7 @@ class PublicTree(NamedTuple):
 class Page(TypedDict):
     id: str
     background: str | None  # sheet.json from before the server PNG may also hold pngStale
+    photo: NotRequired[bool]  # its background holds a photo, the writer's own (agent ADR 0061)
 
 
 class Sheet(TypedDict):
@@ -1303,10 +1304,14 @@ class Store:
         return folders, parents, public
 
     def _public_sheet(self, sheet_id: str) -> Sheet:
-        """A sheet that is public now: flagged itself or in a public folder; else not found."""
-        sheet = self._read_sheet(sheet_id)
+        """A sheet that is public now: flagged itself or in a public folder; else not found. It
+        comes without its photo pages, the writer's own (agent ADR 0061), so nothing placed on
+        them is listed either; a sheet with nothing else is not found."""
+        sheet = _without_photo_pages(self._read_sheet(sheet_id))
         _, _, public = self._public_scope()
         if sheet.get("public") is not True and self._folder_of(sheet, public) is None:
+            raise NotFoundError("not found")
+        if not sheet["pages"]:
             raise NotFoundError("not found")
         return sheet
 
@@ -1319,7 +1324,9 @@ class Store:
             _, order = self._clean_order()
             inside: dict[str, list[Json]] = {f: [] for f in public}
             alone: list[Json] = []
-            for sheet in self._each_sheet():
+            for sheet in map(_without_photo_pages, self._each_sheet()):
+                if not sheet["pages"]:
+                    continue
                 row = {
                     "id": sheet["id"],
                     "name": sheet["name"],
@@ -1501,7 +1508,9 @@ class Store:
         if RECORDING_RE.fullmatch(filename) or PHOTO_RE.fullmatch(filename):
             raise NotFoundError("not found")
         with self._lock:
-            self._public_sheet(sheet_id)
+            sheet = self._public_sheet(sheet_id)
+        if BG_RE.fullmatch(filename) and all(p["background"] != filename for p in sheet["pages"]):
+            raise NotFoundError("not found")  # a photo page's background is the owner's only
         return self.media_path(sheet_id, filename)
 
     # -- order.json (agent ADR 0028) ----------------------------------------
@@ -1718,14 +1727,15 @@ class Store:
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             drawn = self._draw_changes(sheet, ops)
-            for op, png in zip(ops, drawn, strict=True):
+            for op, (image, photo) in zip(ops, drawn, strict=True):
                 match op["op"]:
                     case "add_page":
                         page = self._insert_page(sheet, op.get("after"))
-                        if "layout" in op:
-                            self._set_background(sheet, page, png)
+                        if image is not None:
+                            self._set_background(sheet, page, image, photo=photo)
                     case "set_background" | "draw_on" | "recolor":
-                        self._set_background(sheet, self._find_page(sheet, op["page"])[1], png)
+                        page = self._find_page(sheet, op["page"])[1]
+                        self._set_background(sheet, page, image, photo=photo)
                     case _:
                         self._remove_page(sheet, op["page"])
             return len(ops)
@@ -1737,10 +1747,13 @@ class Store:
         except QuotaError as exc:
             raise InvalidError(str(exc)) from exc
 
-    def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[bytes]:
-        """The new background PNG of every op that makes one (empty bytes for the others)."""
+    def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[tuple[bytes | None, bool]]:
+        """Each op's new background, encoded, and whether it holds a photo (None for an op that
+        makes none). Image sources are read first, as this file found them (agent ADR 0061)."""
         working: dict[str, Image.Image] = {}  # page id -> its background as the ops so far leave it
+        photo = {p["id"]: p.get("photo") is True for p in sheet["pages"]}  # the same, for the mark
         size = (PAGE_W, PAGE_H)
+        pictures = self._image_sources(sheet, ops)
 
         def current(page_id: str) -> Image.Image | None:
             if page_id not in working:
@@ -1754,18 +1767,34 @@ class Store:
                     return None
             return working[page_id]
 
-        drawn = []
+        def carries(layout: list[Json]) -> bool:
+            return any(i["kind"] == "image" and pictures[_source_key(i)][1] for i in layout)
+
+        def encode(page_id: str) -> tuple[bytes | None, bool]:
+            return _encode(working[page_id], photo=photo[page_id]), photo[page_id]
+
+        drawn: list[tuple[bytes | None, bool]] = []
         for op in ops:
             kind = op["op"]
+            layout = [
+                i | {"picture": pictures[_source_key(i)][0]} if i["kind"] == "image" else i
+                for i in op.get("layout", [])
+            ]
             if kind == "add_page":
-                drawn.append(_png(draw_layout(size, op["layout"])) if "layout" in op else b"")
+                if "layout" in op:
+                    marked = carries(layout)
+                    drawn.append((_encode(draw_layout(size, layout), photo=marked), marked))
+                else:
+                    drawn.append((None, False))
             elif kind == "set_background":
-                working[op["page"]] = draw_layout(size, op["layout"])
-                drawn.append(_png(working[op["page"]]))
+                working[op["page"]] = draw_layout(size, layout)
+                photo[op["page"]] = carries(layout)
+                drawn.append(encode(op["page"]))
             elif kind == "draw_on":
                 base = current(op["page"]) or Image.new("RGB", size, "white")
-                working[op["page"]] = draw_layout(size, op["layout"], base)
-                drawn.append(_png(working[op["page"]]))
+                working[op["page"]] = draw_layout(size, layout, base)
+                photo[op["page"]] = photo[op["page"]] or carries(layout)
+                drawn.append(encode(op["page"]))
             elif kind == "recolor":
                 image = current(op["page"])
                 if image is None:
@@ -1774,26 +1803,95 @@ class Store:
                 if not recolor(image, op["boxes"], op["from"], op["to"]):
                     raise _fail("nothing to recolor: no pixel in the boxes has that colour")
                 working[op["page"]] = image
-                drawn.append(_png(image))
+                drawn.append(encode(op["page"]))
             else:
-                drawn.append(b"")
+                drawn.append((None, False))
         return drawn
 
-    def _set_background(self, sheet: Sheet, page: Page, png: bytes) -> None:
-        """Make the PNG the page's background; the replaced file goes to the trash.
+    def _image_sources(self, sheet: Sheet, ops: list[Json]) -> dict[str, tuple[Image.Image, bool]]:
+        """Every image item's source, cropped, and whether it carries a photo: each read once,
+        before any op applies, so a file never reads its own half-made result; a source that
+        is not there, or a crop outside it, fails the file. The lock is held."""
+        found: dict[str, tuple[Image.Image, bool]] = {}
+        whole: dict[str, tuple[Image.Image, bool]] = {}
+        cameras = None
+        for op in ops:
+            for item in op.get("layout", []):
+                if item["kind"] != "image" or _source_key(item) in found:
+                    continue
+                source = item["source"]
+                base = json.dumps(source, sort_keys=True)
+                if base not in whole:
+                    if "page" in source:
+                        page = self._find_page(sheet, source["page"])[1]
+                        whole[base] = (
+                            self._shown_background(sheet, page),
+                            page.get("photo") is True,
+                        )
+                    else:
+                        if cameras is None:
+                            cameras = self._cameras(sheet)
+                        whole[base] = (self._photo_picture(sheet, cameras, source), True)
+                picture, marked = whole[base]
+                crop = item["crop"]
+                if crop is not None:
+                    x, y, w, h = crop
+                    if x + w > picture.width or y + h > picture.height:
+                        raise _fail("crop is outside the source")
+                    box = (round(x), round(y), round(x + w), round(y + h))
+                    if box[2] <= box[0] or box[3] <= box[1]:
+                        raise _fail("crop is smaller than one pixel")
+                    picture = picture.crop(box)
+                found[_source_key(item)] = (picture, marked)
+        return found
+
+    def _shown_background(self, sheet: Sheet, page: Page) -> Image.Image:
+        """A page's background as the page shows it, 1240 x 1754 (white when it has none)."""
+        size = (PAGE_W, PAGE_H)
+        name = page["background"]
+        if not name:
+            return fit_background(size, None)
+        try:
+            with open_regular(self._sheet_dir(sheet["id"]) / name) as handle:
+                return fit_background(size, handle)
+        except (FileNotFoundError, NotRegularError):
+            return fit_background(size, None)
+
+    def _photo_picture(self, sheet: Sheet, cameras: list[Camera], source: Json) -> Image.Image:
+        """A listed photo of a camera placed on a page of this sheet, decoded like an upload."""
+        camera = next((c for c in cameras if c["id"] == source["camera"]), None)
+        if camera is None:
+            raise _fail("an image's camera is not a camera on a page of this sheet")
+        listed = next((p for p in camera["photos"] if p["id"] == source["photo"]), None)
+        if listed is None:
+            raise _fail("an image's photo is not a photo of that camera")
+        try:
+            return _decode_picture(self._sheet_dir(sheet["id"]) / listed["file"])
+        except InvalidError as exc:
+            raise _fail(f"photo {listed['id']}: {exc}") from exc
+
+    def _set_background(
+        self, sheet: Sheet, page: Page, image: bytes | None, *, photo: bool = False
+    ) -> None:
+        """Make the picture the page's background (JPEG when it holds a photo, else PNG); the
+        replaced file goes to the trash.
 
         Every background gets a new name, so a device that shows the page sees the list change
         and loads the new picture (a reused name would change nothing it can notice).
         """
         sheet_id, folder = sheet["id"], self._sheet_dir(sheet["id"])
-        name = f"bg-{_new_id()}.png"
+        name = f"bg-{_new_id()}.{'jpg' if photo else 'png'}"
         old = page["background"]
         if isinstance(old, str) and BG_RE.fullmatch(old) and os.path.lexists(folder / old):
             dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page['id']}-background"
             dest.mkdir()
             (folder / old).replace(dest / old)  # moved as it is: a link is never followed
-        _atomic_write(folder / name, png)
+        _atomic_write(folder / name, image or b"")
         page["background"] = name
+        if photo:
+            page["photo"] = True
+        else:
+            page.pop("photo", None)
         sheet["updated"] = _now()
         self._write_sheet(sheet)
         self._dirty[(sheet_id, page["id"])] = None  # the page PNG shows the new background
@@ -2654,6 +2752,7 @@ MAX_BOXES = 50
 MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
+MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
 
 
 def _is_int(value: object) -> TypeGuard[int]:
@@ -2720,7 +2819,46 @@ def _layout_item(item: object) -> Json:
             "color": color,
             "fill": item.get("fill") is True,
         }
-    raise _fail("a layout item is a text, line or rect")
+    if kind == "image":
+        return _image_item(item)
+    raise _fail("a layout item is a text, line, rect or image")
+
+
+def _image_item(item: Json) -> Json:
+    """An image item's shape (agent ADR 0061); its source is looked up when the file is applied."""
+    source = item.get("source")
+    if isinstance(source, dict) and source.keys() == {"photo", "camera"}:
+        if not (_hex_id(source["photo"]) and _hex_id(source["camera"])):
+            raise _fail("an image's photo and camera must be ids")
+        clean: Json = {"photo": source["photo"], "camera": source["camera"]}
+    elif isinstance(source, dict) and source.keys() == {"page"} and _hex_id(source["page"]):
+        clean = {"page": source["page"]}
+    else:
+        raise _fail('an image source is {"photo", "camera"} or {"page"}')
+    x, y = _coord(item.get("x"), PAGE_W), _coord(item.get("y"), PAGE_H)
+    w, h = _coord(item.get("w"), PAGE_W), _coord(item.get("h"), PAGE_H)
+    if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
+        raise _fail("an image box must lie inside the page")
+    crop = item.get("crop")
+    if crop is not None:
+        if not (isinstance(crop, list) and len(crop) == 4 and all(_is_number(c) for c in crop)):
+            raise _fail("crop must be [x, y, w, h] in source pixels")
+        if crop[0] < 0 or crop[1] < 0 or crop[2] <= 0 or crop[3] <= 0:
+            raise _fail("crop is outside the source")
+        crop = [float(c) for c in crop]
+    fit = item.get("fit", "contain")
+    if fit not in ("contain", "cover"):
+        raise _fail("fit must be contain or cover")
+    return {
+        "kind": "image",
+        "source": clean,
+        "x": x,
+        "y": y,
+        "w": w,
+        "h": h,
+        "crop": crop,
+        "fit": fit,
+    }
 
 
 def _layout(value: object) -> list[Json]:
@@ -2729,10 +2867,24 @@ def _layout(value: object) -> list[Json]:
     return [_layout_item(i) for i in value]
 
 
-def _png(image: Image.Image) -> bytes:
+def _without_photo_pages(sheet: Sheet) -> Sheet:
+    """The sheet as other members may see it: its photo pages left out (agent ADR 0061)."""
+    return {**sheet, "pages": [p for p in sheet["pages"] if p.get("photo") is not True]}
+
+
+def _encode(image: Image.Image, *, photo: bool) -> bytes:
+    """A drawn background as JPEG when it holds a photo (review N2), else PNG."""
     out = io.BytesIO()
-    image.save(out, "PNG")
+    if photo:
+        image.save(out, "JPEG", quality=PHOTO_QUALITY)
+    else:
+        image.save(out, "PNG")
     return out.getvalue()
+
+
+def _source_key(item: Json) -> str:
+    """An image item's source and crop as one key: each is read and cut once per file."""
+    return json.dumps([item["source"], item["crop"]], sort_keys=True)
 
 
 def _recolor_op(op: Json, known: Callable[[object], bool]) -> Json:
@@ -2786,6 +2938,7 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
 
     checked: list[Json] = []
     recolored = 0.0
+    images = 0
     for op in ops:
         if not isinstance(op, dict):
             raise _fail("an op must be an object")
@@ -2818,6 +2971,15 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
             item = {"op": kind, "page": page}
         else:
             raise _fail("unknown op")
+        for layout_item in item.get("layout", []):
+            if layout_item["kind"] != "image":
+                continue
+            images += 1
+            if images > MAX_IMAGES:
+                raise _fail(f"at most {MAX_IMAGES} image items per file")
+            source_page = layout_item["source"].get("page")
+            if source_page is not None and source_page not in page_ids:  # as before this file
+                raise _fail("an image's page is not a page of this sheet")
         checked.append(item)
     return checked
 
@@ -2871,19 +3033,28 @@ def _receive(body: io.BufferedIOBase, length: int, tmp: Path, short: str) -> byt
     return head
 
 
-def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
-    """Decode an uploaded picture and write it upright, at most PHOTO_SIDE on its long side, as a
-    JPEG with no EXIF, GPS, XMP or ICC data (review S4); its size."""
-    unreadable = "the photo could not be read"
+def _decode_picture(src: Path) -> Image.Image:
+    """A picture decoded safely, upright: its size is checked against MAX_PIXELS before a pixel
+    is decoded and a big JPEG decodes smaller (review S4). InvalidError when it cannot be read."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(src) as im:
-                if im.width * im.height > MAX_PIXELS:  # checked before a pixel is decoded
+                if im.width * im.height > MAX_PIXELS:
                     raise InvalidError(f"a photo can have at most {MAX_PIXELS} pixels")
                 if im.format == "JPEG":
-                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))  # a big JPEG decodes smaller
-                pic = ImageOps.exif_transpose(im)
+                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
+                return ImageOps.exif_transpose(im)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
+        raise InvalidError("the photo could not be read") from exc
+
+
+def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
+    """Decode an uploaded picture and write it upright, at most PHOTO_SIDE on its long side, as a
+    JPEG with no EXIF, GPS, XMP or ICC data (review S4); its size."""
+    unreadable = "the photo could not be read"
+    pic = _decode_picture(src)
+    try:
         alpha = "A" in pic.mode or "transparency" in pic.info
         pic = pic.convert("RGBA" if alpha else "RGB")
         pic.thumbnail((PHOTO_SIDE, PHOTO_SIDE))  # never scales up
