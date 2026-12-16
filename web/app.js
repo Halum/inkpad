@@ -75,6 +75,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
+ * @property {number} cameraNews how many camera messages came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
@@ -1283,10 +1284,52 @@ async function photoJpeg(file) {
   }
 }
 
+const MAX_PHOTOS = 5; // per camera (the server refuses a sixth)
+const FULL_TEXT = MAX_PHOTOS + " photos is the most a camera holds. Delete one to add another.";
+
+/**
+ * One photo full size in a modal dialog: Close (or Escape) and Delete photo, which asks first. `gone` runs once the photo
+ * is deleted (or turns out to be already), `closed` whenever the viewer closes. Returns what closes it.
+ * @param {string} name @param {string} src @param {string} path the photo's DELETE address
+ * @param {() => void} gone @param {() => void} closed @returns {() => void}
+ */
+function viewPhoto(name, src, path, gone, closed) {
+  const problem = h("p", { role: "alert" });
+  const close = h("button", { type: "button" }, "Close");
+  const del = h("button", { type: "button", class: "danger" }, "Delete photo");
+  const dialog = h("dialog", { class: "viewer", "aria-label": name, "aria-modal": "true" }, h("img", { src, alt: name }), problem, h("div", { class: "actions" }, del, close));
+  close.addEventListener("click", () => dialog.close());
+  del.addEventListener("click", async () => {
+    if (!confirm("Delete this photo? It moves to the trash folder.")) return;
+    del.disabled = true;
+    problem.textContent = "";
+    try {
+      await api("DELETE", path);
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status !== 404) { // 404: another device deleted it first
+        del.disabled = false;
+        problem.textContent = "Not deleted: " + (status ? "the server answered " + status : "no connection");
+        return;
+      }
+    }
+    gone();
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    closed();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
+  return () => dialog.close();
+}
+
 /**
  * One camera's panel at (x, y) in page units, an .audio-bar like the recorder (so the page treats it as a control): the
  * label, Add photo (a hidden file input with no capture attribute, so iPad and Android offer camera and library), a
- * note for "Uploading…" or the last problem, and the thumbnails in upload order. Text only through textContent.
+ * note for "Uploading…", the last problem or a full camera (Add photo is hidden then), and the thumbnails in upload order,
+ * each opening the viewer. Text only through textContent.
  * @param {Session} s @param {PageState} p @param {CameraItem} item
  */
 function buildCamera(s, p, item) {
@@ -1297,12 +1340,17 @@ function buildCamera(s, p, item) {
   let problem = null;
   let queue = Promise.resolve();
   let dropped = false;
+  /** @type {{ id: string, close: () => void } | null} the photo open in the viewer */
+  let viewing = null;
   const input = h("input", { type: "file", accept: "image/*", hidden: "" });
   const add = h("button", { type: "button", class: "add-photo" }, "Add photo");
   const note = h("span", { class: "note", "aria-live": "polite" });
   const thumbs = h("div", { class: "thumbs" });
   /** @type {Map<string, HTMLButtonElement>} */
   const shown = new Map();
+  /** @type {Set<string>} every photo id this panel has shown */
+  const seen = new Set();
+  let listed = ""; // the photo ids at the last render
   const panel = h("div", { class: "audio-bar camera" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Camera", style: "--x:" + item.x + ";--y:" + item.y });
   if (item.label) panel.append(h("span", { class: "label" }, item.label)); // textContent, never markup
   panel.append(h("div", { class: "row" }, add, note), thumbs, input);
@@ -1310,20 +1358,46 @@ function buildCamera(s, p, item) {
 
   const render = () => {
     const photos = now().photos;
-    note.textContent = sending ? "Uploading…" : problem ?? "";
-    note.classList.toggle("failed", !sending && problem !== null);
+    const full = photos.length >= MAX_PHOTOS;
+    const ids = photos.map((ph) => ph.id).join();
+    if (ids !== listed) problem = null; // it was about the photos as they were
+    listed = ids;
+    for (const ph of photos) seen.add(ph.id);
+    note.textContent = sending ? "Uploading…" : full ? FULL_TEXT : problem ?? "";
+    note.classList.toggle("failed", !sending && !full && problem !== null);
     for (const key of shown.keys()) if (!photos.some((ph) => ph.id === key)) shown.delete(key);
     thumbs.replaceChildren(...photos.map((ph, i) => {
       const name = "Photo " + (i + 1) + " of " + photos.length + (item.label ? ", " + item.label : "");
       let b = shown.get(ph.id);
       if (!b) {
         b = h("button", { type: "button", class: "thumb" }, h("img", { src: "/files/" + p.sheetId + "/" + ph.file, alt: "" }));
+        b.addEventListener("click", () => open(ph));
         shown.set(ph.id, b);
       }
       b.setAttribute("aria-label", name);
       b.title = name;
       return b;
     }));
+    if (full && document.activeElement === add) shown.get(photos[photos.length - 1]?.id ?? "")?.focus(); // not lost with the button
+    add.classList.toggle("hidden", full);
+    if (viewing && !photos.some((ph) => ph.id === viewing?.id)) viewing.close(); // deleted, here or on another device
+  };
+
+  /** @param {PhotoItem} ph */
+  const open = (ph) => {
+    if (viewing) return;
+    const gone = () => {
+      const cam = now();
+      cam.photos = cam.photos.filter((other) => other.id !== ph.id);
+      if (!dropped) render();
+    };
+    const closed = () => {
+      viewing = null;
+      const thumb = shown.get(ph.id);
+      (thumb ?? add).focus(); // Safari does not focus a tapped button, so the dialog cannot give it back by itself
+    };
+    const close = viewPhoto(shown.get(ph.id)?.getAttribute("aria-label") ?? "Photo", "/files/" + p.sheetId + "/" + ph.file, "/api/sheets/" + p.sheetId + "/cameras/" + id + "/photos/" + ph.id, gone, closed);
+    viewing = { id: ph.id, close };
   };
 
   /** @param {File} file */
@@ -1347,7 +1421,7 @@ function buildCamera(s, p, item) {
       const got = reply ? /** @type {{ error?: unknown, photo?: PhotoItem }} */ (await reply.json().catch(() => ({}))) : {};
       if (reply?.ok && got.photo) {
         const photo = got.photo;
-        if (!now().photos.some((ph) => ph.id === photo.id)) now().photos.push(photo); // the socket may have said it first
+        if (!seen.has(photo.id)) now().photos.push(photo); // the socket may have said it first, and its delete too
         problem = null;
       } else {
         const reason = reply === null ? "no connection" : typeof got.error === "string" ? got.error : "the server answered " + reply.status;
@@ -1372,6 +1446,7 @@ function buildCamera(s, p, item) {
   s.cameraPanels.set(id, render);
   p.recorders.push(() => {
     dropped = true;
+    viewing?.close();
     if (s.cameraPanels.get(id) === render) s.cameraPanels.delete(id);
   });
   render();
@@ -1382,8 +1457,19 @@ function buildCamera(s, p, item) {
 function onCamera(s, msg) {
   const item = s.cameras.find((c) => c.id === msg.id);
   if (!item) return;
+  s.cameraNews++;
   item.photos = msg.photos;
   s.cameraPanels.get(msg.id)?.();
+}
+
+/** Read the cameras' photos again after a socket open: messages sent while this device was away are lost. @param {Session} s */
+async function rereadCameras(s) {
+  if (!s.cameras.length) return;
+  const before = s.cameraNews;
+  const reply = /** @type {SheetReply | null} */ (await api("GET", "/api/sheets/" + s.id).catch(() => null)); // the next open tries again
+  if (!reply || current !== s) return;
+  if (s.cameraNews !== before) return rereadCameras(s); // a message came meanwhile: this reply may be the older one
+  for (const cam of reply.cameras ?? []) onCamera(s, cam);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2922,6 +3008,7 @@ function liveSocket(s) {
       if (p.canvas) fetchInk(s, p);
       else p.loaded = false; // read again when it is next shown
     }
+    void rereadCameras(s);
     const waiting = queueOf(s.id).size;
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
@@ -3043,7 +3130,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], cameraNews: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };

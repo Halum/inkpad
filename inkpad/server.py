@@ -218,7 +218,7 @@ def make_handler(
         route(
             "DELETE",
             f"/api/folders/(?P<folder>{ID})",
-            lambda m, b: (200, _folder_deleted(m["folder"])),
+            lambda m, b: (200, _deleted(own().delete_folder, m["folder"])),
         ),
         route(
             "PUT",
@@ -296,7 +296,11 @@ def make_handler(
             lambda m, b: (200, own().rename_sheet(m["sheet"], _obj(b).get("name"))),
             wants_body=True,
         ),
-        route("DELETE", f"/api/sheets/(?P<sheet>{ID})", lambda m, b: (200, _deleted(m["sheet"]))),
+        route(
+            "DELETE",
+            f"/api/sheets/(?P<sheet>{ID})",
+            lambda m, b: (200, _deleted(own().delete_sheet, m["sheet"])),
+        ),
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/pages",
@@ -309,6 +313,14 @@ def make_handler(
             "DELETE",
             f"/api/sheets/(?P<sheet>{ID})/pages/(?P<page>{ID})",
             lambda m, b: (200, own().delete_page(m["sheet"], m["page"])),
+        ),
+        route(
+            "DELETE",
+            f"{PHOTO_PATH.pattern}/(?P<photo>{ID})",
+            lambda m, b: (
+                200,
+                _deleted(spaces.delete_photo, ctx.member, m["sheet"], m["camera"], m["photo"]),
+            ),
         ),
         route(
             "GET",
@@ -418,12 +430,8 @@ def make_handler(
     def _folder_created(fields: dict[str, Any]) -> Folder:
         return own().create_folder(fields.get("name"), parent=fields.get("parent"))
 
-    def _folder_deleted(folder_id: str) -> dict[str, bool]:
-        own().delete_folder(folder_id)
-        return {"ok": True}
-
-    def _deleted(sheet_id: str) -> dict[str, bool]:
-        own().delete_sheet(sheet_id)
+    def _deleted(delete: Callable[..., None], *ids: str) -> dict[str, bool]:
+        delete(*ids)
         return {"ok": True}
 
     class RequestHandler(BaseHTTPRequestHandler):

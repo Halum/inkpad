@@ -697,6 +697,13 @@ class Store:
         items = data.get("items") if isinstance(data, dict) else None
         return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
+    def _split_records(
+        self, sheet_id: str, going: Callable[[Json], bool]
+    ) -> tuple[list[Json], list[Json]]:
+        """photos.json's records that go to the trash, and the ones that stay."""
+        records = self._photo_records(sheet_id)
+        return [r for r in records if going(r)], [r for r in records if not going(r)]
+
     def _photos(self, sheet_id: str) -> list[tuple[str, Photo]]:
         """(camera id, photo) for each record whose JPEG is on disk as a regular file: a record
         without its file, or a file without a record, is not listed (spec #164, review S1)."""
@@ -778,13 +785,13 @@ class Store:
 
     def save_photo(
         self, sheet_id: str, camera_id: str, *, kind: str, body: io.BufferedIOBase, length: int
-    ) -> tuple[Photo, list[Photo]]:
+    ) -> Photo:
         """Take an uploaded picture of `length` bytes (agent ADR 0058): streamed to a dotfile,
         checked by its first bytes against `kind` (UnsupportedError), decoded by Pillow
         (InvalidError when it cannot be or is over MAX_PIXELS), turned upright, scaled to at most
         PHOTO_SIDE and written as a fresh JPEG without metadata, then listed in photos.json.
-        Returns the photo and the camera's photos. A full camera (ConflictError) is refused
-        before the body and again under the lock at the rename."""
+        A full camera (ConflictError) is refused before the body and again under the lock at the
+        rename."""
         _check_id(camera_id)
         folder = self._sheet_dir(sheet_id)
         with self.filling:  # one upload and one decode into this space at a time (review S4)
@@ -799,8 +806,7 @@ class Store:
                     raise UnsupportedError("the body is not image/jpeg, image/png or image/webp")
                 w, h = _photo_jpeg(tmp, jpg)
                 with self._lock:
-                    camera = self._camera(sheet_id, camera_id)  # it may have gone meanwhile
-                    _room_on(camera)
+                    _room_on(self._camera(sheet_id, camera_id))  # it may have gone meanwhile
                     pid = _new_id()
                     photo: Photo = {
                         "id": pid,
@@ -819,7 +825,30 @@ class Store:
             finally:
                 tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
                 jpg.unlink(missing_ok=True)
-        return photo, [*camera["photos"], photo]
+        return photo
+
+    def camera_photos(self, sheet_id: str, camera_id: str) -> list[Photo]:
+        """A placed camera's photos as they are now, in upload order."""
+        with self._lock:
+            return self._camera(sheet_id, camera_id)["photos"]
+
+    def delete_photo(self, sheet_id: str, camera_id: str, photo_id: str) -> None:
+        """Move a listed photo of a placed camera to its own trash folder, with its record as
+        photo.json (spec #164, review S7)."""
+        with self._lock:
+            photos = self._camera(sheet_id, camera_id)["photos"]
+            photo = next((p for p in photos if p["id"] == photo_id), None)
+            if photo is None:
+                raise NotFoundError("not found")
+            gone, kept = self._split_records(
+                sheet_id, lambda r: r.get("camera") == camera_id and r.get("id") == photo_id
+            )
+            folder = self.sheets / sheet_id
+            dest = self.trash / f"{_trash_stamp()}-{sheet_id}-photo-{photo_id}"
+            dest.mkdir()
+            _atomic_write(dest / "photo.json", _dump(gone[0]))
+            (folder / photo["file"]).replace(dest / photo["file"])
+            _atomic_write(folder / "photos.json", _dump({"items": kept}))
 
     def pending_transcript(
         self, sheet_id: str, recorder_id: str, recorded: str
@@ -1650,6 +1679,10 @@ class Store:
         dest.mkdir()
         marks = self._load_marks(sheet).get(page_id, [])
         page_json = {"sheetId": sheet_id, "index": index, "page": page, "marks": marks}
+        cameras = {c["id"] for c in self._cameras(sheet) if c["page"] == page_id}
+        photos, kept = self._split_records(sheet_id, lambda r: r.get("camera") in cameras)
+        if photos:
+            page_json["photos"] = photos
         _atomic_write(dest / "page.json", _dump(page_json))
         names = [f"{page_id}.ink.json", f"{page_id}.png"]
         if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
@@ -1658,9 +1691,13 @@ class Store:
         for spot in self._load_recorders(sheet):
             if spot["page"] == page_id:
                 names.extend(_recording_files(spot["id"]))
+        for camera in cameras:
+            names.extend(p.name for p in folder.glob(f"photo-{camera}-*.jpg"))
         for name in names:
             if os.path.lexists(folder / name):  # a link moves as itself, never followed
                 (folder / name).replace(dest / name)
+        if photos:
+            _atomic_write(folder / "photos.json", _dump({"items": kept}))
         del sheet["pages"][index]
         sheet["updated"] = _now()
         self._write_sheet(sheet)

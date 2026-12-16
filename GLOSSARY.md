@@ -113,7 +113,7 @@ A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-
 A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
 
 **Trash**:
-Where deleted sheets, folders and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
+Where deleted sheets, folders, pages and photos go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 
 ### Corrections
 
