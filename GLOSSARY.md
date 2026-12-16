@@ -109,6 +109,9 @@ A control placed on a page for one written-in-the-notebook answer: an item in th
 **Photo**:
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
 
+**Photo page**:
+A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
+
 **Trash**:
 Where deleted sheets, folders, pages and photos go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 
