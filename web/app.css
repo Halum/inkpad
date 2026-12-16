@@ -73,6 +73,8 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
   padding-left: max(calc(var(--s2) + var(--sal)), calc((100vw - 720px) / 2));
   padding-right: max(calc(var(--s2) + var(--sar)), calc((100vw - 720px) / 2));
 }
+/* Back sits at the leading edge in every view, so it never moves between a folder and a sheet. */
+#bar.aligned:has(> .back) { padding-left: calc(var(--s2) + var(--sal)); }
 #bar h1 { margin: 0; min-width: 0; }
 /* The folder path: it gives way first and scrolls sideways when it is long. */
 #bar .path { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex-shrink: 1; overflow-x: auto; white-space: nowrap; color: var(--muted); }

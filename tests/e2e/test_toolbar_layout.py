@@ -3,6 +3,7 @@
 The list's New sheet sits right of the title.
 """
 
+import pytest
 from playwright.sync_api import Page, expect
 
 from tests.conftest import App
@@ -126,3 +127,21 @@ def test_phone_tools_row_scrolls_and_the_sheet_row_fits(page: Page, app: App, in
     )
     assert row_fit[0] is True  # the sheet row fits
     assert (page.locator("#bar h1").bounding_box() or {"width": 0})["width"] >= 80
+
+
+@pytest.mark.parametrize("size", [{"width": 1180, "height": 820}, {"width": 820, "height": 1180}])
+def test_back_sits_in_the_same_place_in_a_folder_and_a_sheet(
+    page: Page, app: App, ink: Ink, size: dict[str, int]
+) -> None:
+    page.set_viewport_size(size)
+    folder = app.client.post("/api/folders", {"name": "Deutsch"}).json
+    sheet = app.new_sheet(NAME)
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    page.goto(f"/#/folder/{folder['id']}")
+    in_folder = page.get_by_role("link", name="Back to all sheets").bounding_box()
+    ink.open_sheet(sheet)
+    in_sheet = page.get_by_role("link", name="Back to Deutsch").bounding_box()
+    assert in_folder
+    assert in_sheet
+    for key in ("x", "y", "width", "height"):
+        assert abs(in_folder[key] - in_sheet[key]) <= 1, (key, in_folder, in_sheet)
