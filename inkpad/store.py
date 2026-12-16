@@ -1377,8 +1377,9 @@ class Store:
 
     def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
-        backgrounds, audio items and files, instructions.md with page ids mapped; nothing
-        written on it (ink, marks, requests, session, position) and no source file. Only the
+        backgrounds, audio items and files, recorders.json, cameras.json and instructions.md with
+        page ids mapped; nothing written on it (ink, marks, requests, session, position,
+        recordings, transcripts, photos) and no source file. Only the
         reading of sheet.json, audio.json and instructions.md holds this store's lock: the files
         are copied after it, so a copy never stalls the admin's saves; a file gone meanwhile
         (the page was replaced or deleted) fails the copy with OSError."""

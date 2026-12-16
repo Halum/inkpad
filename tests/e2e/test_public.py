@@ -12,8 +12,8 @@ from playwright.sync_api import Browser, Locator, Page, expect
 from inkpad.members import add_member
 from tests.conftest import App, make_png
 from tests.e2e.conftest import AXE, CANVAS_INK_JS
-from tests.integration.test_cameras import CAM, upload
 
+CAM = "c1c2c3c4c5c6"
 STROKE = {"id": "5" * 12, "color": "black", "width": 6, "points": [[100, 100, 0.5], [900, 900, 1]]}
 
 
@@ -192,7 +192,13 @@ def test_a_member_sees_cameras_and_recorders_read_only_and_the_copy_works(
     (folder / "transcript-bbbbbbbbbbbb.json").write_text(
         json.dumps({"lang": "de", "state": "done", "text": "Ich heiße Ann"})
     )
-    assert upload(app.client, sheet["id"]).status == 201  # the admin's own photo answer
+    shot = app.client.request(  # the admin's own photo answer
+        "POST",
+        f"/api/sheets/{sheet['id']}/cameras/{CAM}/photos",
+        raw=make_png(200, 100),
+        headers={"Content-Type": "image/png"},
+    )
+    assert shot.status == 201, shot.body
     app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
     member.goto(f"/#/sheet/{sheet['id']}")
     cam, rec = member.locator(".camera"), member.locator(".recorder")
@@ -216,7 +222,10 @@ def test_a_member_sees_cameras_and_recorders_read_only_and_the_copy_works(
     files = [{"name": "heft.png", "mimeType": "image/png", "buffer": make_png(400, 300)}]
     member.locator(".camera input[type=file]").set_input_files(files=files)  # type: ignore[arg-type]
     expect(member.locator(".camera .thumb")).to_have_count(1, timeout=15000)
-    expect(member.locator(".recorder").get_by_role("button", name="Record")).to_be_enabled()
+    # the copy's recorder is a live panel, not the read-only one (whose buttons are all disabled);
+    # what it offers depends on the browser (CI's WebKit has no MediaRecorder, agent ADR 0044)
+    expect(member.locator(".recorder .label")).to_have_text("Frage 1")
+    expect(member.locator(".recorder button[disabled]")).to_have_count(0)
 
 
 def test_a_member_copies_a_public_folder_from_the_public_section(member: Page, app: App) -> None:
