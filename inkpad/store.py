@@ -597,14 +597,18 @@ class Store:
 
     def _full(self, sheet: Sheet) -> SheetView:
         folder = self._folder_of(sheet, self._known_folders())
+        recorders = self._load_recorders(sheet)
+        cameras = self._cameras(sheet)
+        panels = [(r["page"], r["x"], r["y"], *RECORDER_FOOTPRINT) for r in recorders]
+        panels += [(c["page"], c["x"], c["y"], *CAMERA_FOOTPRINT) for c in cameras]
         return {
             **sheet,
             "folder": folder,
             "public": sheet.get("public") is True,
-            "marks": self._load_marks(sheet),
+            "marks": _clear_panels(self._load_marks(sheet), panels),
             "audio": self._load_audio(sheet),
-            "recorders": [self._recorder_view(sheet["id"], r) for r in self._load_recorders(sheet)],
-            "cameras": self._cameras(sheet),
+            "recorders": [self._recorder_view(sheet["id"], r) for r in recorders],
+            "cameras": cameras,
             "position": self._load_position(sheet),
         }
 
@@ -3195,6 +3199,66 @@ def _valid_audio_item(item: object, pages: set[str]) -> AudioSpot | None:
         return None
     spot: AudioSpot = {"id": item_id, "page": page, "x": x, "y": y, "label": label}
     return spot
+
+
+# The room a recorder or camera panel takes, in page units right of and below its x, y, at the
+# iPad's narrowest page (docs/page-app.md); the page app keeps each panel inside the page.
+RECORDER_FOOTPRINT = (560.0, 340.0)
+CAMERA_FOOTPRINT = (560.0, 220.0)
+PANEL_GAP = 12.0  # between a panel and the marks moved off it
+
+
+def _mark_box(mark: Json) -> tuple[float, float, float, float]:
+    """A valid mark's bounding box as (left, top, right, bottom) in page units."""
+    if mark["kind"] == "label":
+        size = float(mark["size"])
+        # shortcut: 0.6 x size per character estimates the width; measure with the font if needed
+        width = 0.6 * size * len(mark["text"])
+        return (mark["x"], mark["y"] - size, mark["x"] + width, mark["y"] + 0.3 * size)
+    half = mark["width"] / 2
+    xs = [p[0] for p in mark["points"]]
+    ys = [p[1] for p in mark["points"]]
+    return (min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half)
+
+
+def _shift_mark(mark: Json, dy: float) -> Json:
+    if mark["kind"] == "label":
+        return {**mark, "y": mark["y"] + dy}
+    return {**mark, "points": [[p[0], p[1] + dy, *p[2:]] for p in mark["points"]]}
+
+
+def _clear_panels(
+    marks: dict[str, list[Json]], panels: list[tuple[str, float, float, float, float]]
+) -> dict[str, list[Json]]:
+    """Marks moved off the opaque recorder and camera panels that would hide them (agent ADR
+    0063): the marks under one panel move together, just below it, or above it when the page
+    ends first; with room on neither side they stay as written. marks.json is not changed."""
+    cleared: dict[str, list[Json]] = {}
+    for page, written in marks.items():
+        items = list(written)
+        for on, px, py, w, h in panels:
+            if on != page:
+                continue
+            left, top = max(0.0, min(px, PAGE_W - w)), max(0.0, min(py, PAGE_H - h))
+            right, bottom = left + w, top + h
+            under = [
+                i
+                for i, m in enumerate(items)
+                if (b := _mark_box(m))[0] < right and b[2] > left and b[1] < bottom and b[3] > top
+            ]
+            if not under:
+                continue
+            boxes = [_mark_box(items[i]) for i in under]
+            high, low = min(b[1] for b in boxes), max(b[3] for b in boxes)
+            dy = bottom + PANEL_GAP - high
+            if low + dy > PAGE_H:
+                dy = top - PANEL_GAP - low
+            if high + dy < 0:
+                continue  # shortcut: no room on either side; a later panel may still overlap
+            for i in under:
+                items[i] = _shift_mark(items[i], dy)
+        cleared[page] = items
+    return cleared
 
 
 def _valid_mark(item: object) -> Json | None:
