@@ -129,11 +129,11 @@ def test_phone_tools_row_scrolls_and_the_sheet_row_fits(page: Page, app: App, in
     assert (page.locator("#bar h1").bounding_box() or {"width": 0})["width"] >= 80
 
 
-@pytest.mark.parametrize("size", [{"width": 1180, "height": 820}, {"width": 820, "height": 1180}])
+@pytest.mark.parametrize(("width", "height"), [(1180, 820), (820, 1180)])
 def test_back_sits_in_the_same_place_in_a_folder_and_a_sheet(
-    page: Page, app: App, ink: Ink, size: dict[str, int]
+    page: Page, app: App, ink: Ink, width: int, height: int
 ) -> None:
-    page.set_viewport_size(size)
+    page.set_viewport_size({"width": width, "height": height})
     folder = app.client.post("/api/folders", {"name": "Deutsch"}).json
     sheet = app.new_sheet(NAME)
     app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
