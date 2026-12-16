@@ -86,7 +86,7 @@ def test_dialog_stays_between_the_insets_on_a_short_screen(page: Page, app: App,
     ink.open_sheet(app.new_sheet())
     page.set_viewport_size({"width": 820, "height": 260})
     page.evaluate(INSETS_JS, [TOP, BOTTOM, SIDE])
-    page.locator("#bar").get_by_role("button", name="Ask Claude about this sheet").click()
+    page.locator("#bar").get_by_role("button", name="Ask AI about this sheet").click()
     page.get_by_role("dialog").wait_for()
     box = page.evaluate(BOX_JS, "dialog[open]")
     assert box["top"] >= TOP

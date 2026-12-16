@@ -2683,7 +2683,7 @@ function renumber(s) {
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
     add?.setAttribute("aria-label", "Add page below page " + (i + 1));
-    p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask Claude about page " + (i + 1));
+    p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask AI about page " + (i + 1));
     if (del) {
       del.setAttribute("aria-label", "Delete page " + (i + 1));
       del.textContent = "Delete page " + (i + 1);
@@ -2715,7 +2715,7 @@ function addPageEl(s, p, list, prev) {
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
   const actions = h("div", { class: "actions" }, add, del);
-  const ask = h("button", { type: "button" }, "Ask Claude");
+  const ask = h("button", { type: "button" }, "Ask AI");
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
@@ -3240,7 +3240,7 @@ async function showSheet(id, token) {
   const folder = /** @type {{ folders: FolderRow[] }} */ (folderReply).folders.find((f) => f.id === data.folder);
   const back = h("a", { class: "btn glyph", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude about this sheet" }, "✦");
+  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask AI about this sheet", title: "Ask AI about this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
   // Two fixed rows: the sheet (back, name, marks, Ask Claude, count, status) and the writing tools.
   bar.className = "two-rows";
