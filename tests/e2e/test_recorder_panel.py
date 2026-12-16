@@ -233,7 +233,7 @@ def test_axe_finds_no_serious_violations_on_the_recorder(page: Page, app: App, i
     assert serious == []
 
 
-def test_a_read_only_public_sheet_shows_no_recorder(browser: Browser, app: App) -> None:
+def test_a_read_only_public_sheet_shows_the_recorder_disabled(browser: Browser, app: App) -> None:
     sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200, "label": "Frage 1"}])
     app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
     key = add_member(app.root, "Ann")
@@ -247,7 +247,11 @@ def test_a_read_only_public_sheet_shows_no_recorder(browser: Browser, app: App) 
         ann.goto(f"/#/sheet/{sheet['id']}")
         expect(ann.get_by_role("button", name="Copy to my sheets")).to_be_visible()
         expect(ann.locator(".page")).to_have_count(1)
-        assert ann.locator(".recorder").count() == 0
+        rec = ann.locator(".recorder")  # read-only since spec #164: label shown, nothing works
+        expect(rec.locator(".label")).to_have_text("Frage 1")
+        expect(rec.get_by_role("button", name="Record")).to_be_disabled()
+        de = rec.get_by_role("button", name="DE, German")
+        expect(de).to_have_attribute("aria-pressed", "true")
     finally:
         context.close()
 

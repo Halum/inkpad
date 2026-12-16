@@ -13,6 +13,7 @@ from inkpad.members import add_member
 from tests.conftest import App, make_png
 from tests.e2e.conftest import AXE, CANVAS_INK_JS
 
+CAM = "c1c2c3c4c5c6"
 STROKE = {"id": "5" * 12, "color": "black", "width": 6, "points": [[100, 100, 0.5], [900, 900, 1]]}
 
 
@@ -177,6 +178,54 @@ def test_a_member_opens_a_public_sheet_read_only_and_copies_it(member: Page, app
     member.goto("/")
     own = member.locator("ul.sheets.mine")
     expect(own.get_by_role("link", name="Arbeitsblatt")).to_be_visible()
+
+
+def test_a_member_sees_cameras_and_recorders_read_only_and_the_copy_works(
+    member: Page, app: App
+) -> None:
+    sheet = _worksheet(app, "Heftaufgaben")
+    folder, page = app.data / "sheets" / sheet["id"], sheet["pages"][0]["id"]
+    camera = {"id": CAM, "page": page, "x": 100, "y": 200, "label": "Aufgabe 2"}
+    recorder = {"id": "b" * 12, "page": page, "x": 100, "y": 600, "label": "Frage 1"}
+    (folder / "cameras.json").write_text(json.dumps({"items": [camera]}))
+    (folder / "recorders.json").write_text(json.dumps({"items": [recorder]}))
+    (folder / "transcript-bbbbbbbbbbbb.json").write_text(
+        json.dumps({"lang": "de", "state": "done", "text": "Ich heiße Ann"})
+    )
+    shot = app.client.request(  # the admin's own photo answer
+        "POST",
+        f"/api/sheets/{sheet['id']}/cameras/{CAM}/photos",
+        raw=make_png(200, 100),
+        headers={"Content-Type": "image/png"},
+    )
+    assert shot.status == 201, shot.body
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    member.goto(f"/#/sheet/{sheet['id']}")
+    cam, rec = member.locator(".camera"), member.locator(".recorder")
+    expect(cam.locator(".label")).to_have_text("Aufgabe 2")
+    expect(rec.locator(".label")).to_have_text("Frage 1")
+    expect(cam.get_by_role("button", name="Add photo")).to_be_disabled()
+    expect(cam.locator(".thumb")).to_have_count(0)  # never the admin's photos
+    expect(rec.get_by_role("button")).not_to_have_count(0)
+    for button in cam.get_by_role("button").all() + rec.get_by_role("button").all():
+        expect(button).to_be_disabled()
+    expect(rec).not_to_contain_text("Ich heiße")  # nor his transcripts
+    member.add_script_tag(path=str(AXE))
+    result = member.evaluate("axe.run(document.querySelector('.page')).then(r => r.violations)")
+    assert [v["id"] for v in result if v["impact"] in ("serious", "critical")] == []
+
+    member.get_by_role("button", name="Copy to my sheets").click()
+    member.wait_for_selector(".page[data-ink='loaded'] canvas")
+    add = member.locator(".camera").get_by_role("button", name="Add photo")
+    expect(add).to_be_enabled()
+    expect(member.locator(".camera .thumb")).to_have_count(0)  # empty
+    files = [{"name": "heft.png", "mimeType": "image/png", "buffer": make_png(400, 300)}]
+    member.locator(".camera input[type=file]").set_input_files(files=files)  # type: ignore[arg-type]
+    expect(member.locator(".camera .thumb")).to_have_count(1, timeout=15000)
+    # the copy's recorder is a live panel, not the read-only one (whose buttons are all disabled);
+    # what it offers depends on the browser (CI's WebKit has no MediaRecorder, agent ADR 0044)
+    expect(member.locator(".recorder .label")).to_have_text("Frage 1")
+    expect(member.locator(".recorder button[disabled]")).to_have_count(0)
 
 
 def test_a_member_copies_a_public_folder_from_the_public_section(member: Page, app: App) -> None:
