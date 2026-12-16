@@ -4057,7 +4057,7 @@ async function showMembers(token) {
   }
   const { members } = /** @type {{ members: MemberRow[] }} */ (await api("GET", "/api/members"));
   if (token !== route) return;
-  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Back to all sheets" }, "‹");
   const add = h("button", { type: "button", class: "primary" }, "Add member");
   add.addEventListener("click", guarded(async () => {
     const name = prompt("Name of the new member")?.trim();
