@@ -38,6 +38,7 @@ from inkpad.store import (
     Limits,
     NotFoundError,
     NotRegularError,
+    Photo,
     QuotaError,
     Store,
     StoreError,
@@ -412,12 +413,14 @@ class Spaces:
         self.env_file = env_file  # the server's .env, where Ask Claude's login token is
         self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
         self._asking = threading.Lock()  # one limit check and start at a time
+        self._camera_news = threading.Lock()  # one camera message read and sent at a time
         self.command = command
         self.timeout = timeout
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
-        # (member id, sheet id, recorder message), called with no lock held; the socket sets it
+        # (member id, sheet id, recorder or camera message), called with no lock held but
+        # _camera_news (a camera message), so it must only queue; the socket sets it
         self.recorder_listener: Callable[[str, str, Json], None] | None = None
         self.transcriber = transcribe.Transcriber(
             transcribe_command, model=transcribe_model, timeout=transcribe_timeout
@@ -491,6 +494,37 @@ class Spaces:
         self._recorder_changed(member_id, sheet_id, news)  # before the job can end and say so
         self.transcriber.add(job)
         return str(record["state"])
+
+    def save_photo(
+        self,
+        member_id: str,
+        sheet_id: str,
+        camera_id: str,
+        *,
+        kind: str,
+        body: io.BufferedIOBase,
+        length: int,
+    ) -> Photo:
+        """Store an uploaded photo and tell the member's devices on the sheet the camera's photos
+        (the socket's camera message, review S10); it starts nothing else (story 19)."""
+        photo = self.store(member_id).save_photo(
+            sheet_id, camera_id, kind=kind, body=body, length=length
+        )
+        self._camera_changed(member_id, sheet_id, camera_id)
+        return photo
+
+    def delete_photo(self, member_id: str, sheet_id: str, camera_id: str, photo_id: str) -> None:
+        """Move a photo to the trash and tell the member's devices on the sheet."""
+        self.store(member_id).delete_photo(sheet_id, camera_id, photo_id)
+        self._camera_changed(member_id, sheet_id, camera_id)
+
+    def _camera_changed(self, member_id: str, sheet_id: str, camera_id: str) -> None:
+        """Send the camera's photos as they are now. Read and sent under one lock, so an upload
+        and a delete at the same time cannot leave a device with the older list."""
+        with self._camera_news, contextlib.suppress(NotFoundError):  # gone meanwhile: no news
+            photos = self.store(member_id).camera_photos(sheet_id, camera_id)
+            message: Json = {"type": "camera", "id": camera_id, "photos": photos}
+            self._recorder_changed(member_id, sheet_id, message)
 
     def _resume(self, member_id: str, store: Store) -> None:
         """At start, a transcription a restart cut off runs again once; cut off again, it fails."""

@@ -37,7 +37,7 @@ The wall's only way out to the network: a proxy the server opens for each Ask Cl
 The small program a walled Ask Claude run starts first: inside the wall it listens on the run's own loopback, hands each connection to the gate and starts Claude pointed at itself. _Avoid_: Tunnel, forwarder
 
 **Public**:
-A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, never the admin's ink or marks) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
+A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
 A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
@@ -103,8 +103,17 @@ The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` i
 **Transcript**:
 The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
+**Camera**:
+A control placed on a page for one written-in-the-notebook answer: an item in the sheet's `cameras.json` (id, page, x, y, optional label), placed by the sheet maker next to its question. A page can hold several; each holds up to 5 photos. _Avoid_: upload, attachment
+
+**Photo**:
+A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
+
+**Photo page**:
+A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
+
 **Trash**:
-Where deleted sheets, folders and pages go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
+Where deleted sheets, folders, pages and photos go; nothing is ever removed for good from the iPad. _Avoid_: Bin, archive
 
 ### Corrections
 

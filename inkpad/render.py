@@ -5,7 +5,7 @@ Same colours and pressure widths as the page app's canvas; close to the screen, 
 
 import itertools
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -190,10 +190,11 @@ def draw_page(
 def draw_layout(
     size: tuple[int, int], items: Sequence[Any], base: Image.Image | None = None
 ) -> Image.Image:
-    """A page background from a validated layout: text, lines and rectangles on white (or base).
+    """A page background from a validated layout: text, lines, rectangles and pictures on white
+    (or base), in layout order.
 
     Items are checked by the store before they get here (agent ADR 0020); a text anchors at its
-    baseline-left, like a mark label.
+    baseline-left, like a mark label; an image item carries its cropped source as `picture`.
     """
     page = base.copy() if base is not None else Image.new("RGB", size, "white")
     pen = ImageDraw.Draw(page)
@@ -216,4 +217,21 @@ def draw_layout(
                     pen.rectangle(box, fill=color)
                 else:
                     pen.rectangle(box, outline=color, width=item["width"])
+            case "image":
+                _place(page, item["picture"], item, cover=item["fit"] == "cover")
     return page
+
+
+def _place(page: Image.Image, picture: Image.Image, box: Mapping[str, Any], *, cover: bool) -> None:
+    """Fit a picture into the box keeping its aspect ratio: contained and centred, or covering
+    the box with the overflow trimmed evenly (agent ADR 0061)."""
+    x, y = round(box["x"]), round(box["y"])
+    w, h = max(1, round(box["w"])), max(1, round(box["h"]))
+    pic = picture.convert("RGB")
+    k = (max if cover else min)(w / pic.width, h / pic.height)
+    fit = (max(1, round(pic.width * k)), max(1, round(pic.height * k)))
+    pic = pic.resize(fit, Image.Resampling.LANCZOS)
+    if cover:
+        left, top = (fit[0] - w) // 2, (fit[1] - h) // 2
+        pic = pic.crop((left, top, left + w, top + h))
+    page.paste(pic, (x + (w - pic.width) // 2, y + (h - pic.height) // 2))
