@@ -3,6 +3,7 @@
 import io
 import json
 import socket
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -424,6 +425,35 @@ def test_a_delete_reaches_every_device_on_the_sheet(app: App) -> None:
         assert app.client.delete(photo_path(sid, first)).status == 200
         for ws in (one, two):
             assert _next(ws, "camera") == {"type": "camera", "id": CAM, "photos": [second]}
+
+
+def test_the_last_camera_message_carries_the_newest_list(app: App) -> None:
+    """An upload's message held up while a delete runs never lands after it with the old list."""
+    sid, _ = sheet_with_camera(app)
+    first = upload(app.client, sid).json["photo"]
+    assert app.live is not None
+    spaces = app.live.spaces
+    entered, release = threading.Event(), threading.Event()
+    sent: list[list[str]] = []
+
+    def slow(_member: str, _sheet: str, message: dict[str, Any]) -> None:
+        if not entered.is_set():
+            entered.set()
+            release.wait(10)
+        sent.append([p["id"] for p in message["photos"]])
+
+    spaces.recorder_listener = slow
+    adding = threading.Thread(target=upload, args=(app.client, sid))
+    adding.start()
+    assert entered.wait(10)
+    deleting = threading.Thread(target=app.client.delete, args=(photo_path(sid, first),))
+    deleting.start()
+    deleting.join(0.5)  # without the lock it sends its list now, before the held one
+    release.set()
+    adding.join(10)
+    deleting.join(10)
+    assert len(sent) == 2
+    assert sent[-1] == [p["id"] for p in reply_cameras(app, sid)[0]["photos"]]
 
 
 @pytest.mark.parametrize("by", ["page delete", "changes file"])

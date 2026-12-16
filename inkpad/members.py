@@ -419,8 +419,8 @@ class Spaces:
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
-        # (member id, sheet id, recorder or camera message), called with no lock held; the socket
-        # sets it
+        # (member id, sheet id, recorder or camera message), called with no lock held but
+        # _camera_news (a camera message), so it must only queue; the socket sets it
         self.recorder_listener: Callable[[str, str, Json], None] | None = None
         self.transcriber = transcribe.Transcriber(
             transcribe_command, model=transcribe_model, timeout=transcribe_timeout

@@ -10,6 +10,7 @@ from playwright.sync_api import Page, Route, expect
 
 from tests.conftest import App
 from tests.e2e.conftest import AXE, Ink
+from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
 
 C1 = "c00000000001"
 FORMAT_TEXT = "This photo's format can't be read in this browser. Pick a JPEG or PNG."
@@ -233,3 +234,69 @@ def test_a_thumbnails_picture_stays_inside_its_square(page: Page, app: App, ink:
     assert picture["y"] >= square["y"]
     assert picture["width"] <= 56
     assert picture["height"] <= 56
+
+
+def _photo_paths(app: App, sheet: dict[str, Any]) -> list[str]:
+    (camera,) = app.client.get(f"/api/sheets/{sheet['id']}").json["cameras"]
+    return [f"/api/sheets/{sheet['id']}/cameras/{C1}/photos/{p['id']}" for p in camera["photos"]]
+
+
+def test_a_device_that_was_away_shows_the_photos_as_they_are_now(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": C1, "x": 100, "y": 200}])
+    _upload(app, sheet, 5)
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    add = page.get_by_role("button", name="Add photo")
+    expect(add).to_be_hidden()
+    page.evaluate(HIDE_JS)  # the tab sleeps and its socket closes
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
+    page.evaluate(SHOW_JS)
+    expect(page.locator(".camera .thumb")).to_have_count(4, timeout=15000)
+    expect(add).to_be_visible()
+
+
+def test_the_full_line_replaces_an_old_problem_and_a_delete_clears_it(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": C1, "x": 100, "y": 200}])
+    _upload(app, sheet, 4)
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    note = page.locator(".camera .note")
+    _pick(page, "notes.jpg", b"not a picture at all", "image/jpeg")
+    expect(note).to_have_text(FORMAT_TEXT)
+    _upload(app, sheet)  # another device adds the fifth
+    expect(note).to_have_text(FULL_TEXT, timeout=15000)
+    assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
+    expect(note).to_have_text("", timeout=15000)
+
+
+def test_a_late_upload_reply_does_not_bring_a_deleted_photo_back(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _sheet(app, [{"id": C1, "x": 100, "y": 200}])
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    page.evaluate(
+        """() => {
+          const real = window.fetch;
+          window.fetch = async (...args) => {
+            const reply = await real(...args);
+            const held = String(args[0]).endsWith('/photos');
+            if (held) await new Promise((go) => { window.__go = go; });
+            return reply;
+          };
+        }"""
+    )
+    _pick(page, "a.png", _png(200, 100))
+    thumbs = page.locator(".camera .thumb")
+    expect(thumbs).to_have_count(1, timeout=15000)  # the socket said it first
+    assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
+    expect(thumbs).to_have_count(0, timeout=15000)
+    page.wait_for_function("() => window.__go")
+    page.evaluate("window.__go()")
+    expect(page.locator(".camera .note")).to_have_text("")  # the upload is over
+    expect(thumbs).to_have_count(0)

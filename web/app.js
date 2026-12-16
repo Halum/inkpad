@@ -75,6 +75,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
+ * @property {number} cameraNews how many camera messages came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
@@ -1347,6 +1348,9 @@ function buildCamera(s, p, item) {
   const thumbs = h("div", { class: "thumbs" });
   /** @type {Map<string, HTMLButtonElement>} */
   const shown = new Map();
+  /** @type {Set<string>} every photo id this panel has shown */
+  const seen = new Set();
+  let listed = ""; // the photo ids at the last render
   const panel = h("div", { class: "audio-bar camera" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Camera", style: "--x:" + item.x + ";--y:" + item.y });
   if (item.label) panel.append(h("span", { class: "label" }, item.label)); // textContent, never markup
   panel.append(h("div", { class: "row" }, add, note), thumbs, input);
@@ -1355,8 +1359,12 @@ function buildCamera(s, p, item) {
   const render = () => {
     const photos = now().photos;
     const full = photos.length >= MAX_PHOTOS;
-    note.textContent = sending ? "Uploading…" : problem ?? (full ? FULL_TEXT : "");
-    note.classList.toggle("failed", !sending && problem !== null);
+    const ids = photos.map((ph) => ph.id).join();
+    if (ids !== listed) problem = null; // it was about the photos as they were
+    listed = ids;
+    for (const ph of photos) seen.add(ph.id);
+    note.textContent = sending ? "Uploading…" : full ? FULL_TEXT : problem ?? "";
+    note.classList.toggle("failed", !sending && !full && problem !== null);
     for (const key of shown.keys()) if (!photos.some((ph) => ph.id === key)) shown.delete(key);
     thumbs.replaceChildren(...photos.map((ph, i) => {
       const name = "Photo " + (i + 1) + " of " + photos.length + (item.label ? ", " + item.label : "");
@@ -1381,7 +1389,6 @@ function buildCamera(s, p, item) {
     const gone = () => {
       const cam = now();
       cam.photos = cam.photos.filter((other) => other.id !== ph.id);
-      problem = null;
       if (!dropped) render();
     };
     const closed = () => {
@@ -1414,7 +1421,7 @@ function buildCamera(s, p, item) {
       const got = reply ? /** @type {{ error?: unknown, photo?: PhotoItem }} */ (await reply.json().catch(() => ({}))) : {};
       if (reply?.ok && got.photo) {
         const photo = got.photo;
-        if (!now().photos.some((ph) => ph.id === photo.id)) now().photos.push(photo); // the socket may have said it first
+        if (!seen.has(photo.id)) now().photos.push(photo); // the socket may have said it first, and its delete too
         problem = null;
       } else {
         const reason = reply === null ? "no connection" : typeof got.error === "string" ? got.error : "the server answered " + reply.status;
@@ -1450,8 +1457,19 @@ function buildCamera(s, p, item) {
 function onCamera(s, msg) {
   const item = s.cameras.find((c) => c.id === msg.id);
   if (!item) return;
+  s.cameraNews++;
   item.photos = msg.photos;
   s.cameraPanels.get(msg.id)?.();
+}
+
+/** Read the cameras' photos again after a socket open: messages sent while this device was away are lost. @param {Session} s */
+async function rereadCameras(s) {
+  if (!s.cameras.length) return;
+  const before = s.cameraNews;
+  const reply = /** @type {SheetReply | null} */ (await api("GET", "/api/sheets/" + s.id).catch(() => null)); // the next open tries again
+  if (!reply || current !== s) return;
+  if (s.cameraNews !== before) return rereadCameras(s); // a message came meanwhile: this reply may be the older one
+  for (const cam of reply.cameras ?? []) onCamera(s, cam);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2990,6 +3008,7 @@ function liveSocket(s) {
       if (p.canvas) fetchInk(s, p);
       else p.loaded = false; // read again when it is next shown
     }
+    void rereadCameras(s);
     const waiting = queueOf(s.id).size;
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
@@ -3111,7 +3130,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], cameraNews: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };

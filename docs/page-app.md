@@ -31,6 +31,7 @@ Spec #164, agent ADR 0058. Each camera in the sheet reply's `cameras` shows a pa
 - While a photo is on its way the note says "Uploading…"; several picks go one after another. A refused upload shows "Not sent: <the server's error>" (for example the space cap) or "Not sent: no connection" in red; a lapsed login (401) reloads into the login page.
 - With 5 photos Add photo is hidden and the note says "5 photos is the most a camera holds. Delete one to add another." until one is deleted.
 - Tapping a thumbnail opens the viewer (ticket #166, agent ADR 0060): a full-screen modal dialog named like the thumbnail, the photo fitted to the screen, Delete photo and Close; Escape closes it too. Focus goes back to the thumbnail, or to Add photo when the photo is gone. Delete photo asks "Delete this photo? It moves to the trash folder."; a refusal shows "Not deleted: <reason>" in the viewer. The viewer also closes when the photo is deleted on another device, its page is removed or the sheet is left.
+- A problem in the note goes when the camera's photos change, and the line for a full camera comes before it.
 - The upload starts nothing else (no Ask Claude run). The new thumbnail shows from the upload's reply and on every device of the member on the sheet from the socket's `camera` message, which carries the camera's full list.
 
 ## Typed answers (page app)
