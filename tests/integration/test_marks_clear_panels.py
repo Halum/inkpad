@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from tests.conftest import App
+from tests.integration.test_live import _connect, _next
 from tests.integration.test_marks import marks_of, write_marks
 
 CAM = "c1c2c3c4c5c6"
@@ -69,3 +70,45 @@ def test_the_file_keeps_what_was_written(app: App) -> None:
     marks_of(app, sheet["id"])
     saved = json.loads((app.data / "sheets" / sheet["id"] / "marks.json").read_text())
     assert saved["pages"][pid] == [label(130, 990)]
+
+
+def test_marks_without_size_or_width_are_moved_too(app: App) -> None:
+    sheet = app.new_sheet()
+    pid = sheet["pages"][0]["id"]
+    place(app, sheet["id"], "cameras.json", [{"id": CAM, "page": pid, "x": 105, "y": 915}])
+    bare = {"kind": "label", "x": 130, "y": 990, "text": "ok"}
+    line = {"kind": "stroke", "points": [[130, 1000], [140, 1010]]}
+    write_marks(app, sheet["id"], {"pages": {pid: [bare, line]}})
+    moved_label, moved_line = marks_of(app, sheet["id"])[pid]
+    assert moved_label["y"] - 32 >= 915 + 220
+    assert min(p[1] for p in moved_line["points"]) >= 915 + 220
+
+
+def test_a_panel_past_the_page_edge_is_moved_in_first(app: App) -> None:
+    sheet = app.new_sheet()
+    pid = sheet["pages"][0]["id"]
+    place(app, sheet["id"], "cameras.json", [{"id": CAM, "page": pid, "x": 1000, "y": 1600}])
+    # shown at x 680..1240, y 1534..1754, so this label under it moves up
+    write_marks(app, sheet["id"], {"pages": {pid: [label(700, 1600, "ok")]}})
+    (moved,) = marks_of(app, sheet["id"])[pid]
+    assert moved["y"] < 1534
+
+
+def test_marks_with_no_room_on_either_side_stay(app: App) -> None:
+    sheet = app.new_sheet()
+    pid = sheet["pages"][0]["id"]
+    place(app, sheet["id"], "recorders.json", [{"id": REC, "page": pid, "x": 80, "y": 700}])
+    tall = {"kind": "stroke", "points": [[100, 20], [100, 1740]], "width": 4}
+    write_marks(app, sheet["id"], {"pages": {pid: [tall]}})
+    assert marks_of(app, sheet["id"])[pid] == [tall]
+
+
+def test_the_socket_pushes_the_moved_marks(app: App) -> None:
+    sheet = app.new_sheet()
+    pid = sheet["pages"][0]["id"]
+    place(app, sheet["id"], "cameras.json", [{"id": CAM, "page": pid, "x": 105, "y": 915}])
+    write_marks(app, sheet["id"], {"pages": {pid: [label(130, 990)]}})
+    with _connect(app, f"/ws?sheet={sheet['id']}") as ws:
+        (pushed,) = _next(ws)["marks"][pid]
+    assert pushed == marks_of(app, sheet["id"])[pid][0]
+    assert pushed["y"] != 990

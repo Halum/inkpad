@@ -115,7 +115,7 @@ Strokes as data: `GET $API/api/sheets/<id>/pages/<pageId>/ink` (or `$SPACE/sheet
 
 ## Write marks (corrections)
 
-Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages. Each write replaces the whole file, so carry over marks you want to keep (the current ones come back from `GET $API/api/sheets/<id>` as `marks`).
+Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages. Each write replaces the whole file, so carry over marks you want to keep: read them from `marks.json` itself (the GET's `marks` shows them as drawn, moved off panels).
 
 ```json
 { "pages": { "<pageId>": [
@@ -126,7 +126,7 @@ Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages.
 
 - A circle, underline, tick or strike is a `stroke` (2 or more points, width 1..20). A label anchors at its baseline-left, at most 200 characters, size above 0 and at most 200; Bengali draws in its own script (Noto Sans Bengali), so write it as Bengali, never in Latin letters.
 - Write atomically: put the file in the sheet folder under a name starting with `.tmp-`, then rename it over `marks.json`.
-- Recorder and camera panels are opaque: the server shows marks that fall under one moved just below it (above it near the page end), all of that panel's marks together, while `marks.json` keeps what you wrote (agent ADR 0063). Still put them beside the panel: moved marks can land on printed text.
+- Recorder and camera panels are opaque. The server shows the marks under a panel moved together just below it (above it near the page end); `marks.json` keeps what you wrote (agent ADR 0063). Still put marks beside the panel: moved marks can land on printed text.
 - Done when `curl -s -b "$JAR" $API/api/sheets/<id>` returns your marks under `marks`. Invalid items are dropped one by one, so compare counts.
 
 ## Put something on the iPad (new sheet)

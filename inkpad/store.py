@@ -3206,16 +3206,20 @@ def _valid_audio_item(item: object, pages: set[str]) -> AudioSpot | None:
 RECORDER_FOOTPRINT = (560.0, 340.0)
 CAMERA_FOOTPRINT = (560.0, 220.0)
 PANEL_GAP = 12.0  # between a panel and the marks moved off it
+MARK_SIZE_DEFAULT, MARK_WIDTH_DEFAULT = 32.0, 4.0  # what the page app draws when a mark omits them
 
 
 def _mark_box(mark: Json) -> tuple[float, float, float, float]:
     """A valid mark's bounding box as (left, top, right, bottom) in page units."""
     if mark["kind"] == "label":
-        size = float(mark["size"])
-        # shortcut: 0.6 x size per character estimates the width; measure with the font if needed
+        size = float(mark.get("size", MARK_SIZE_DEFAULT))
+        # shortcut: 0.6 x size per code point overestimates Bengali (signs add no width), which
+        # errs toward moving; measure with the font if that moves labels that sat beside a panel
         width = 0.6 * size * len(mark["text"])
-        return (mark["x"], mark["y"] - size, mark["x"] + width, mark["y"] + 0.3 * size)
-    half = mark["width"] / 2
+        halo = max(4.0, size / 5) / 2  # the page app outlines labels
+        x, y = mark["x"], mark["y"]
+        return (x - halo, y - size - halo, x + width + halo, y + 0.3 * size + halo)
+    half = float(mark.get("width", MARK_WIDTH_DEFAULT)) / 2
     xs = [p[0] for p in mark["points"]]
     ys = [p[1] for p in mark["points"]]
     return (min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half)
