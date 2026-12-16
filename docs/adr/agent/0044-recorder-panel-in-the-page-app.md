@@ -17,3 +17,5 @@ Status: agent decision, awaiting review. Spec: GitHub issue #113 (its "Review ro
 **A browser build without MediaRecorder (LEAD's ruling, 2026-12-12).** CI's Linux Playwright WebKit has no `MediaRecorder`. There the panel shows "Recording is not supported in this browser" and no Record button, like the HTTPS-needed state. The recording tests skip on such a build, detected by capability (`typeof MediaRecorder`), never by OS name, so they still run in Chromium everywhere and in the Mac's WebKit in `./verify`. One test removes `MediaRecorder` and checks that state on every browser. Real WebKit recording on the iPad is covered by the iOS simulator tests of #118.
 
 Tests: `tests/e2e/test_recorder_panel.py`.
+
+Amended by 0062: a read-only public sheet shows each recorder as a read-only panel (label, every button disabled, no recording or transcript).

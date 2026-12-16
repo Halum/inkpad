@@ -14,6 +14,7 @@ from websockets.typing import Origin
 
 from inkpad import members
 from tests.conftest import App, Client, make_png
+from tests.integration.test_cameras import CAM, upload
 
 KEY_RE = re.compile(r"\b[a-km-np-z2-9]{24}\b")
 MISSING = "0123456789ab"
@@ -151,6 +152,9 @@ def _admin_sheet_with_everything(app: App) -> dict[str, Any]:
     (folder / "recorders.json").write_text(json.dumps({"items": [recorder]}))
     (folder / "recording-bbbbbbbbbbbb.webm").write_bytes(b"\x1a\x45\xdf\xa3" + b"\0" * 500)
     (folder / "transcript-bbbbbbbbbbbb.json").write_text('{"lang": "de", "state": "done"}')
+    camera = {"id": CAM, "page": page, "x": 90, "y": 100, "label": "Heft"}
+    (folder / "cameras.json").write_text(json.dumps({"items": [camera]}))
+    assert upload(app.client, sheet_id).status == 201  # the admin's own photo answer
     (folder / "requests").mkdir()
     (folder / "requests" / "20261207T000000.json").write_text('{"kind": "check"}')
     (folder / "agent-session.json").write_text('{"id": "secret-session"}')
@@ -186,9 +190,12 @@ def test_a_member_reads_a_public_sheet_stripped_to_its_backgrounds_and_audio(
         "recorders": [
             {"id": "b" * 12, "page": page["id"], "x": 70, "y": 80, "label": "Frage 1", "lang": "de"}
         ],
+        "cameras": [{"id": CAM, "page": page["id"], "x": 90, "y": 100, "label": "Heft"}],
         "position": None,
     }
-    for text in ("falsch", "secret-session", "answers are", "20261207"):
+    photo = sheet["cameras"][0]["photos"][0]["file"]
+    assert ann.get(f"/files/{sheet['id']}/{photo}").status == 404  # never the admin's photo
+    for text in ("falsch", "secret-session", "answers are", "20261207", "photo-"):
         assert text not in seen.body.decode()
     background = ann.get(f"/files/{sheet['id']}/{page['background']}")
     assert background.status == 200
@@ -295,6 +302,10 @@ def test_copy_makes_a_clean_snapshot_in_the_members_space(
         {"id": "b" * 12, "page": copy["pages"][0]["id"], "x": 70, "y": 80}
         | {"label": "Frage 1", "lang": "de", "state": "none"}
     ]
+    assert copy["cameras"] == [
+        {"id": CAM, "page": copy["pages"][0]["id"], "x": 90, "y": 100}
+        | {"label": "Heft", "photos": []}
+    ]
     old_page, new_page = original["pages"][0]["id"], copy["pages"][0]["id"]
     assert len(copy["pages"]) == 1
     assert new_page != old_page
@@ -320,8 +331,9 @@ def test_copy_makes_a_clean_snapshot_in_the_members_space(
             "audio-aaaaaaaaaaaa.mp3",
             "instructions.md",
             "recorders.json",
+            "cameras.json",
         ]
-    )  # never a recording or a transcript
+    )  # never a recording, a transcript, a photo or photos.json
     assert (folder / background).read_bytes() == (
         source / original["pages"][0]["background"]
     ).read_bytes()
@@ -330,6 +342,8 @@ def test_copy_makes_a_clean_snapshot_in_the_members_space(
     ).read_bytes()
     assert (folder / "instructions.md").read_text() == f"Page {new_page}: answers are A, B, C"
     assert ann.get(f"/files/{copy['id']}/{background}").status == 200
+    assert upload(ann, copy["id"]).status == 201  # the copy's camera works
+    assert len(ann.get(f"/api/sheets/{copy['id']}").json["cameras"][0]["photos"]) == 1
 
     again = ann.post(f"/api/sheets/{original['id']}/copy", {}).json
     assert again["id"] not in {copy["id"], original["id"]}

@@ -672,8 +672,12 @@ class Store:
         photos = self._photos(sheet["id"])
         return [
             {**spot, "photos": [p for cam, p in photos if cam == spot["id"]]}
-            for spot in self._load_placed(sheet, "cameras.json", lambda _raw, spot: spot)
+            for spot in self._load_camera_spots(sheet)
         ]
+
+    def _load_camera_spots(self, sheet: Sheet) -> list[AudioSpot]:
+        """The sheet's cameras.json placements, without photos."""
+        return self._load_placed(sheet, "cameras.json", lambda _raw, spot: spot)
 
     def _camera(self, sheet_id: str, camera_id: str) -> Camera:
         """A camera still placed in the sheet's cameras.json, with its photos; the lock is held."""
@@ -1367,6 +1371,7 @@ class Store:
                 "marks": {},
                 "audio": self._load_audio(sheet),
                 "recorders": self._load_recorders(sheet),  # placements only, never a recording
+                "cameras": self._load_camera_spots(sheet),  # placements only, never a photo
                 "position": None,
             }
 
@@ -1383,6 +1388,7 @@ class Store:
             ids = {p["id"]: _new_id() for p in sheet["pages"]}
             items = self._load_audio(sheet)
             recorders = self._load_recorders(sheet)
+            cameras = self._load_camera_spots(sheet)
             answers = origin / "instructions.md"
             try:
                 text: str | None = read_regular(answers).decode("utf-8")
@@ -1419,6 +1425,9 @@ class Store:
                 placed = [r | {"page": ids[r["page"]]} for r in recorders]
                 if placed:  # recordings and transcripts are the writer's own, never copied
                     _atomic_write(building / "recorders.json", _dump({"items": placed}))
+                cams = [c | {"page": ids[c["page"]]} for c in cameras]
+                if cams:  # photos and photos.json are the writer's own, never copied
+                    _atomic_write(building / "cameras.json", _dump({"items": cams}))
                 now = _now()
                 copy: Sheet = {
                     "id": new_id,

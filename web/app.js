@@ -1453,6 +1453,25 @@ function buildCamera(s, p, item) {
   return panel;
 }
 
+/**
+ * A recorder's or camera's panel on a public sheet (spec #164): the label and the controls, every button disabled,
+ * never a recording, transcript or photo (the reply holds placements only). Text only through textContent.
+ * @param {"recorder" | "camera"} kind @param {{ x: number, y: number, label: string | null }} item @param {...Node} controls
+ */
+function readOnlyPanel(kind, item, ...controls) {
+  const panel = h("div", { class: "audio-bar " + kind + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? (kind === "camera" ? "Camera" : "Recorder"), style: "--x:" + item.x + ";--y:" + item.y });
+  if (item.label) panel.append(h("span", { class: "label" }, item.label));
+  panel.append(h("div", { class: "row" }, ...controls));
+  return panel;
+}
+
+/** A recorder as its idle panel shows it, read-only: Record, the time and EN | DE. @param {RecorderItem} item */
+function readOnlyRecorder(item) {
+  const langs = /** @type {RecorderLang[]} */ (["en", "de"]).map((code) => h("button", { type: "button", class: "icon lang", "aria-label": code.toUpperCase() + ", " + LANG_NAMES[code], "aria-pressed": String(code === item.lang), disabled: "" }, code.toUpperCase()));
+  const record = h("button", { type: "button", class: "icon", "aria-label": "Record", title: "Record", disabled: "" }, icon("record"));
+  return readOnlyPanel("recorder", item, record, h("span", { class: "time" }, "0:00"), ...langs);
+}
+
 /** A camera's photos changed (the socket's camera message, the full list): show them. @param {Session} s @param {{ id: string, photos: PhotoItem[] }} msg */
 function onCamera(s, msg) {
   const item = s.cameras.find((c) => c.id === msg.id);
@@ -2685,6 +2704,8 @@ function addPageEl(s, p, list, prev) {
   if (s.readOnly) {
     p.el = el;
     for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
+    for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
+    for (const item of s.cameras) if (item.page === p.id) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
     list.append(h("div", { class: "slot" }, el));
     s.observer?.observe(el);
     return;
