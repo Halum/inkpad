@@ -1283,10 +1283,52 @@ async function photoJpeg(file) {
   }
 }
 
+const MAX_PHOTOS = 5; // per camera (the server refuses a sixth)
+const FULL_TEXT = MAX_PHOTOS + " photos is the most a camera holds. Delete one to add another.";
+
+/**
+ * One photo full size in a modal dialog: Close (or Escape) and Delete photo, which asks first. `gone` runs once the photo
+ * is deleted (or turns out to be already), `closed` whenever the viewer closes. Returns what closes it.
+ * @param {string} name @param {string} src @param {string} path the photo's DELETE address
+ * @param {() => void} gone @param {() => void} closed @returns {() => void}
+ */
+function viewPhoto(name, src, path, gone, closed) {
+  const problem = h("p", { role: "alert" });
+  const close = h("button", { type: "button" }, "Close");
+  const del = h("button", { type: "button", class: "danger" }, "Delete photo");
+  const dialog = h("dialog", { class: "viewer", "aria-label": name, "aria-modal": "true" }, h("img", { src, alt: name }), problem, h("div", { class: "actions" }, del, close));
+  close.addEventListener("click", () => dialog.close());
+  del.addEventListener("click", async () => {
+    if (!confirm("Delete this photo? It moves to the trash folder.")) return;
+    del.disabled = true;
+    problem.textContent = "";
+    try {
+      await api("DELETE", path);
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      if (status !== 404) { // 404: another device deleted it first
+        del.disabled = false;
+        problem.textContent = "Not deleted: " + (status ? "the server answered " + status : "no connection");
+        return;
+      }
+    }
+    gone();
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    closed();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
+  return () => dialog.close();
+}
+
 /**
  * One camera's panel at (x, y) in page units, an .audio-bar like the recorder (so the page treats it as a control): the
  * label, Add photo (a hidden file input with no capture attribute, so iPad and Android offer camera and library), a
- * note for "Uploading…" or the last problem, and the thumbnails in upload order. Text only through textContent.
+ * note for "Uploading…", the last problem or a full camera (Add photo is hidden then), and the thumbnails in upload order,
+ * each opening the viewer. Text only through textContent.
  * @param {Session} s @param {PageState} p @param {CameraItem} item
  */
 function buildCamera(s, p, item) {
@@ -1297,6 +1339,8 @@ function buildCamera(s, p, item) {
   let problem = null;
   let queue = Promise.resolve();
   let dropped = false;
+  /** @type {{ id: string, close: () => void } | null} the photo open in the viewer */
+  let viewing = null;
   const input = h("input", { type: "file", accept: "image/*", hidden: "" });
   const add = h("button", { type: "button", class: "add-photo" }, "Add photo");
   const note = h("span", { class: "note", "aria-live": "polite" });
@@ -1310,7 +1354,8 @@ function buildCamera(s, p, item) {
 
   const render = () => {
     const photos = now().photos;
-    note.textContent = sending ? "Uploading…" : problem ?? "";
+    const full = photos.length >= MAX_PHOTOS;
+    note.textContent = sending ? "Uploading…" : problem ?? (full ? FULL_TEXT : "");
     note.classList.toggle("failed", !sending && problem !== null);
     for (const key of shown.keys()) if (!photos.some((ph) => ph.id === key)) shown.delete(key);
     thumbs.replaceChildren(...photos.map((ph, i) => {
@@ -1318,12 +1363,34 @@ function buildCamera(s, p, item) {
       let b = shown.get(ph.id);
       if (!b) {
         b = h("button", { type: "button", class: "thumb" }, h("img", { src: "/files/" + p.sheetId + "/" + ph.file, alt: "" }));
+        b.addEventListener("click", () => open(ph));
         shown.set(ph.id, b);
       }
       b.setAttribute("aria-label", name);
       b.title = name;
       return b;
     }));
+    if (full && document.activeElement === add) shown.get(photos[photos.length - 1]?.id ?? "")?.focus(); // not lost with the button
+    add.classList.toggle("hidden", full);
+    if (viewing && !photos.some((ph) => ph.id === viewing?.id)) viewing.close(); // deleted, here or on another device
+  };
+
+  /** @param {PhotoItem} ph */
+  const open = (ph) => {
+    if (viewing) return;
+    const gone = () => {
+      const cam = now();
+      cam.photos = cam.photos.filter((other) => other.id !== ph.id);
+      problem = null;
+      if (!dropped) render();
+    };
+    const closed = () => {
+      viewing = null;
+      const thumb = shown.get(ph.id);
+      (thumb ?? add).focus(); // Safari does not focus a tapped button, so the dialog cannot give it back by itself
+    };
+    const close = viewPhoto(shown.get(ph.id)?.getAttribute("aria-label") ?? "Photo", "/files/" + p.sheetId + "/" + ph.file, "/api/sheets/" + p.sheetId + "/cameras/" + id + "/photos/" + ph.id, gone, closed);
+    viewing = { id: ph.id, close };
   };
 
   /** @param {File} file */
@@ -1372,6 +1439,7 @@ function buildCamera(s, p, item) {
   s.cameraPanels.set(id, render);
   p.recorders.push(() => {
     dropped = true;
+    viewing?.close();
     if (s.cameraPanels.get(id) === render) s.cameraPanels.delete(id);
   });
   render();

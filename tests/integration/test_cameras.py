@@ -13,7 +13,7 @@ from websockets.sync.client import ClientConnection
 
 from tests.conftest import App, Client, Reply, make_png
 from tests.integration.test_live import _connect
-from tests.integration.test_recordings import names, sheet_folder
+from tests.integration.test_recordings import _trash_with, names, sheet_folder
 from tests.integration.test_spaces import _add, _login
 from tests.integration.test_write_limits import SMALL, _fill_trash
 
@@ -356,3 +356,97 @@ def _next(ws: ClientConnection, kind: str) -> dict[str, Any]:
         pass
     found: dict[str, Any] = msg
     return found
+
+
+# -- deleting a photo, and a page with photos (#166, review S7) ---------------------------------
+
+
+def photo_path(sheet_id: str, photo: dict[str, Any], camera: str = CAM) -> str:
+    return f"/api/sheets/{sheet_id}/cameras/{camera}/photos/{photo['id']}"
+
+
+def test_a_deleted_photo_moves_to_its_own_trash_folder(app: App) -> None:
+    sid, _ = sheet_with_camera(app)
+    first = upload(app.client, sid).json["photo"]
+    second = upload(app.client, sid).json["photo"]
+    picture = stored(app, sid, first).read_bytes()
+    reply = app.client.delete(photo_path(sid, first))
+    assert (reply.status, reply.json) == (200, {"ok": True})
+    assert reply_cameras(app, sid)[0]["photos"] == [second]
+    assert app.client.get(f"/files/{sid}/{first['file']}").status == 404
+    (trashed,) = (app.data / "trash").iterdir()
+    assert trashed.name.endswith(f"-{sid}-photo-{first['id']}")
+    assert names(trashed) == {first["file"], "photo.json"}
+    assert (trashed / first["file"]).read_bytes() == picture
+    record = {k: first[k] for k in ("id", "uploaded", "w", "h")}
+    assert json.loads((trashed / "photo.json").read_text()) == {"camera": CAM, **record}
+    folder = sheet_folder(app, sid)
+    assert not (folder / first["file"]).exists()
+    kept = json.loads((folder / "photos.json").read_text())["items"]
+    assert [r["id"] for r in kept] == [second["id"]]
+
+
+def test_a_full_camera_takes_a_photo_again_after_a_delete(app: App) -> None:
+    sid, _ = sheet_with_camera(app)
+    photos = [upload(app.client, sid).json["photo"] for _ in range(5)]
+    assert upload(app.client, sid).status == 409
+    assert app.client.delete(photo_path(sid, photos[2])).status == 200
+    assert upload(app.client, sid).status == 201
+
+
+def test_deleting_an_unknown_photo_is_404_and_moves_nothing(
+    app: App, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sid, page = sheet_with_camera(app)
+    both = [{"id": c, "page": page, "x": 1, "y": 1} for c in (CAM, CAM2)]
+    write_cameras(app, sid, both)
+    photo = upload(app.client, sid).json["photo"]
+    assert app.client.delete(photo_path("a" * 12, photo)).status == 404
+    assert app.client.delete(photo_path(sid, photo, "b" * 12)).status == 404
+    assert app.client.delete(photo_path(sid, photo, CAM2)).status == 404  # another camera's
+    assert app.client.delete(photo_path(sid, {"id": "d" * 12})).status == 404
+    ann = _login(app, _add(app, capsys, "Ann"))
+    assert app.client.put(f"/api/sheets/{sid}/public", {"public": True}).status == 200
+    assert ann.delete(photo_path(sid, photo)).status == 404  # the admin's, even on a public sheet
+    form: dict[str, str | None] = {"Content-Type": "text/plain"}
+    assert app.client.request("DELETE", photo_path(sid, photo), headers=form).status == 415
+    assert reply_cameras(app, sid)[0]["photos"] == [photo]
+    assert app.client.delete(photo_path(sid, photo)).status == 200
+    assert app.client.delete(photo_path(sid, photo)).status == 404  # already gone
+    assert len(list((app.data / "trash").iterdir())) == 1
+
+
+def test_a_delete_reaches_every_device_on_the_sheet(app: App) -> None:
+    sid, _ = sheet_with_camera(app)
+    first = upload(app.client, sid).json["photo"]
+    second = upload(app.client, sid).json["photo"]
+    with _connect(app, f"/ws?sheet={sid}") as one, _connect(app, f"/ws?sheet={sid}") as two:
+        assert app.client.delete(photo_path(sid, first)).status == 200
+        for ws in (one, two):
+            assert _next(ws, "camera") == {"type": "camera", "id": CAM, "photos": [second]}
+
+
+@pytest.mark.parametrize("by", ["page delete", "changes file"])
+def test_removing_a_page_moves_its_cameras_photos_and_records(app: App, by: str) -> None:
+    sid, page = sheet_with_camera(app)
+    added = app.client.post(f"/api/sheets/{sid}/pages", {}).json
+    other = next(p["id"] for p in added["pages"] if p["id"] != page)
+    spots = [{"id": CAM, "page": page, "x": 1, "y": 1}, {"id": CAM2, "page": other, "x": 1, "y": 1}]
+    write_cameras(app, sid, spots)
+    gone = [upload(app.client, sid).json["photo"] for _ in range(2)]
+    stays = upload(app.client, sid, camera=CAM2).json["photo"]
+    if by == "page delete":
+        assert app.client.delete(f"/api/sheets/{sid}/pages/{page}").status == 200
+    else:
+        assert app.live is not None
+        changes = json.dumps({"ops": [{"op": "delete_page", "page": page}]}).encode()
+        assert app.live.spaces.store(app.data.name).apply_changes(sid, changes) == 1
+    trashed = _trash_with(app, "page.json")
+    assert {p["file"] for p in gone} <= names(trashed)
+    records = [{"camera": CAM, **{k: p[k] for k in ("id", "uploaded", "w", "h")}} for p in gone]
+    assert json.loads((trashed / "page.json").read_text())["photos"] == records
+    folder = sheet_folder(app, sid)
+    assert {n for n in names(folder) if n.startswith("photo-")} == {stays["file"]}
+    kept = json.loads((folder / "photos.json").read_text())["items"]
+    assert [r["id"] for r in kept] == [stays["id"]]
+    assert [c["photos"] for c in reply_cameras(app, sid)] == [[stays]]
