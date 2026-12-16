@@ -205,6 +205,8 @@ def test_the_dialog_offers_check_make_and_update_and_sends_the_choice_with_the_n
     _footer_ask(page, 1).click()
     dialog = page.get_by_role("dialog", name="Request to Claude")
     expect(dialog.get_by_role("radio")).to_have_count(3)
+    order = dialog.locator("input[type=radio]").evaluate_all("(rs) => rs.map((r) => r.value)")
+    assert order == ["check", "update", "make"]
     expect(dialog.get_by_role("radio", name="Check")).to_be_checked()
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()
