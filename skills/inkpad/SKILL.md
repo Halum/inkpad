@@ -66,7 +66,7 @@ Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within th
 | Share with every member (admin only) | `PUT /api/sheets/<id>/public` or `PUT /api/folders/<id>/public` body `{"public": true}` (`false` stops it at once) |
 | Arrange a list | `PUT /api/order` body `{"list": "main", "ids": [...]}` (or a folder id as `list`; folder and sheet ids mixed, the whole list as it should show). Without a session write `$SPACE/order.json`, `{ "main": [ids], "folders": { "<folderId>": [ids] } }`, by temp file and rename |
 
-Done when it answers 200 (a create 201) with the changed folder or sheet.
+Done when it answers 200 (a create 201) with the changed folder or sheet; `PUT /api/order` answers `{"ok": true}`.
 
 Public sheets (agent ADRs 0034 and 0056): members see them read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy. A copy keeps `instructions.md` with its page ids mapped, so checking it works like any sheet in that member's space, and it stays when the original goes private. A public folder makes everything below it public; a subfolder can be public alone (members see it at the top of their Public section, never its private parent). A folder copy copies the whole tree as a new top-level folder, called "Name (2)", "(3)" and so on when the name is taken.
 
@@ -191,7 +191,7 @@ To change some pages of a sheet without losing its id, folder, list place or pos
 | Delete a sheet | `DELETE /api/sheets/<id>` |
 | Delete a folder with everything in it | `DELETE /api/folders/<id>` (`GET /api/folders/<id>` first: it counts the folders and sheets below) |
 
-Done when it answers 200 with the changed sheet; a DELETE answers `{"ok": true}`.
+Done when it answers 200 with the sheet (Add and Delete page: the sheet with its new page list); Delete a sheet or folder answers `{"ok": true}`.
 
 Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. A deleted folder leaves `$SPACE/trash/<stamp>-<folderId>.tree.json` (its folder records and sheet ids): restore it by moving each sheet folder with that stamp back (after a delete that was stopped and repeated, the first run's sheets have an earlier stamp and are not listed in the file: look for the folder's sheets by id in the trash too) into `$SPACE/sheets/` and putting the records back into `$SPACE/folders.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
 
