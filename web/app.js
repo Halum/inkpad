@@ -269,8 +269,8 @@ function setAgent(state) {
 
 const ASK_KINDS = /** @type {const} */ ([
   ["check", "Check", "Mark my answers in red"],
-  ["make", "Make", "Prepare this sheet's pages"],
   ["update", "Update", "Change the pages Claude made"],
+  ["make", "Make", "Prepare this sheet's pages"],
 ]);
 const NOTE_MAX = 1000;
 
@@ -492,6 +492,7 @@ const ICONS = {
   forward: ["M13 7l5 5-5 5M6 7l5 5-5 5"],
   record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
   discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
+  eraser: ["M8 20l-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20", "M8 20h12", "M9 8.2l6.8 6.8"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -3199,7 +3200,8 @@ async function showSheet(id, token) {
     });
     return [size, b];
   }));
-  const eraser = toolButton("Eraser", "eraser", ["Eraser"]);
+  const eraser = toolButton("Eraser", "eraser", [icon("eraser")], "icon");
+  eraser.title = "Eraser";
   const text = toolButton("Text", "text", ["Text"]);
   const scratch = h("button", { type: "button", "aria-label": "Scratch out to erase" }, "Scratch");
   scratch.addEventListener("click", () => {
@@ -3244,7 +3246,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, askSheet, hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton, debugButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, debugButton), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();

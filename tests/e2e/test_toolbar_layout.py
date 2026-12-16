@@ -3,7 +3,7 @@
 The list's New sheet sits right of the title.
 """
 
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
@@ -73,8 +73,19 @@ def test_every_toolbar_control_is_a_full_touch_target(page: Page, app: App, ink:
 def test_text_buttons_in_the_sheet_toolbar_are_8px_apart(page: Page, app: App, ink: Ink) -> None:
     ink.open_sheet(app.new_sheet(NAME))
     gap = page.evaluate(TEXT_GAP_JS)
-    assert gap["count"] >= 3, gap  # Marks, Eraser, Scratch
+    assert gap["count"] >= 3, gap  # Marks, Text, Scratch
     assert gap["min"] >= 8, gap
+
+
+def test_eraser_is_an_icon_before_text(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet(NAME))
+    eraser = page.get_by_role("button", name="Eraser", exact=True)
+    expect(eraser.locator("svg")).to_have_count(1)
+    expect(eraser).to_have_text("")
+    e, t = eraser.bounding_box(), page.get_by_role("button", name="Text", exact=True).bounding_box()
+    assert e
+    assert t
+    assert e["x"] + e["width"] <= t["x"]
 
 
 def test_new_sheet_is_right_of_the_title(page: Page, app: App) -> None:
