@@ -207,6 +207,27 @@ def test_a_member_reads_a_public_sheet_stripped_to_its_backgrounds_and_audio(
     assert audio.body.startswith(b"ID3")
 
 
+def test_a_camera_on_a_photo_page_is_left_out_of_the_public_reply_and_the_copy(
+    three: tuple[App, Client, Client],
+) -> None:
+    app, ann, _ = three
+    sheet = app.new_sheet("Zwei Seiten")
+    second = app.client.post(f"/api/sheets/{sheet['id']}/pages", {}).json
+    folder = app.data / "sheets" / sheet["id"]
+    data = json.loads((folder / "sheet.json").read_text())
+    photo_page = data["pages"][-1]["id"]
+    data["pages"][-1]["photo"] = True  # as an image layout item with a photo leaves it
+    (folder / "sheet.json").write_text(json.dumps(data))
+    kept = {"id": CAM, "page": data["pages"][0]["id"], "x": 1, "y": 2, "label": None}
+    on_photo = {"id": "d" * 12, "page": photo_page, "x": 1, "y": 2, "label": None}
+    (folder / "cameras.json").write_text(json.dumps({"items": [kept, on_photo]}))
+    assert second, "a second page was added"
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    assert ann.get(f"/api/sheets/{sheet['id']}").json["cameras"] == [kept]
+    copy = ann.post(f"/api/sheets/{sheet['id']}/copy", {}).json
+    assert [c["id"] for c in copy["cameras"]] == [CAM]
+
+
 def test_every_other_route_on_a_public_sheet_answers_404_like_a_missing_one(
     three: tuple[App, Client, Client],
 ) -> None:
