@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad as a new sheet, attach an audio file to a page for listening practice, place recorders for spoken answers and grade their transcripts, place cameras for notebook answers and read their photos, write red marks (corrections) on a page, rename, add or delete sheets and pages, or restore from the trash.
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), place audio, recorders or cameras on a page and read their transcripts and photos, write red marks (corrections), organize sheets into nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, or debug an Ask Claude run.
 ---
 
 # Ink Pad (operating it as an agent)
@@ -10,7 +10,7 @@ Ink Pad is a notebook web app: the writer uses a pen on the iPad, the server sav
 Fill in two values for your install before using the steps below:
 
 - `$INK`: the Ink Pad folder on the server machine (its `data/` holds everything). Double-quote it in commands.
-- `$API`: the base URL the app is served at, for example `https://ink.example.com` or `http://localhost:8000`. Mutating requests need `-H 'Content-Type: application/json'` (else 415; the one exception is a recording upload, `POST /api/sheets/<id>/recorders/<recorder>/recording`, which the page app sends as `audio/mp4`, `audio/webm` or `audio/ogg`, agent ADR 0041, and a photo upload, `POST /api/sheets/<id>/cameras/<camera>/photos`, sent as `image/jpeg`, `image/png` or `image/webp`, agent ADR 0058), and the host must be one the server answers to (`INKPAD_ALLOWED_HOSTS`, else 421).
+- `$API`: the base URL the app is served at, for example `https://ink.example.com` or `http://localhost:8000`. Mutating requests need `-H 'Content-Type: application/json'` (else 415), and the host must be one the server answers to (`INKPAD_ALLOWED_HOSTS`, else 421).
 
 Two more come from the install:
 
@@ -25,7 +25,11 @@ The whole site is behind a member key; each member sees only their own space, so
 curl -s -c "$JAR" -X POST -H 'Content-Type: application/json' -d '{"key":"<member key>"}' $API/api/login
 ```
 
-Ask the user for the key and do not save it anywhere; the cookie jar holds only the session. Files under `$SPACE` need no login when you work on the server machine. A wrong key answers 401 after a quarter of a second.
+Ask the user for the key and do not save it anywhere; the cookie jar holds only the session. Files under `$SPACE` need no login when you work on the server machine.
+
+On the very first start the server writes the admin key to `$INK/data/first-admin-key.txt` (deleted at the first admin login); tell the user where it is rather than reading it out.
+
+If the data folder is synced to another machine, act on the server machine: that is where the files are current, and the server is their only writer.
 
 Replace the admin key (lost, or to log every admin device out) on the server machine, also while the server runs; it prints the new key once, for the user, and ends every admin session:
 
@@ -33,7 +37,9 @@ Replace the admin key (lost, or to log every admin device out) on the server mac
 cd "$INK" && .venv/bin/python -m inkpad.members replace-admin-key
 ```
 
-Members (on the server machine, also while it runs; print a key only for the user to hand over, never store it):
+## Members
+
+On the server machine, also while it runs (print a key only for the user to hand over, never store it):
 
 ```bash
 cd "$INK" && .venv/bin/python -m inkpad.members add "<name>"       # prints the new member's key once (not a 12-hex name)
@@ -42,21 +48,35 @@ cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, 
 cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space and Claude folder to data/trash
 ```
 
-The admin can do the same from the Members page in the app (tap his name in the list), which also shows each member's last visit, last Ask Claude and runs today, in the last 7 days and in all; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `PATCH /api/members/<id>` `{"name": ...}` (rename: only the name changes, agent ADR 0040), `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
+The admin can do the same from the Members page in the app, which also shows each member's activity and space size; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `PATCH /api/members/<id>` `{"name": ...}` (rename: only the name changes, agent ADR 0040), `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
 
-Ask Claude limits (agent ADR 0035): a member who is not the admin gets 50 runs per Berlin day, and at most 10 runs go on at once on the server; past either, the ask answers 429 with the reason and starts nothing. A user who says Ask Claude refused is told which limit it was; nothing needs fixing on the server.
-
-Cap on members' spaces (agent ADR 0039): every member but the admin has at most `INKPAD_MEMBER_SPACE_MB` (500) MB in their space, trash included; there is no cap on the number of sheets, folders or pages. Past it, new sheets, copies, folders, pages and Ask Claude answer 413 with the reason, and new ink waits on the device as Not saved. The Members page shows each space's size. A member whose space is full gets room only when their trash is emptied or the setting is raised: ask Sajjad before removing anything from their trash (deleting from `data/` needs his yes), and only in the space of the member he names.
-
-Ask Claude's wall and login (agent ADR 0036): each run is walled in by bubblewrap and sees only its sheet folder and the member's Claude folder `data/claude/<member id>/` (its session transcripts; leave it alone). A run that fails with "bubblewrap (bwrap) is not installed" needs `apt install bubblewrap` on the server. A run cannot reach the network except the Anthropic API (agent ADR 0037); `wall gate refused` in the server log names the first host a run tried, and a count follows when the run made more. "Not logged in" means the server's `.env` lacks the token: tell Sajjad to run `claude setup-token` on the server as the server's user and add the line `CLAUDE_CODE_OAUTH_TOKEN=<token>` to the `.env` in the Ink Pad folder (no restart needed). Never create, read out or log the token yourself. A recorder's transcript (agent ADR 0042) is a machine transcript by Whisper small, written by the server only: read `transcript-<id>.json`, never write it or a recording. One that ends `failed` with "bubblewrap is not installed" or "the transcription model is not installed" needs the server setup in docs/deploy.md: tell Sajjad. `refusing <path>: not a regular file` in the server log means a link, FIFO or socket sits in a sheet folder (agent ADR 0038): the server ignores it; tell Sajjad, do not follow or remove it.
+Cap on members' spaces (agent ADR 0039): every member but the admin has at most `INKPAD_MEMBER_SPACE_MB` (500) MB in their space, trash included; there is no cap on the number of sheets, folders or pages. Past it, new sheets, copies, folders, pages and Ask Claude answer 413 with the reason, and new ink waits on the device as Not saved. A member whose space is full gets room only when their trash is emptied or the setting is raised: ask the user before removing anything from their trash, and only in the space of the member the user names.
 
 To put a PDF or image into one member's list, only when the user names that member: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 
-Public sheets (agent ADR 0034): to share one of the admin's sheets or folders with every member, switch it public as the admin: `curl -s -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"public":true}' $API/api/sheets/<id>/public` (or `/api/folders/<id>/public`; `false` switches it off at once). Members see it read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy; a copy keeps `instructions.md` with its page ids mapped, so checking a member's copy works like any sheet in their space. Copies stay when the original goes private. A public folder makes everything below it public (agent ADR 0056), and a subfolder can be switched public alone (members see it at the top of their Public section, never its private parent); a folder copy copies the whole tree as a new top-level folder. Folders nest (agent ADR 0053, at most 10 levels): `GET /api/folders` entries carry `parent`, and `POST /api/folders` with `{"name":"Übungen","parent":"<folderId>"}` creates one inside another; `PUT /api/folders/<id>/parent` with `{"parent":"<folderId>"}` or `{"parent":null}` (the main list) moves a folder with everything in it (400 into itself, below itself or past 10 levels, 409 when the new parent has the name). Folder names are unique within their parent, ignoring case and surrounding spaces (agent ADR 0051): creating or renaming a folder to a sibling's name answers 409, and a folder copy into a space that has the name is called "Name (2)", "(3)", and so on.
+## Folders and public sheets
 
-On the very first start the server writes the admin key to `$INK/data/first-admin-key.txt` (deleted at the first admin login); tell the user where it is rather than reading it out.
+Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, ignoring case and surrounding spaces (agent ADR 0051): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
 
-If the data folder is synced to another machine, act on the server machine: that is where the files are current, and the server is their only writer.
+| Action | Request |
+|---|---|
+| List folders | `GET /api/folders` (each entry carries `parent`) |
+| Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` (no `parent`: the main list) |
+| Rename a folder | `PATCH /api/folders/<id>` body `{"name": "..."}` |
+| Move a folder with everything in it | `PUT /api/folders/<id>/parent` body `{"parent": "<folderId>"}`, or `{"parent": null}` for the main list (400 into itself, below itself or past 10 levels) |
+| Move a sheet | `PUT /api/sheets/<id>/folder` body `{"folder": "<folderId>"}`, or `{"folder": null}` |
+| Share with every member (admin only) | `PUT /api/sheets/<id>/public` or `PUT /api/folders/<id>/public` body `{"public": true}` (`false` stops it at once) |
+
+Public sheets (agent ADRs 0034 and 0056): members see them read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy. A copy keeps `instructions.md` with its page ids mapped, so checking it works like any sheet in that member's space, and it stays when the original goes private. A public folder makes everything below it public; a subfolder can be public alone (members see it at the top of their Public section, never its private parent). A folder copy copies the whole tree as a new top-level folder, called "Name (2)", "(3)" and so on when the name is taken.
+
+## When Ask Claude or a transcript fails
+
+- Ask refused with 429: a member who is not the admin gets 50 runs per Berlin day, and at most 10 runs go on at once on the server (agent ADR 0035). Tell the user which limit it was; nothing needs fixing.
+- "bubblewrap (bwrap) is not installed": run `apt install bubblewrap` on the server. Each run is walled in and sees only its sheet folder and the member's Claude folder `data/claude/<member id>/` (its session transcripts; leave it alone, agent ADR 0036).
+- `wall gate refused` in the server log: a run tried to reach a host other than the Anthropic API, the only one it may reach (agent ADR 0037). The log names the first host, then a count when there were more.
+- "Not logged in": the server's `.env` lacks the token. Tell the user to run `claude setup-token` on the server as the server's user and add `CLAUDE_CODE_OAUTH_TOKEN=<token>` to the `.env` in the Ink Pad folder (no restart needed). Never create, read out or log the token yourself.
+- A transcript that ends `failed` with "bubblewrap is not installed" or "the transcription model is not installed": the server setup in docs/deploy.md is missing; tell the user.
+- `refusing <path>: not a regular file` in the server log: a link, FIFO or socket sits in a sheet folder (agent ADR 0038). The server ignores it; tell the user, do not follow or remove it.
 
 ## Find a sheet
 
