@@ -83,11 +83,13 @@ PHOTO_CHECK_LINES = (
     " without quoting an answer key.",
 )
 PHOTO_CHANGES_LINE = "Open the photos the request needs with the Read tool."
-PHOTO_IMAGE_LINES = (  # the image item's photo source (agent ADR 0061), only when there are cameras
+PHOTO_IMAGE_LINE = (  # the image item's photo source (agent ADR 0061), only when there are cameras
     'An image may also show a photo: "source": {"photo": "<photoId>", "camera": "<cameraId>"},'
     " with crop in the photo's pixels (its w and h are in photos.json in this folder). Use it"
-    " to show a camera's photo on a page, for example to mark directly on the handwriting.",
-    "To draw over a page that shows a photo, use draw_on, not set_background, so the photo stays.",
+    " to show a camera's photo on a page, for example to mark directly on the handwriting."
+)
+DRAW_ON_PHOTO_LINE = (  # when there are cameras or photo pages (#168 review S2)
+    "To draw over a page that shows a photo, use draw_on, not set_background, so the photo stays."
 )
 NOTE_MAX = 1000
 STDERR_KEPT = 4000
@@ -400,6 +402,7 @@ class Agent:
         if regular(self.store.sheets / sheet_id / "instructions.md"):
             lines.append("Read instructions.md in this folder first and follow it.")
         photos = self._photo_lines(sheet_id)
+        photo_pages = any(p.get("photo") for p in self.store.get_sheet(sheet_id)["pages"])
         lines += photos
         if refusal := self._last_refusal(sheet_id):
             lines.append(
@@ -429,7 +432,8 @@ class Agent:
             " picture is fitted into the box keeping its shape: contain (the default) shows all"
             ' of it, centred; "fit": "cover" fills the box and trims the rest. "crop": [x, y, w,'
             " h] takes part of the source first, in page units. At most 10 images per file.",
-            *(PHOTO_IMAGE_LINES if photos else ()),
+            *((PHOTO_IMAGE_LINE,) if photos else ()),
+            *((DRAW_ON_PHOTO_LINE,) if photos or photo_pages else ()),
             'Every item may have "color": "black", "grey", "lightgrey", "white", "blue", "red" or'
             ' any "#rrggbb" (a colour close to #ff1744, the colour of the marks, is refused).'
             " Leave room to write: lines of 60 to 80 units apart are comfortable.",

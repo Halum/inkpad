@@ -6,7 +6,7 @@ Status: agent decision, awaiting review. Spec: GitHub issue #164 (its "Review ro
 
 **A page source is the page as shown.** A page's stored background can be any size (an imported PDF page, a photo JPEG). The source is that background fitted to the page, 1240 x 1754 and white when there is none, so a page source's crop is in the page units the agent already uses for everything else; a photo's crop is in its own pixels, which photos.json lists. Both are read once, before any op applies, so a file cannot read its own half-made result.
 
-**Prompt.** Make and update describe the image item with a page source always; the photo source and the advice to use draw_on over a photo page come only when the sheet has cameras, so a sheet without cameras keeps a prompt with no camera words (0059).
+**Prompt.** Make and update describe the image item with a page source always; the photo source comes only when the sheet has cameras, so a sheet without cameras keeps a prompt with no camera words (0059), and the advice to use draw_on over a photo page comes when it has cameras or a photo page.
 
 **Limits.** At most 10 image items per file, because each source is decoded under the store lock; a photo goes through the upload's decode (pixel count checked before a pixel is decoded).
 

@@ -137,6 +137,7 @@ MISSING = "0123456789ab"
         {"crop": [0, 0, 301, 200]},
         {"crop": [-1, 0, 10, 10]},
         {"crop": [0, 0, 0, 10]},
+        {"crop": [10, 10, 0.4, 0.4]},
         {"crop": [0, 0, 10]},
         {"x": 1000, "w": 300},
         {"h": 0},
@@ -154,6 +155,9 @@ def test_a_bad_image_fails_the_whole_file_and_changes_nothing(
     assert _ask(agent_app, sheet_id, {"kind": "make", "note": note}).status == 202
     assert _wait_not_working(agent_app, sheet_id) == "failed"
     assert _pages(agent_app, sheet_id) == before
+    requests = agent_app.data / "sheets" / sheet_id / "requests"
+    result = json.loads(next(requests.glob("*.result.json")).read_text())
+    assert "changes.json" in result["stderr"]  # refused as a bad file, not a crash
 
 
 def test_a_camera_on_a_deleted_page_is_no_source(agent_app: App) -> None:
@@ -326,3 +330,15 @@ def test_the_make_and_update_prompts_describe_the_image_item(agent_app: App, kin
     plain = _prompt(agent_app, agent_app.new_sheet()["id"], kind)
     assert '"source": {"page": "<pageId>"}' in plain
     assert '"photo"' not in plain  # no cameras: the prompt names no photo source
+
+
+def test_a_sheet_with_a_photo_page_but_no_cameras_still_gets_the_draw_on_advice(
+    agent_app: App,
+) -> None:
+    sheet_id, first, photo = _photo(agent_app)
+    image = _image({"photo": photo, "camera": CAM})
+    _run(agent_app, sheet_id, "make", [{"op": "draw_on", "page": first, "layout": [image]}])
+    (agent_app.data / "sheets" / sheet_id / "cameras.json").write_text('{"items": []}')
+    prompt = _prompt(agent_app, sheet_id, "update")
+    assert "use draw_on, not set_background" in prompt
+    assert '"camera": "<cameraId>"' not in prompt  # no camera, so no photo source

@@ -1828,7 +1828,10 @@ class Store:
                     x, y, w, h = crop
                     if x + w > picture.width or y + h > picture.height:
                         raise _fail("crop is outside the source")
-                    picture = picture.crop((round(x), round(y), round(x + w), round(y + h)))
+                    box = (round(x), round(y), round(x + w), round(y + h))
+                    if box[2] <= box[0] or box[3] <= box[1]:
+                        raise _fail("crop is smaller than one pixel")
+                    picture = picture.crop(box)
                 found[_source_key(item)] = (picture, marked)
         return found
 
