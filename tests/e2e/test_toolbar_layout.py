@@ -48,7 +48,7 @@ def one_line_per_row(page: Page) -> None:
 def test_sheet_toolbar_is_two_rows_at_820px(page: Page, app: App, ink: Ink) -> None:
     ink.open_sheet(app.new_sheet(NAME))
     one_line_per_row(page)
-    assert page.get_by_role("button", name="Ask Claude about this sheet").is_visible()
+    assert page.get_by_role("button", name="Ask AI about this sheet").is_visible()
 
 
 def test_sheet_toolbar_stays_two_rows_with_a_much_wider_font(

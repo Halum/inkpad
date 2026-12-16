@@ -302,7 +302,7 @@ final class InkPadUITests: XCTestCase {
         tap(web, "Debug")
         XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10), "Debug did not open its panel")
         tap(web, "Debug")
-        tap(web, "Ask Claude about this sheet")
+        tap(web, "Ask AI about this sheet")
         XCTAssertTrue(el(web, "Send").waitForExistence(timeout: 10), "Ask Claude did not open its dialog")
     }
 
