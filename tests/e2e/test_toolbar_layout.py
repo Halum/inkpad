@@ -3,6 +3,7 @@
 The list's New sheet sits right of the title.
 """
 
+import pytest
 from playwright.sync_api import Page, expect
 
 from tests.conftest import App
@@ -126,3 +127,27 @@ def test_phone_tools_row_scrolls_and_the_sheet_row_fits(page: Page, app: App, in
     )
     assert row_fit[0] is True  # the sheet row fits
     assert (page.locator("#bar h1").bounding_box() or {"width": 0})["width"] >= 80
+
+
+@pytest.mark.parametrize("view", ["folder", "members"])
+@pytest.mark.parametrize("size", [(1180, 820), (820, 1180)])
+def test_back_sits_where_it_does_in_a_sheet(
+    page: Page, app: App, ink: Ink, view: str, size: tuple[int, int]
+) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    folder = app.client.post("/api/folders", {"name": "Deutsch"}).json
+    sheet = app.new_sheet(NAME)
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    ink.open_sheet(sheet)
+    in_sheet = page.get_by_role("link", name="Back to Deutsch").bounding_box()
+    page.goto(f"/#/folder/{folder['id']}" if view == "folder" else "/#/members")
+    back = page.get_by_role("link", name="Back to all sheets")
+    expect(back).to_have_text("\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK}")
+    other = back.bounding_box()
+    assert in_sheet
+    assert other
+    for key in ("x", "y", "width", "height"):
+        assert abs(other[key] - in_sheet[key]) <= 1, (key, other, in_sheet)
+    # A bar with Back spans the full width on both sides, like the sheet's.
+    pad = page.evaluate("[getComputedStyle(bar).paddingLeft, getComputedStyle(bar).paddingRight]")
+    assert pad[0] == pad[1], pad

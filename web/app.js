@@ -3238,7 +3238,7 @@ async function showSheet(id, token) {
 
   // Back goes to the sheet's folder when it has one that still exists, else to the main list.
   const folder = /** @type {{ folders: FolderRow[] }} */ (folderReply).folders.find((f) => f.id === data.folder);
-  const back = h("a", { class: "btn glyph", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
+  const back = h("a", { class: "btn glyph back", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
   const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask AI about this sheet", title: "Ask AI about this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
@@ -3280,7 +3280,7 @@ function watchPages(s) {
  * @param {Session} s @param {string} name
  */
 function showPublicSheet(s, name) {
-  const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
+  const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Sheets" }, "‹");
   const copy = h("button", { type: "button", class: "primary" }, "Copy to my sheets");
   copy.addEventListener("click", guarded(async () => {
     const made = /** @type {SheetSummary} */ (await api("POST", "/api/sheets/" + s.id + "/copy", {}));
@@ -3958,7 +3958,7 @@ async function showFolder(id, token) {
  */
 function folderPath(above, name, prefix) {
   const parent = above.at(-1);
-  const back = h("a", { class: "btn", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
+  const back = h("a", { class: "btn glyph back", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹");
   const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
   const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
   return { back, path };
@@ -4057,7 +4057,7 @@ async function showMembers(token) {
   }
   const { members } = /** @type {{ members: MemberRow[] }} */ (await api("GET", "/api/members"));
   if (token !== route) return;
-  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Back to all sheets" }, "‹");
   const add = h("button", { type: "button", class: "primary" }, "Add member");
   add.addEventListener("click", guarded(async () => {
     const name = prompt("Name of the new member")?.trim();
