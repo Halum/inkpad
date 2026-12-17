@@ -508,15 +508,9 @@ const FLAG_BYTES = 240 * 1024; // upload size limit
 const BEACON_BYTES = 60 * 1024; // sendBeacon budget: 64 KiB in flight, shared with keepalive fetches (issue 55)
 const FLAGS_MAX = 50; // the server refuses more flags in one body
 /** @typedef {{ n: number, t: number, at: string }} Flag */
-/** @type {"off" | "panel" | "quiet"} */
-let debugView = "off";
-try {
-  const saved = localStorage.getItem(DEBUG_KEY);
-  debugView = saved === "1" ? "panel" : saved === "quiet" ? "quiet" : "off";
-} catch {
-  /* storage blocked: off */
-}
-let debugOn = debugView !== "off";
+// Debug is the admin's alone (agent ADR 0064): off until whoAmI says this is the admin, then allowDebug.
+let debugAllowed = false;
+let debugOn = false;
 /** @type {{ t: number, msg: string }[]} t is ms since the page loaded */
 const debugEntries = [];
 /** @typedef {Flag & { sent: boolean, busy: boolean, small: boolean }} DebugFlag */
@@ -539,12 +533,11 @@ try {
 } catch {
   /* storage blocked: on */
 }
-palmGuardOn = !debugOn || palmStored;
 const palmLabel = () => (palmStored ? "Palm guard on" : "Palm guard off");
 const palmSwitches = [0, 1].map(() => h("button", { type: "button", "aria-pressed": String(palmStored) }, palmLabel()));
 const [panelPalm, barPalm] = palmSwitches;
-const debugBar = h("div", { id: "debug-bar", class: debugView === "quiet" ? "" : "hidden" }, barFlag, barShow, /** @type {HTMLElement} */ (barPalm), barNote);
-const debugPanel = h("div", { id: "debug", class: debugView === "panel" ? "" : "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, /** @type {HTMLElement} */ (panelPalm), debugNote));
+const debugBar = h("div", { id: "debug-bar", class: "hidden" }, barFlag, barShow, /** @type {HTMLElement} */ (barPalm), barNote);
+const debugPanel = h("div", { id: "debug", class: "hidden" }, debugLines, h("div", { class: "row" }, ...debugButtons, /** @type {HTMLElement} */ (panelPalm), debugNote));
 document.body.append(debugPanel, debugBar);
 const debugButton = h("button", { type: "button", class: "icon", "aria-label": "Debug", title: "Debug", "aria-pressed": String(debugOn) }, statusIcon("debug"));
 
@@ -571,7 +564,6 @@ function setDebugNote(text) {
 /** @param {"off" | "panel" | "quiet"} view */
 function setDebugView(view) {
   const wasOn = debugOn;
-  debugView = view;
   debugOn = view !== "off";
   debugPanel.classList.toggle("hidden", view !== "panel");
   debugBar.classList.toggle("hidden", view !== "quiet");
@@ -587,6 +579,17 @@ function setDebugView(view) {
     dlog("debug on");
     dlog(palmLabel().toLowerCase());
     dlog(scrollLabel().toLowerCase());
+  }
+}
+/** The admin is logged in: show the view this device saved, once per page load. */
+function allowDebug() {
+  if (debugAllowed) return;
+  debugAllowed = true;
+  try {
+    const saved = localStorage.getItem(DEBUG_KEY);
+    if (saved === "1" || saved === "quiet") setDebugView(saved === "1" ? "panel" : "quiet");
+  } catch {
+    /* storage blocked: off */
   }
 }
 for (const b of palmSwitches)
@@ -605,7 +608,6 @@ for (const b of palmSwitches)
     }
     dlog(palmLabel().toLowerCase());
   });
-dlog(palmLabel().toLowerCase()); // on load
 // Script scroll switch (issue 67): touch-action none on the pages, so WebKit never starts a native pan
 // there while a palm rests; one finger scrolls the window from script instead (attachDrawing).
 const SCROLL_KEY = "inkpad.scriptScroll";
@@ -627,7 +629,6 @@ function applyDebugSwitches() {
   scriptScroll = scrollStored && debugOn;
   document.body.classList.toggle("script-scroll", scriptScroll);
 }
-applyDebugSwitches();
 for (const b of scrollSwitches)
   b.addEventListener("click", () => {
     scrollStored = !scrollStored;
@@ -644,7 +645,6 @@ for (const b of scrollSwitches)
     applyDebugSwitches();
     dlog(scrollLabel().toLowerCase());
   });
-dlog(scrollLabel().toLowerCase()); // on load
 debugButton.addEventListener("click", () => setDebugView(debugOn ? "off" : "panel"));
 const [debugCopy, debugSave, debugClear, debugFlag, debugHide] = debugButtons;
 debugHide?.addEventListener("click", () => setDebugView("quiet"));
@@ -3147,7 +3147,8 @@ function liveSocket(s) {
 
 /** @param {string} id @param {number} token */
 async function showSheet(id, token) {
-  const [sheetReply, folderReply] = await Promise.all([api("GET", "/api/sheets/" + id), api("GET", "/api/folders").catch(() => ({ folders: [] }))]);
+  // Who is logged in comes before the toolbar is drawn, so Debug never appears late and shifts it; unknown means no Debug.
+  const [sheetReply, folderReply] = await Promise.all([api("GET", "/api/sheets/" + id), api("GET", "/api/folders").catch(() => ({ folders: [] })), whoAmI().catch(() => null)]);
   const data = /** @type {SheetReply} */ (sheetReply);
   if (token !== route) return;
   /** @type {Session} */
@@ -3246,7 +3247,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, askSheet, hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, debugButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
@@ -3831,8 +3832,11 @@ const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showLis
 /** Who is logged in on this device, fetched once per page load. @type {Promise<{ name: string, admin: boolean }> | null} */
 let me = null;
 const whoAmI = () =>
-  (me ??= /** @type {Promise<{ name: string, admin: boolean }>} */ (api("GET", "/api/me")).catch((err) => {
-    me = null; // an offline blip must not stick: the next list draw asks again
+  (me ??= /** @type {Promise<{ name: string, admin: boolean }>} */ (api("GET", "/api/me")).then((member) => {
+    if (member.admin) allowDebug();
+    return member;
+  }).catch((err) => {
+    me = null; // an offline blip must not stick: the next list or sheet asks again
     throw err;
   }));
 
