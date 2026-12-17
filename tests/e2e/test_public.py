@@ -165,9 +165,9 @@ def test_a_member_opens_a_public_sheet_read_only_and_copies_it(member: Page, app
     expect(member.locator(".page img")).to_have_count(1)  # the background
     member.locator(".page canvas").first.wait_for(state="attached")
     assert member.evaluate(CANVAS_INK_JS) == 0  # the admin's ink never shows
-    for tool in ("Black pen", "Eraser", "Text", "Ask Claude about this sheet", "Undo"):
+    for tool in ("Black pen", "Eraser", "Text", "Ask AI about this sheet", "Undo"):
         expect(member.get_by_role("button", name=tool)).to_have_count(0)
-    expect(member.get_by_role("button", name="Ask Claude")).to_have_count(0)
+    expect(member.get_by_role("button", name="Ask AI")).to_have_count(0)
     expect(member.get_by_role("button", name="Delete page")).to_have_count(0)
 
     member.get_by_role("button", name="Copy to my sheets").click()

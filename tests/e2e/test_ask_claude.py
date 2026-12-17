@@ -37,11 +37,11 @@ def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _footer_ask(page: Page, nth: int = 0) -> Any:
-    return page.locator(".caption").nth(nth).get_by_role("button", name="Ask Claude")
+    return page.locator(".caption").nth(nth).get_by_role("button", name="Ask AI")
 
 
 def _bar_ask(page: Page) -> Any:
-    return page.locator("#bar").get_by_role("button", name="Ask Claude about this sheet")
+    return page.locator("#bar").get_by_role("button", name="Ask AI about this sheet")
 
 
 def _send(page: Page, kind: str = "check", note: str = "") -> None:
@@ -71,7 +71,7 @@ def test_the_page_control_names_its_page_and_the_toolbar_control_the_sheet(
     page: Page, app: App, ink: Ink, gate: Path
 ) -> None:
     sheet = _two_pages(app, ink)
-    expect(_footer_ask(page, 1)).to_have_accessible_name("Ask Claude about page 2")
+    expect(_footer_ask(page, 1)).to_have_accessible_name("Ask AI about page 2")
     _footer_ask(page, 1).click()
     _send(page)
     expect(_footer_ask(page, 1)).to_be_disabled()
@@ -205,6 +205,8 @@ def test_the_dialog_offers_check_make_and_update_and_sends_the_choice_with_the_n
     _footer_ask(page, 1).click()
     dialog = page.get_by_role("dialog", name="Request to Claude")
     expect(dialog.get_by_role("radio")).to_have_count(3)
+    order = dialog.locator("input[type=radio]").evaluate_all("(rs) => rs.map((r) => r.value)")
+    assert order == ["check", "update", "make"]
     expect(dialog.get_by_role("radio", name="Check")).to_be_checked()
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()

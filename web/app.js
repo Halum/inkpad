@@ -269,8 +269,8 @@ function setAgent(state) {
 
 const ASK_KINDS = /** @type {const} */ ([
   ["check", "Check", "Mark my answers in red"],
-  ["make", "Make", "Prepare this sheet's pages"],
   ["update", "Update", "Change the pages Claude made"],
+  ["make", "Make", "Prepare this sheet's pages"],
 ]);
 const NOTE_MAX = 1000;
 
@@ -492,6 +492,7 @@ const ICONS = {
   forward: ["M13 7l5 5-5 5M6 7l5 5-5 5"],
   record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
   discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
+  eraser: ["M8 20l-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20", "M8 20h12", "M9 8.2l6.8 6.8"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -2682,7 +2683,7 @@ function renumber(s) {
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
     add?.setAttribute("aria-label", "Add page below page " + (i + 1));
-    p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask Claude about page " + (i + 1));
+    p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask AI about page " + (i + 1));
     if (del) {
       del.setAttribute("aria-label", "Delete page " + (i + 1));
       del.textContent = "Delete page " + (i + 1);
@@ -2714,7 +2715,7 @@ function addPageEl(s, p, list, prev) {
   const del = h("button", { type: "button", class: "danger" }, "Delete page");
   const add = h("button", { type: "button" }, "Add page below");
   const actions = h("div", { class: "actions" }, add, del);
-  const ask = h("button", { type: "button" }, "Ask Claude");
+  const ask = h("button", { type: "button" }, "Ask AI");
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
@@ -3199,7 +3200,8 @@ async function showSheet(id, token) {
     });
     return [size, b];
   }));
-  const eraser = toolButton("Eraser", "eraser", ["Eraser"]);
+  const eraser = toolButton("Eraser", "eraser", [icon("eraser")], "icon");
+  eraser.title = "Eraser";
   const text = toolButton("Text", "text", ["Text"]);
   const scratch = h("button", { type: "button", "aria-label": "Scratch out to erase" }, "Scratch");
   scratch.addEventListener("click", () => {
@@ -3236,15 +3238,15 @@ async function showSheet(id, token) {
 
   // Back goes to the sheet's folder when it has one that still exists, else to the main list.
   const folder = /** @type {{ folders: FolderRow[] }} */ (folderReply).folders.find((f) => f.id === data.folder);
-  const back = h("a", { class: "btn glyph", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
+  const back = h("a", { class: "btn glyph back", href: folder ? "#/folder/" + folder.id : "#/", "aria-label": folder ? "Back to " + folder.name : "Sheets" }, "‹");
   const group = (/** @type {HTMLElement[]} */ ...kids) => h("div", { class: "group" }, ...kids);
-  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask Claude about this sheet", title: "Ask Claude about this sheet" }, "✦");
+  const askSheet = h("button", { type: "button", class: "glyph", "aria-label": "Ask AI about this sheet", title: "Ask AI about this sheet" }, "✦");
   wireAsk(id, () => null, askSheet);
   // Two fixed rows: the sheet (back, name, marks, Ask Claude, count, status) and the writing tools.
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, askSheet, hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, text, eraser, scratch, penModeButton, debugButton), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, debugButton), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
@@ -3278,7 +3280,7 @@ function watchPages(s) {
  * @param {Session} s @param {string} name
  */
 function showPublicSheet(s, name) {
-  const back = h("a", { class: "btn glyph", href: "#/", "aria-label": "Sheets" }, "‹");
+  const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Sheets" }, "‹");
   const copy = h("button", { type: "button", class: "primary" }, "Copy to my sheets");
   copy.addEventListener("click", guarded(async () => {
     const made = /** @type {SheetSummary} */ (await api("POST", "/api/sheets/" + s.id + "/copy", {}));
@@ -3956,7 +3958,7 @@ async function showFolder(id, token) {
  */
 function folderPath(above, name, prefix) {
   const parent = above.at(-1);
-  const back = h("a", { class: "btn", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹ Back");
+  const back = h("a", { class: "btn glyph back", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹");
   const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
   const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
   return { back, path };
@@ -4055,7 +4057,7 @@ async function showMembers(token) {
   }
   const { members } = /** @type {{ members: MemberRow[] }} */ (await api("GET", "/api/members"));
   if (token !== route) return;
-  const back = h("a", { class: "btn", href: "#/", "aria-label": "Back to all sheets" }, "‹ Back");
+  const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Back to all sheets" }, "‹");
   const add = h("button", { type: "button", class: "primary" }, "Add member");
   add.addEventListener("click", guarded(async () => {
     const name = prompt("Name of the new member")?.trim();

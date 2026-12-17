@@ -167,7 +167,7 @@ def test_a_member_has_no_admin_page(member: tuple[Page, Client]) -> None:
 def _ask_on_page(page: Page, sheet_id: str) -> None:
     page.goto(f"/#/sheet/{sheet_id}")
     page.wait_for_selector(".page[data-ink='loaded'] canvas")
-    page.locator("#bar").get_by_role("button", name="Ask Claude about this sheet").click()
+    page.locator("#bar").get_by_role("button", name="Ask AI about this sheet").click()
     dialog = page.get_by_role("dialog", name="Request to Claude")
     dialog.get_by_role("button", name="Send").click()
 

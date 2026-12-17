@@ -3,7 +3,8 @@
 The list's New sheet sits right of the title.
 """
 
-from playwright.sync_api import Page
+import pytest
+from playwright.sync_api import Page, expect
 
 from tests.conftest import App
 from tests.e2e.conftest import Ink
@@ -48,7 +49,7 @@ def one_line_per_row(page: Page) -> None:
 def test_sheet_toolbar_is_two_rows_at_820px(page: Page, app: App, ink: Ink) -> None:
     ink.open_sheet(app.new_sheet(NAME))
     one_line_per_row(page)
-    assert page.get_by_role("button", name="Ask Claude about this sheet").is_visible()
+    assert page.get_by_role("button", name="Ask AI about this sheet").is_visible()
 
 
 def test_sheet_toolbar_stays_two_rows_with_a_much_wider_font(
@@ -73,8 +74,19 @@ def test_every_toolbar_control_is_a_full_touch_target(page: Page, app: App, ink:
 def test_text_buttons_in_the_sheet_toolbar_are_8px_apart(page: Page, app: App, ink: Ink) -> None:
     ink.open_sheet(app.new_sheet(NAME))
     gap = page.evaluate(TEXT_GAP_JS)
-    assert gap["count"] >= 3, gap  # Marks, Eraser, Scratch
+    assert gap["count"] >= 3, gap  # Marks, Text, Scratch
     assert gap["min"] >= 8, gap
+
+
+def test_eraser_is_an_icon_before_text(page: Page, app: App, ink: Ink) -> None:
+    ink.open_sheet(app.new_sheet(NAME))
+    eraser = page.get_by_role("button", name="Eraser", exact=True)
+    expect(eraser.locator("svg")).to_have_count(1)
+    expect(eraser).to_have_text("")
+    e, t = eraser.bounding_box(), page.get_by_role("button", name="Text", exact=True).bounding_box()
+    assert e
+    assert t
+    assert e["x"] + e["width"] <= t["x"]
 
 
 def test_new_sheet_is_right_of_the_title(page: Page, app: App) -> None:
@@ -115,3 +127,27 @@ def test_phone_tools_row_scrolls_and_the_sheet_row_fits(page: Page, app: App, in
     )
     assert row_fit[0] is True  # the sheet row fits
     assert (page.locator("#bar h1").bounding_box() or {"width": 0})["width"] >= 80
+
+
+@pytest.mark.parametrize("view", ["folder", "members"])
+@pytest.mark.parametrize("size", [(1180, 820), (820, 1180)])
+def test_back_sits_where_it_does_in_a_sheet(
+    page: Page, app: App, ink: Ink, view: str, size: tuple[int, int]
+) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    folder = app.client.post("/api/folders", {"name": "Deutsch"}).json
+    sheet = app.new_sheet(NAME)
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    ink.open_sheet(sheet)
+    in_sheet = page.get_by_role("link", name="Back to Deutsch").bounding_box()
+    page.goto(f"/#/folder/{folder['id']}" if view == "folder" else "/#/members")
+    back = page.get_by_role("link", name="Back to all sheets")
+    expect(back).to_have_text("\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK}")
+    other = back.bounding_box()
+    assert in_sheet
+    assert other
+    for key in ("x", "y", "width", "height"):
+        assert abs(other[key] - in_sheet[key]) <= 1, (key, other, in_sheet)
+    # A bar with Back spans the full width on both sides, like the sheet's.
+    pad = page.evaluate("[getComputedStyle(bar).paddingLeft, getComputedStyle(bar).paddingRight]")
+    assert pad[0] == pad[1], pad
