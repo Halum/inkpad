@@ -76,6 +76,14 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 /* Back sits at the leading edge in every view, so it never moves; a bar with Back spans the full width, like the sheet's. */
 #bar.aligned:has(> .back) { padding-left: calc(var(--s2) + var(--sal)); padding-right: calc(var(--s2) + var(--sar)); }
 #bar h1 { margin: 0; min-width: 0; }
+/* The notebook button is the list's title: it takes the title's room, so a long name never moves the bar's other controls. */
+#bar h1 button.notebook { justify-content: flex-start; max-width: 100%; padding: 0 var(--s2); margin-left: calc(-1 * var(--s2)); border: 0; background: none; font: inherit; color: inherit; }
+#bar h1 button.notebook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bar h1 button.notebook::after { content: "\25BE" / ""; flex: none; color: var(--muted); }
+.dialog ul.notebooks { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
+.dialog ul.notebooks .choice { width: 100%; justify-content: flex-start; text-align: start; }
+.dialog ul.notebooks .choice[aria-current="true"] { font-weight: 600; }
+.dialog ul.notebooks .choice[aria-current="true"]::after { content: "\2713" / ""; margin-inline-start: auto; padding-inline-start: var(--s2); }
 /* The folder path: it gives way first and scrolls sideways when it is long. The 1px end padding
    keeps WebKit, which clips a scroll box at a whole pixel, from cutting a fraction off the heading. */
 #bar .path { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex-shrink: 1; overflow-x: auto; white-space: nowrap; color: var(--muted); padding-right: 1px; }
