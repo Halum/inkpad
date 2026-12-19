@@ -45,7 +45,7 @@ A snapshot of a public sheet (or of a public folder's whole tree, as a new top-l
 ### Writing
 
 **Sheet**:
-One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: Notebook, document, board, worksheet
+One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: document, board, worksheet
 
 **Page**:
 One A4 portrait surface of a sheet, with an optional background and the ink on it. _Avoid_: Canvas, slide
@@ -72,10 +72,13 @@ A zigzag written back and forth over ink without lifting the Pencil; the strokes
 One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. A device logs in once with a member key and keeps that login. _Avoid_: Client, user, session, member
 
 **Folder**:
-A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, notebook, collection
+A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, collection
+
+**Notebook**:
+A named group of a space's top-level folders and sheets (and so everything inside those folders), with its own main list and order. One notebook is open at a time, the same on every device of the space, and the list shows only its folders and sheets. _Avoid_: Workspace, space (the space is the member's storage), subject
 
 **Order**:
-The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
+The hand-made sequence of rows in a notebook's main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
 
 ### Getting work in and out
 

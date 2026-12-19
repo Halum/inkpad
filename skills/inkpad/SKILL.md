@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), place audio, recorders or cameras on a page and read their transcripts and photos, write red marks (corrections), organize sheets into nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), place audio, recorders or cameras on a page and read their transcripts and photos, write red marks (corrections), organize sheets into notebooks (list, create, switch) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
 ---
 
 # Ink Pad (operating it as an agent)
@@ -52,19 +52,24 @@ Cap on members' spaces (agent ADR 0039): every member but the admin has at most 
 
 To put a PDF or image into one member's list: take the id from `list`, then drop the file into `"$INK/data/spaces/<member id>/inbox/"` exactly as in "Put something on the iPad (new sheet)" below. It shows up in that member's list only.
 
-## Folders and public sheets
+## Notebooks, folders and public sheets
+
+A space's top-level folders and sheets are grouped into notebooks (agent ADR 0065); one is open, the same on every device, and the list shows only its folders and sheets. Everything inside a folder is in its top folder's notebook. A top-level item with no valid `notebook` value is in the default notebook, the oldest. New sheets, folders and imports land in the default notebook for now, whatever is open.
 
 Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, ignoring case and surrounding spaces (agent ADR 0051): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
 
 | Action | Request |
 |---|---|
-| List folders | `GET /api/folders` (each entry carries `parent`) |
+| List notebooks | `GET /api/notebooks` → `{notebooks: [{id, name, created}], open}` |
+| Create a notebook | `POST /api/notebooks` body `{"name": "Maths"}` (409 for a name in use, ignoring case, or past 50) |
+| Switch the open notebook | `PUT /api/notebooks/open` body `{"notebook": "<id>"}`: every device shows it on its next list load; ask the user first, it changes what they see |
+| List folders | `GET /api/folders` (the open notebook's; `?notebook=<id>` for another; each entry carries `parent`) |
 | Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` (no `parent`: the main list) |
 | Rename a folder | `PATCH /api/folders/<id>` body `{"name": "..."}` |
 | Move a folder with everything in it | `PUT /api/folders/<id>/parent` body `{"parent": "<folderId>"}`, or `{"parent": null}` for the main list (400 into itself, below itself or past 10 levels) |
 | Move a sheet | `PUT /api/sheets/<id>/folder` body `{"folder": "<folderId>"}`, or `{"folder": null}` |
 | Share with every member (admin only) | `PUT /api/sheets/<id>/public` or `PUT /api/folders/<id>/public` body `{"public": true}` (`false` stops it at once) |
-| Arrange a list | `PUT /api/order` body `{"list": "main", "ids": [...]}` (or a folder id as `list`; folder and sheet ids mixed, the whole list as it should show). Without a session write `$SPACE/order.json`, `{ "main": [ids], "folders": { "<folderId>": [ids] } }`, by temp file and rename |
+| Arrange a list | `PUT /api/order` body `{"list": "main", "notebook": "<id>", "ids": [...]}` (or a folder id as `list`; folder and sheet ids mixed, the whole list as it should show). Without a session write `$SPACE/order.json`, `{ "notebooks": { "<notebookId>": [ids] }, "folders": { "<folderId>": [ids] } }`, by temp file and rename |
 
 Done when it answers 200 (a create 201) with the changed folder or sheet; `PUT /api/order` answers `{"ok": true}`.
 
@@ -88,7 +93,7 @@ Write `$SPACE/sheets/<sheetId>/instructions.md` (what each page asks, the answer
 
 ## Find a sheet
 
-`curl -s -b "$JAR" $API/api/sheets` lists sheets, newest change first: `{ sheets: [ { id, name, created, updated, pageCount, folder, public } ], order, public: { folders, sheets } }` (`public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets and folder trees, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit. On the server machine without a session, read `$SPACE/sheets/*/sheet.json` (`name`, `updated`, `pages`, `folder`) instead.
+`curl -s -b "$JAR" $API/api/sheets` lists the open notebook's sheets at any depth, newest change first (`?notebook=<id>` for another notebook; a sheet the user names may sit in any notebook, so look through each from `GET /api/notebooks`): `{ sheets: [ { id, name, created, updated, pageCount, folder, public } ], order, public: { folders, sheets }, notebook }` (`public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets and folder trees, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit. On the server machine without a session, read `$SPACE/sheets/*/sheet.json` (`name`, `updated`, `pages`, `folder`) instead.
 
 ## Read a page (check work)
 
