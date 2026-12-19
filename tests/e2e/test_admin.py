@@ -150,7 +150,7 @@ def test_the_admin_control_is_the_name_and_never_shifts_the_toolbar(
         expect(device.get_by_role("button", name="New sheet")).to_be_visible()
         bars.append(device.locator("#bar > *").evaluate_all(BAR_JS))
     assert bars[0] == bars[1]  # the admin's bar has no extra control and the same layout
-    expect(page.locator("#bar").get_by_role("button")).to_have_count(3)
+    expect(page.locator("#bar").get_by_role("button")).to_have_count(4)  # with the notebook
     expect(page.locator("#bar .who")).to_have_text("Admin")
     expect(ann.locator("#bar .who")).to_have_text("Ann")
     expect(ann.get_by_role("link", name=re.compile("Members"))).to_have_count(0)
