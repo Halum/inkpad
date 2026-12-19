@@ -288,3 +288,27 @@ def test_the_registry_counts_toward_a_members_space_cap(
     )
     reply = ann.post("/api/notebooks", {"name": "Maths"})
     assert reply.status == 413, reply.body
+
+
+def test_saving_the_main_order_names_its_notebook(app: App) -> None:
+    open_id = _notebooks(app.client)["open"]
+    a, b = app.new_sheet("A"), app.new_sheet("B")
+    assert app.client.put("/api/order", {"list": "main", "ids": [b["id"], a["id"]]}).status == 400
+    body = {"list": "main", "ids": [b["id"], a["id"]], "notebook": open_id}
+    assert app.client.put("/api/order", body).status == 200
+    assert app.client.put("/api/order", body | {"notebook": MISSING}).status == 404
+    assert app.client.get("/api/sheets").json["order"]["main"] == [b["id"], a["id"]]
+
+
+def test_with_a_damaged_registry_the_one_list_can_still_be_ordered(
+    start: Callable[..., App],
+) -> None:
+    app = start()
+    a, b = app.new_sheet("A"), app.new_sheet("B")
+    (app.data / "notebooks.json").write_text("{not json")
+    again = start(app.root)
+    reply = again.client.put("/api/order", {"list": "main", "ids": [b["id"], a["id"]]})
+    assert reply.status == 200, reply.body
+    assert again.client.get("/api/sheets").json["order"]["main"] == [b["id"], a["id"]]
+    stored = json.loads((app.data / "order.json").read_text())
+    assert stored["main"] == [b["id"], a["id"]]

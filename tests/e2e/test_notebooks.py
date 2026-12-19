@@ -121,7 +121,10 @@ def test_a_folder_view_shows_its_own_notebook(page: Page, app: App) -> None:
     data["folders"][0]["notebook"] = maths["id"]
     path.write_text(json.dumps(data))
     page.goto(f"/#/folder/{folder['id']}")
-    expect(page.locator("#bar .path a").first).to_have_text("Maths")
+    trail = page.get_by_role("navigation", name="Path")
+    expect(trail.locator("> *").first).to_have_text("Maths")
+    # not the open notebook: plain text, since the list link would show another notebook
+    expect(trail.get_by_role("link")).to_have_count(0)
     expect(page.locator("#bar h1")).to_have_text("Proofs")
     assert app.client.get("/api/notebooks").json["open"] != maths["id"]
 

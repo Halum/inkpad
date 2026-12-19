@@ -1724,7 +1724,8 @@ class Store:
             log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
             return {}, {}
         if not isinstance(data, dict):
-            data = {"folders": None}
+            log.error("damaged %s: no custom order", path)
+            return {}, {}
         main = data.get("main", [])
         tops = data.get("notebooks", {})
         folders = data.get("folders", {})
@@ -1758,8 +1759,9 @@ class Store:
             return {"main": tops.get(notebook or "", []), "folders": folders}
 
     def set_order(self, list_id: object, ids: object, notebook: object = None) -> None:
-        """Save the full order of one list ("main" of a notebook, None: the open one, or a
-        folder id), keeping the other lists."""
+        """Save the full order of one list ("main" of `notebook`, or a folder id), keeping the
+        other lists. `notebook` is required with "main", so a tab from before notebooks cannot
+        overwrite another notebook's order; with notebooks.json damaged "main" is the one list."""
         if not (list_id == "main" or _hex_id(list_id)):
             raise InvalidError('list must be "main" or a folder id')
         if not _is_ids(ids) or len(ids) > ORDER_MAX or len(set(ids)) != len(ids):
@@ -1768,9 +1770,9 @@ class Store:
             lists = self._lists()
             tops, folders = self._clean_order(lists)
             if list_id == "main":
-                target = self._target(lists, notebook)
-                if target is None:
-                    raise CorruptError("notebooks.json is damaged")
+                if notebook is None and lists.registry is not None:
+                    raise InvalidError('notebook is required with "main"')
+                target = self._target(lists, notebook) or ""
                 tops[target] = [i for i in ids if i in lists.tops[target]]
             else:
                 self._find_folder(lists.folders, list_id)

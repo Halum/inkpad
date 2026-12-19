@@ -3864,7 +3864,7 @@ let shownNotebook = "";
 /**
  * A notebook's lists (the open one without an id) and every notebook. A damaged notebooks.json leaves one list of everything.
  * @param {string} [notebook]
- * @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply, notebook: string, notebooks: Notebook[] }>}
+ * @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply, notebook: string, notebooks: Notebook[], open: string }>}
  */
 async function loadLists(notebook = "") {
   const asked = notebook ? "?notebook=" + encodeURIComponent(notebook) : "";
@@ -3881,15 +3881,19 @@ async function loadLists(notebook = "") {
     shared: list.public ?? { folders: [], sheets: [] },
     notebook: shownNotebook,
     notebooks: /** @type {{ notebooks: Notebook[] }} */ (n).notebooks,
+    open: /** @type {{ open: string }} */ (n).open,
   };
 }
+
+/** The shown notebook's name, "Ink Pad" when notebooks.json is damaged. @param {Lists} lists */
+const notebookName = (lists) => lists.notebooks.find((n) => n.id === lists.notebook)?.name ?? "Ink Pad";
 
 /**
  * The list bar's title: the shown notebook's name as a button that opens the notebook menu.
  * @param {Lists} lists @param {number} token
  */
 function notebookTitle(lists, token) {
-  const name = lists.notebooks.find((n) => n.id === lists.notebook)?.name ?? "Ink Pad";
+  const name = notebookName(lists);
   const button = h("button", { type: "button", class: "notebook", "aria-haspopup": "dialog", title: name }, h("span", {}, name));
   button.addEventListener("click", () => notebookMenu(lists, token, button));
   return h("h1", {}, button);
@@ -4010,7 +4014,8 @@ async function showFolder(id, token) {
     if (!up) break;
     above.unshift((at = up));
   }
-  const { back, path } = folderPath(above, folder.name, "#/folder/", lists.notebooks.find((n) => n.id === lists.notebook)?.name);
+  // Its notebook leads the path; a link only when it is the open one, which is the list "#/" shows.
+  const { back, path } = folderPath(above, folder.name, "#/folder/", notebookName(lists), lists.notebook === lists.open ? "#/" : "");
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
     const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
@@ -4027,13 +4032,13 @@ async function showFolder(id, token) {
  * A folder view's Back link (to the folder above, else the main list) and its tappable path (agent ADR 0053).
  * @param {{ id: string, name: string }[]} above the folders above it, the top one first
  * @param {string} name this folder's @param {"#/folder/" | "#/public/"} prefix
- * @param {string} [top] the first step's name: the folder's notebook
+ * @param {string} [top] the first step's name: the folder's notebook @param {string} [topHref] its link, "" for plain text
  */
-function folderPath(above, name, prefix, top = "Main") {
+function folderPath(above, name, prefix, top = "Main", topHref = "#/") {
   const parent = above.at(-1);
   const back = h("a", { class: "btn glyph back", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹");
-  const steps = [{ href: "#/", name: top }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
-  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
+  const steps = [{ href: topHref, name: top }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
+  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [s.href ? h("a", { href: s.href }, s.name) : h("span", {}, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
   return { back, path };
 }
 
