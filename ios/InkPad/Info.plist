@@ -12,7 +12,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ink Pad records your spoken answers on a worksheet's recorders.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Ink Pad takes photos of your notebook answers for a worksheet's cameras.</string>
+	<string>Ink Pad takes photos for a worksheet's cameras.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Ink Pad loads your notebook from a server on your network.</string>
 </dict>

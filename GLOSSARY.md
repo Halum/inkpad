@@ -104,7 +104,7 @@ The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` i
 The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
 **Camera**:
-A control placed on a page for one written-in-the-notebook answer: an item in the sheet's `cameras.json` (id, page, x, y, optional label), placed by the sheet maker next to its question. A page can hold several; each holds up to 5 photos. _Avoid_: upload, attachment
+A control placed on a page for one answer given as a photo of anything the sheet asks for (paper answers, a map, an object): an item in the sheet's `cameras.json` (id, page, x, y, optional label), placed by the sheet maker next to its question. A page can hold several; each holds up to 5 photos. _Avoid_: upload, attachment
 
 **Photo**:
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
