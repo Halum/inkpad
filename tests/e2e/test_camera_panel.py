@@ -50,7 +50,7 @@ def test_add_photo_uploads_a_jpeg_and_shows_its_thumbnail_on_both_devices(
     picker = panel.locator("input[type=file]")
     assert picker.get_attribute("accept") == "image/*"
     assert picker.get_attribute("capture") is None  # iPad and Android offer camera and library
-    _pick(page, "notebook.png", _png(3000, 1500))
+    _pick(page, "answer.png", _png(3000, 1500))
     thumb = panel.get_by_role("button", name="Photo 1 of 1, Aufgabe 2")
     expect(thumb).to_be_visible(timeout=15000)
     theirs = other.page.locator(".camera").get_by_role("button", name="Photo 1 of 1, Aufgabe 2")

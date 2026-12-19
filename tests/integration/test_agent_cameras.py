@@ -126,6 +126,16 @@ def test_photos_are_framed_as_the_writers_work_and_read_with_the_read_tool(
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_the_camera_block_calls_a_photo_anything_the_sheet_asks_for(
+    agent_app: App, kind: str
+) -> None:
+    sheet_id, _, _ = _two_page_sheet(agent_app)
+    prompt = _prompt(agent_app, sheet_id, kind)
+    assert "a photo of anything the sheet asks for" in prompt
+    assert "notebook" not in prompt.lower()
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_a_scope_without_cameras_gets_no_camera_lines(agent_app: App, kind: str) -> None:
     sheet_id = agent_app.new_sheet()["id"]
     assert "camera" not in _prompt(agent_app, sheet_id, kind)
