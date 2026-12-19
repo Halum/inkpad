@@ -107,7 +107,7 @@ JPEG = image_bytes("JPEG")
 
 def sheet_with_camera(app: App, client: Client | None = None) -> tuple[str, str]:
     """A sheet (the client's own) with one camera on its first page: (sheet id, page id)."""
-    reply = (client or app.client).post("/api/sheets", {"name": "Notebook"})
+    reply = (client or app.client).post("/api/sheets", {"name": "Photos"})
     assert reply.status == 201, reply.body
     sheet = reply.json
     page = sheet["pages"][0]["id"]

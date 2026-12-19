@@ -128,7 +128,7 @@ class Recorder(RecorderSpot):
 
 
 class Photo(TypedDict):
-    """A photo of the writer's notebook answer, as the sheet reply carries it (spec #164)."""
+    """A photo on a camera, as the sheet reply carries it (spec #164)."""
 
     id: str
     file: str  # photo-<cameraId>-<photoId>.jpg in the sheet folder
