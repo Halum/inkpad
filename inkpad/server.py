@@ -197,7 +197,24 @@ def make_handler(
             lambda m, b: (201, _debug_saved(b)),
             wants_body=True,
         ),
-        route("GET", "/api/folders", lambda m, b: (200, {"folders": own().list_folders()})),
+        route("GET", "/api/notebooks", lambda m, b: (200, own().list_notebooks())),
+        route(
+            "POST",
+            "/api/notebooks",
+            lambda m, b: (201, own().create_notebook(_obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "PUT",
+            "/api/notebooks/open",
+            lambda m, b: (200, own().open_notebook(_obj(b).get("notebook"))),
+            wants_body=True,
+        ),
+        route(
+            "GET",
+            "/api/folders",
+            lambda m, b: (200, {"folders": own().list_folders(ctx.notebook)}),
+        ),
         route(
             "POST",
             "/api/folders",
@@ -247,7 +264,7 @@ def make_handler(
         route(
             "GET",
             "/api/sheets",
-            lambda m, b: (200, spaces.sheet_list(ctx.member)),
+            lambda m, b: (200, spaces.sheet_list(ctx.member, ctx.notebook)),
         ),
         route(
             "PUT",
@@ -420,7 +437,7 @@ def make_handler(
         return fields[key]
 
     def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
-        own().set_order(fields.get("list"), fields.get("ids"))
+        own().set_order(fields.get("list"), fields.get("ids"), fields.get("notebook"))
         return {"ok": True}
 
     def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
@@ -504,6 +521,8 @@ def make_handler(
                     return
                 path = urlsplit(self.path).path
                 ctx.headers, ctx.cookie, ctx.secret = self.headers, None, False
+                asked = parse_qs(urlsplit(self.path).query).get("notebook")
+                ctx.notebook = asked[-1] if asked else None  # ?notebook= on the two lists
                 ctx.token = session_token(self.headers.get("Cookie"))
                 session = members.session(ctx.token)
                 ctx.member = session.member if session else None

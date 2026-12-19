@@ -22,6 +22,11 @@ def put_order(app: App, list_id: str, ids: object) -> Any:
     return app.client.put("/api/order", {"list": list_id, "ids": ids})
 
 
+def open_notebook(app: App) -> str:
+    notebook: str = app.client.get("/api/notebooks").json["open"]
+    return notebook
+
+
 def order(app: App) -> dict[str, Any]:
     saved: dict[str, Any] = app.client.get("/api/sheets").json["order"]
     return saved
@@ -42,7 +47,7 @@ def test_main_order_round_trip_mixes_folders_and_sheets(app: App) -> None:
     assert reply.json == {"ok": True}
     assert order(app) == {"main": ids, "folders": {}}
     stored = json.loads((app.data / "order.json").read_text("utf-8"))
-    assert stored == {"main": ids, "folders": {}}
+    assert stored == {"notebooks": {open_notebook(app): ids}, "folders": {}}
     assert not list(app.data.glob(".tmp-*"))  # written as a temp file and renamed
 
 
@@ -107,10 +112,12 @@ def test_deleted_items_are_ignored_on_read_and_dropped_on_the_next_save(app: App
     put_order(app, "main", [a["id"], b["id"]])
     app.client.delete(f"/api/sheets/{a['id']}")
     stored = json.loads((app.data / "order.json").read_text("utf-8"))
-    assert stored["main"] == [a["id"], b["id"]]  # a delete leaves the file alone
+    notebook = open_notebook(app)
+    assert stored["notebooks"][notebook] == [a["id"], b["id"]]  # a delete leaves the file alone
     assert order(app)["main"] == [b["id"]]
     put_order(app, "main", [b["id"]])
-    assert json.loads((app.data / "order.json").read_text("utf-8"))["main"] == [b["id"]]
+    stored = json.loads((app.data / "order.json").read_text("utf-8"))
+    assert stored["notebooks"][notebook] == [b["id"]]
 
 
 def test_deleted_folder_keeps_the_file_and_reads_clean(app: App) -> None:
