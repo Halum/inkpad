@@ -289,12 +289,14 @@ def make_handler(
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/copy",
-            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"])),
+            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"], _sheet_fields(b)[1])),
+            wants_body=True,
         ),
         route(
             "POST",
             f"/api/folders/(?P<folder>{ID})/copy",
-            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"])),
+            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"], _sheet_fields(b)[1])),
+            wants_body=True,
         ),
         route(
             "PUT",
@@ -310,7 +312,7 @@ def make_handler(
         route(
             "POST",
             "/api/sheets",
-            lambda m, b: (201, own().create_sheet(_obj(b).get("name") if b is not None else None)),
+            lambda m, b: (201, own().create_sheet(*_sheet_fields(b))),
             wants_body=True,
         ),
         route(
@@ -455,8 +457,14 @@ def make_handler(
         own().set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
 
+    def _sheet_fields(body: object) -> tuple[object, object]:
+        fields = _obj(body) if body is not None else {}
+        return fields.get("name"), fields.get("notebook")
+
     def _folder_created(fields: dict[str, Any]) -> Folder:
-        return own().create_folder(fields.get("name"), parent=fields.get("parent"))
+        return own().create_folder(
+            fields.get("name"), parent=fields.get("parent"), notebook=fields.get("notebook")
+        )
 
     def _deleted(delete: Callable[..., None], *ids: str) -> dict[str, bool]:
         delete(*ids)
