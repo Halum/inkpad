@@ -3924,6 +3924,35 @@ function notebookTitle(lists, token) {
   return h("h1", {}, button);
 }
 
+const GUIDE_MAX = 100 * 1024; // bytes of UTF-8, the server's cap (agent ADR 0068)
+
+/**
+ * The shown notebook's Ask AI guide: a text box filled from the server, and Save. Every Ask AI run on a sheet in the
+ * notebook reads it on top of the sheet's instructions.
+ * @param {Notebook} notebook
+ */
+function notebookGuide(notebook) {
+  const path = "/api/notebooks/" + notebook.id + "/guide";
+  // Box and Save stay disabled until the guide has loaded, so an early Save never overwrites it with "".
+  const box = h("textarea", { rows: "6", disabled: "" });
+  const saved = h("span", { class: "hint", role: "status" });
+  const save = h("button", { type: "button", disabled: "" }, "Save guide");
+  api("GET", path).then((reply) => {
+    box.value = /** @type {{ guide: string }} */ (reply).guide;
+    box.disabled = save.disabled = false;
+  }, () => { saved.textContent = "Could not load the guide: try again."; });
+  box.addEventListener("input", () => { saved.textContent = ""; });
+  save.addEventListener("click", guarded(async () => {
+    if (new Blob([box.value]).size > GUIDE_MAX) {
+      saved.textContent = "A guide is at most 100 KiB.";
+      return;
+    }
+    await api("PUT", path, { guide: box.value });
+    saved.textContent = "Saved.";
+  }));
+  return h("div", {}, h("label", {}, "Ask AI guide", box), h("div", { class: "actions" }, saved, save));
+}
+
 /**
  * The shown notebook's settings in the notebook menu: Rename, and Delete when it is not the last.
  * @param {Notebook} notebook @param {boolean} deletable @param {HTMLDialogElement} dialog @param {number} token
@@ -3953,7 +3982,8 @@ function notebookSettings(notebook, deletable, dialog, token) {
 
 /**
  * The notebook menu: every notebook (a tap switches to it), New notebook, which makes one and switches to it, and the
- * shown notebook's settings: Rename, and Delete unless it is the last (the server refuses one that holds sheets).
+ * shown notebook's settings: Rename, Delete unless it is the last (the server refuses one that holds sheets) and its
+ * Ask AI guide.
  * Only this menu writes the open notebook; other devices see it on their next list load.
  * @param {Lists} lists @param {number} token @param {HTMLElement} opener
  */
@@ -3985,7 +4015,7 @@ function notebookMenu(lists, token, opener) {
   close.addEventListener("click", () => dialog.close());
   dialog.append(h("h2", {}, "Notebooks"), h("ul", { class: "notebooks" }, ...rows));
   const shown = lists.notebooks.find((n) => n.id === lists.notebook);
-  if (shown) dialog.append(notebookSettings(shown, lists.notebooks.length > 1, dialog, token));
+  if (shown) dialog.append(notebookSettings(shown, lists.notebooks.length > 1, dialog, token), notebookGuide(shown));
   dialog.append(h("div", { class: "actions" }, add, close));
   dialog.addEventListener("close", () => {
     dialog.remove();

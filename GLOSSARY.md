@@ -40,7 +40,7 @@ The small program a walled Ask Claude run starts first: inside the wall it liste
 A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
-A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
 
 ### Writing
 
@@ -75,7 +75,7 @@ One browser on one tablet or phone with a sheet open; its Undo only covers what 
 A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, collection
 
 **Notebook**:
-A named group of a space's top-level folders and sheets (and so everything inside those folders), with its own main list and order. One notebook is open at a time, the same on every device of the space, and the list shows only its folders and sheets. _Avoid_: Workspace, space (the space is the member's storage), subject
+A named group of a space's top-level folders and sheets (and so everything inside those folders), with its own main list, order and Ask AI guide (a text every Ask AI run on its sheets reads on top of the sheet's instructions). One notebook is open at a time, the same on every device of the space, and the list shows only its folders and sheets. _Avoid_: Workspace, space (the space is the member's storage), subject
 
 **Order**:
 The hand-made sequence of rows in a notebook's main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
