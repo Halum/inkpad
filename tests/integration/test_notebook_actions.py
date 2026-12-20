@@ -213,3 +213,23 @@ def test_an_in_place_update_leaves_the_sheets_notebook_alone(start: Callable[...
     stored = json.loads((app.data / "sheets" / sheet["id"] / "sheet.json").read_text())
     assert stored["notebook"] == maths["id"]
     assert _ids(app.client, f"/api/sheets?notebook={maths['id']}", "sheets") == {sheet["id"]}
+
+
+def test_with_a_damaged_registry_nothing_is_stamped_and_names_clash_across_notebooks(
+    app: App,
+) -> None:
+    maths = _new(app.client, "Maths")
+    _post(app.client, "/api/folders", {"name": "Exams", "notebook": maths["id"]})
+    (app.data / "notebooks.json").write_text("{not json")
+    plain = _post(app.client, "/api/sheets", {"name": "Plain"})
+    named = _post(app.client, "/api/sheets", {"name": "Named", "notebook": maths["id"]})
+    folder = _post(app.client, "/api/folders", {"name": "Drafts", "notebook": maths["id"]})
+    clash = app.client.post("/api/folders", {"name": "exams"})
+    assert clash.status == 409, clash.body
+    for sheet in (plain, named):
+        stored = json.loads((app.data / "sheets" / sheet["id"] / "sheet.json").read_text())
+        assert "notebook" not in stored
+    stored_folders = json.loads((app.data / "folders.json").read_text())["folders"]
+    assert "notebook" not in next(f for f in stored_folders if f["id"] == folder["id"])
+    assert _ids(app.client, "/api/sheets", "sheets") == {plain["id"], named["id"]}
+    assert folder["id"] in _ids(app.client, "/api/folders", "folders")

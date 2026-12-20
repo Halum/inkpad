@@ -54,9 +54,9 @@ To put a PDF or image into one member's list: take the id from `list`, then drop
 
 ## Notebooks, folders and public sheets
 
-A space's top-level folders and sheets are grouped into notebooks (agent ADR 0065); one is open, the same on every device, and the list shows only its folders and sheets. Everything inside a folder is in its top folder's notebook. A top-level item with no valid `notebook` value is in the default notebook, the oldest. New sheets, folders and copies land in the notebook the call names (`notebook`), else the open one; inbox imports (files and folder drops) always land in the open notebook, so to put one elsewhere move it afterwards. Top-level folder names are unique within their notebook.
+A space's top-level folders and sheets are grouped into notebooks (agent ADR 0065); one is open, the same on every device, and the list shows only its folders and sheets. Everything inside a folder is in its top folder's notebook. A top-level item with no valid `notebook` value is in the default notebook, the oldest. New sheets, folders and copies land in the notebook the call names (`notebook`), else the open one; inbox imports (files and folder drops) always land in the open notebook, so to put one elsewhere move it afterwards.
 
-Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, ignoring case and surrounding spaces (agent ADR 0051): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
+Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, top-level ones within their notebook, ignoring case and surrounding spaces (agent ADRs 0051 and 0066): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
 
 | Action | Request |
 |---|---|
@@ -65,7 +65,7 @@ Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within th
 | Switch the open notebook | `PUT /api/notebooks/open` body `{"notebook": "<id>"}`: every device shows it on its next list load; ask the user first, it changes what they see |
 | List folders | `GET /api/folders` (the open notebook's; `?notebook=<id>` for another; each entry carries `parent`) |
 | Create a sheet | `POST /api/sheets` body `{"name": "Lektion 3", "notebook": "<id>"}` (no `notebook`: the open one) |
-| Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` (no `parent`: the top of `notebook`, else of the open one) |
+| Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` or `{"name": "Übungen", "notebook": "<id>"}` (no `parent`: the top of `notebook`, else of the open one) |
 | Rename a folder | `PATCH /api/folders/<id>` body `{"name": "..."}` |
 | Move a folder with everything in it | `PUT /api/folders/<id>/parent` body `{"parent": "<folderId>"}`, or `{"parent": null}` for the main list (400 into itself, below itself or past 10 levels) |
 | Move a sheet | `PUT /api/sheets/<id>/folder` body `{"folder": "<folderId>"}`, or `{"folder": null}` |
