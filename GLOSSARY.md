@@ -40,12 +40,12 @@ The small program a walled Ask Claude run starts first: inside the wall it liste
 A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
-A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
 
 ### Writing
 
 **Sheet**:
-One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: Notebook, document, board, worksheet
+One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: document, board, worksheet
 
 **Page**:
 One A4 portrait surface of a sheet, with an optional background and the ink on it. _Avoid_: Canvas, slide
@@ -72,10 +72,13 @@ A zigzag written back and forth over ink without lifting the Pencil; the strokes
 One browser on one tablet or phone with a sheet open; its Undo only covers what it did itself. A device logs in once with a member key and keeps that login. _Avoid_: Client, user, session, member
 
 **Folder**:
-A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, notebook, collection
+A named group of sheets and folders, nested to at most 10 levels; a sheet or folder is in one folder or in none (the main list), and deleting a folder deletes the folders and sheets in it. _Avoid_: Directory, collection
+
+**Notebook**:
+A named group of a space's top-level folders and sheets (and so everything inside those folders), with its own main list, order and Ask AI guide (a text every Ask AI run on its sheets reads on top of the sheet's instructions). One notebook is open at a time, the same on every device of the space, and the list shows only its folders and sheets. _Avoid_: Workspace, space (the space is the member's storage), subject
 
 **Order**:
-The hand-made sequence of rows in the main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
+The hand-made sequence of rows in a notebook's main list (folders and sheets mixed) or inside one folder (its subfolders and sheets mixed), set by dragging a row's handle and kept in the space's `order.json`; rows with no saved place show above it, newest first. _Avoid_: Sort, ranking
 
 ### Getting work in and out
 
@@ -104,7 +107,7 @@ The audio of a spoken answer submitted on a recorder, kept as `recording-<id>` i
 The machine-written text of a recording, made on the server by a local Whisper model in the recorder's chosen language and kept as `transcript-<id>.json`. Only the server writes it. The server makes transcripts one at a time, in its one **transcription queue**; each waiting transcription belongs to one recording, named by that recording's upload time, its **generation**, and is dropped when a newer recording or a removal ends it. _Avoid_: dictation, caption
 
 **Camera**:
-A control placed on a page for one written-in-the-notebook answer: an item in the sheet's `cameras.json` (id, page, x, y, optional label), placed by the sheet maker next to its question. A page can hold several; each holds up to 5 photos. _Avoid_: upload, attachment
+A control placed on a page for one answer given as a photo of anything the sheet asks for (paper answers, a map, an object): an item in the sheet's `cameras.json` (id, page, x, y, optional label), placed by the sheet maker next to its question. A page can hold several; each holds up to 5 photos. _Avoid_: upload, attachment
 
 **Photo**:
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment

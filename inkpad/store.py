@@ -67,6 +67,13 @@ class Sheet(TypedDict):
     pages: list[Page]
     folder: NotRequired[str | None]  # id in folders.json; absent or None means no folder
     public: NotRequired[bool]  # the admin's switch (agent ADR 0034); absent means not public
+    notebook: NotRequired[object]  # as stored, maybe dangling: read it through _Lists.of
+
+
+class Notebook(TypedDict):
+    id: str
+    name: str
+    created: str
 
 
 class Folder(TypedDict):
@@ -75,6 +82,7 @@ class Folder(TypedDict):
     created: str
     public: NotRequired[bool]  # the admin's switch: every sheet in it is public (agent ADR 0034)
     parent: NotRequired[object]  # as stored, maybe damaged: read it through effective_parents
+    notebook: NotRequired[object]  # as stored on a top folder: read it through effective_notebooks
 
 
 class AudioSpot(TypedDict):
@@ -120,7 +128,7 @@ class Recorder(RecorderSpot):
 
 
 class Photo(TypedDict):
-    """A photo of the writer's notebook answer, as the sheet reply carries it (spec #164)."""
+    """A photo on a camera, as the sheet reply carries it (spec #164)."""
 
     id: str
     file: str  # photo-<cameraId>-<photoId>.jpg in the sheet folder
@@ -184,6 +192,9 @@ ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 ORDER_MAX = 2000  # ids in one saved list order
 MAX_DEPTH = 10  # folder levels; a safety limit (agent ADR 0053)
+NOTEBOOKS_MAX = 50  # per space (agent ADR 0065)
+MIGRATED_NOTEBOOK = "Deutschkurs"  # holds what a space had before notebooks
+FIRST_NOTEBOOK = "Notebook"  # an empty space's first notebook
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
@@ -224,6 +235,10 @@ UPDATE_FILE_MAX = 50 * 1024 * 1024
 UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
 SIDECAR = ".instructions.md"  # <file name>.instructions.md beside an inbox file (agent ADR 0052)
 SIDECAR_MAX = 256 * 1024
+# The guide goes into the agent's prompt, one argv argument, which Linux caps at 128 KiB
+# (MAX_ARG_STRLEN): 100 KiB leaves room for the rest of the prompt (agent ADR 0068).
+GUIDE_MAX = 100 * 1024
+GUIDE = "guide.md"  # the Ask AI guide a public copy carries in its sheet folder (ticket #188)
 RESERVED_DROPS = ("failed", ".processing")  # inbox folders that are never folder drops
 PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
 MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
@@ -452,6 +467,62 @@ def effective_parents(folders: list[Folder]) -> dict[str, str | None]:
     return parents
 
 
+def effective_notebooks(
+    folders: list[Folder], parents: dict[str, str | None], listed: set[str], default: str
+) -> dict[str, str]:
+    """Each folder's notebook as every rule reads it (agent ADR 0065): its top folder's stored
+    `notebook` when it names a listed notebook, else the default notebook. A folder below the
+    top ignores its own value; a value that does not count is kept, never rewritten."""
+    stored = {f["id"]: f.get("notebook") for f in folders}
+    found: dict[str, str] = {}
+    for folder in stored:
+        top = folder
+        while (up := parents[top]) is not None:
+            top = up
+        found[folder] = _listed_or(stored[top], listed, default)
+    return found
+
+
+def _listed_or(value: object, listed: set[str], default: str) -> str:
+    return value if isinstance(value, str) and value in listed else default
+
+
+def _oldest(notebooks: list[Notebook]) -> str:
+    """The default notebook: the oldest, the first listed on a tie."""
+    return min(notebooks, key=lambda n: n["created"])["id"]
+
+
+def _valid_notebooks(data: object) -> bool:
+    rows = data.get("notebooks") if isinstance(data, dict) else None
+    return (
+        isinstance(data, dict)
+        and isinstance(rows, list)
+        and 0 < len(rows) <= NOTEBOOKS_MAX
+        and all(
+            isinstance(row, dict)
+            and all(isinstance(row.get(key), str) for key in ("id", "name", "created"))
+            and ID_RE.fullmatch(row["id"])
+            for row in rows
+        )
+        and len({row["id"] for row in rows}) == len(rows)
+        and isinstance(data.get("open"), str)
+    )
+
+
+class _Lists(NamedTuple):
+    """Where everything sits now, read once under the lock. With a damaged notebooks.json
+    (registry None) every item is in notebook "", so nothing hides."""
+
+    folders: list[Folder]
+    parents: dict[str, str | None]
+    sheets: list[Sheet]  # the readable ones
+    of: dict[str, str]  # each folder's and sheet's notebook, at any depth
+    tops: dict[str, set[str]]  # each notebook's top-level folders and sheets
+    inside: dict[str, set[str]]  # each folder's direct subfolders and sheets
+    registry: tuple[list[Notebook], str] | None  # (notebooks, the open one)
+    default: str
+
+
 def _subtree(folders: list[Folder], parents: dict[str, str | None], folder_id: str) -> list[Folder]:
     """The folder and every folder below it, level by level."""
     below = [f for f in folders if f["id"] == folder_id]
@@ -549,6 +620,7 @@ class Store:
                 self._fail_update(stuck, "interrupted by a restart")
             else:  # a folder drop: what is left was not imported yet, and never runs twice
                 _fail_leftovers(_Failed(self.failed, stuck.name, stuck), stuck)
+        self._migrate_notebooks()
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
         self._closed = False
@@ -1038,9 +1110,11 @@ class Store:
 
     # -- sheets -------------------------------------------------------------
 
-    def create_sheet(self, name: object = None) -> SheetView:
+    def create_sheet(self, name: object = None, notebook: object = None) -> SheetView:
+        """A new top-level sheet in `notebook` (None: the open one)."""
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
         with self.filling, self._lock:  # never beside a copy that has checked the same room
+            landing = self._landing(notebook)
             self._room()
             sheet_id = _new_id()
             now = _now()
@@ -1051,6 +1125,8 @@ class Store:
                 "updated": now,
                 "pages": [{"id": _new_id(), "background": None}],
             }
+            if landing is not None:
+                sheet["notebook"] = landing
             (self.sheets / sheet_id).mkdir()
             _fsync_dir(self.sheets)
             self._write_sheet(sheet)
@@ -1118,18 +1194,31 @@ class Store:
 
     # -- folders ------------------------------------------------------------
 
-    def list_folders(self) -> list[Folder]:
+    def list_folders(self, notebook: object = None) -> list[Folder]:
+        """The folders of a notebook (None: the open one) at any depth; every folder when
+        notebooks.json is damaged."""
         with self._lock:
             folders = self._read_folders()
+            lists = self._lists()
+            target = self._target(lists, notebook)
         parents = effective_parents(folders)
-        return [_reply_record(f, parents[f["id"]]) for f in folders]
+        return [
+            _reply_record(f, parents[f["id"]])
+            for f in folders
+            if target is None or lists.of.get(f["id"]) == target
+        ]
 
     def create_folder(
-        self, name: object, *, parent: object = None, numbered: bool = False
+        self,
+        name: object,
+        *,
+        parent: object = None,
+        notebook: object = None,
+        numbered: bool = False,
     ) -> Folder:
-        """A new folder in `parent` (None: the top). A name a sibling uses is refused
-        (ConflictError), or with `numbered` made free as "Name (2)", "(3)", the first free
-        number, the name cut so it fits NAME_MAX."""
+        """A new folder in `parent`, or at the top of `notebook` (None: the open one; ignored
+        with a parent). A name a sibling uses is refused (ConflictError), or with `numbered`
+        made free as "Name (2)", "(3)", the first free number, the name cut so it fits NAME_MAX."""
         clean = _clean_name(name)
         if parent is not None and not _hex_id(parent):
             raise InvalidError("parent must be a folder id or null")
@@ -1142,15 +1231,37 @@ class Store:
                 above = self._find_folder(folders, str(parent))["id"]
                 if _level(parents, above) >= MAX_DEPTH:
                     raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            siblings = [f for f in folders if parents[f["id"]] == above]
+            landing = None if above is not None else self._landing(notebook)
+            if above is None:
+                siblings = self._top_siblings(folders, parents, landing)
+            else:
+                siblings = [f for f in folders if parents[f["id"]] == above]
             if numbered:
                 clean = _free_name(siblings, clean)
             _refuse_clash(siblings, clean)
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
             if above is not None:
                 folder["parent"] = above
+            elif landing is not None:
+                folder["notebook"] = landing
             self._write_folders([*folders, folder])
             return folder
+
+    def _top_siblings(
+        self, folders: list[Folder], parents: dict[str, str | None], notebook: object
+    ) -> list[Folder]:
+        """The top-level folders of `notebook` as the read rule places them (a stored value
+        that names no listed notebook reads as the default, `notebook` too), whose names a new
+        or renamed top-level folder there must not take; every top-level folder with
+        notebooks.json damaged. The lock is held."""
+        tops = [f for f in folders if parents[f["id"]] is None]
+        try:
+            notebooks, _ = self._read_notebooks()
+        except CorruptError:
+            return tops
+        listed, default = {n["id"] for n in notebooks}, _oldest(notebooks)
+        mine = _listed_or(notebook, listed, default)
+        return [f for f in tops if _listed_or(f.get("notebook"), listed, default) == mine]
 
     def _find_folder(self, folders: list[Folder], folder_id: str) -> Folder:
         _check_id(folder_id)
@@ -1165,22 +1276,29 @@ class Store:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
             parents = effective_parents(folders)
-            _refuse_clash(_siblings(folders, parents[folder_id]), clean, keep=folder_id)
+            if parents[folder_id] is None:
+                siblings = self._top_siblings(folders, parents, folder.get("notebook"))
+            else:
+                siblings = _siblings(folders, parents[folder_id])
+            _refuse_clash(siblings, clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
             return _reply_record(folder, parents[folder_id])
 
-    def move_folder(self, folder_id: str, parent: object) -> Folder:
-        """Put a folder in another one (None: the top), its contents and order with it.
-        The parent it already has changes nothing."""
+    def move_folder(self, folder_id: str, parent: object, notebook: object = None) -> Folder:
+        """Put a folder in another one, or at the top of `notebook` when `parent` is None (None:
+        its current notebook; see _move_notebook), its contents and order with it. The parent
+        and notebook it already has change nothing."""
         if parent is not None and not _hex_id(parent):
             raise InvalidError("parent must be a folder id or null")
         with self._lock:
-            folders = self._read_folders()
+            self._read_folders()  # a damaged folders.json fails the move
+            lists = self._lists()
+            folders, parents = lists.folders, lists.parents
             folder = self._find_folder(folders, folder_id)
-            parents = effective_parents(folders)
             above = None if parent is None else self._find_folder(folders, str(parent))["id"]
-            if above == parents[folder_id]:
+            landing = self._move_notebook(lists, folder_id, above, notebook)
+            if above == parents[folder_id] and landing in (None, lists.of[folder_id]):
                 return _reply_record(folder, above)
             height = 1  # levels in the moved subtree
             for ident in parents:
@@ -1193,9 +1311,16 @@ class Store:
                     height = max(height, chain.index(folder_id) + 1)
             if _level(parents, above) + height > MAX_DEPTH:
                 raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            _refuse_clash([f for f in folders if parents[f["id"]] == above], folder["name"])
+            if above is None:  # the top level of the notebook it lands in (agent ADR 0069)
+                there = lists.of[folder_id] if landing is None else landing
+                siblings = [f for f in folders if f["id"] in lists.tops[there]]
+            else:
+                siblings = [f for f in folders if parents[f["id"]] == above]
+            _refuse_clash(siblings, folder["name"], keep=folder_id)
             if above is None:
                 folder.pop("parent", None)
+                if landing is not None:
+                    folder["notebook"] = landing
             else:
                 folder["parent"] = above
             self._write_folders(folders)
@@ -1209,10 +1334,12 @@ class Store:
             folder = self._find_folder(folders, folder_id)
             parents = effective_parents(folders)
             below = _subtree(folders, parents, folder_id)
+            lists = self._lists()
             return {
                 **_reply_record(folder, parents[folder_id]),
                 "folders": len(below) - 1,
                 "sheets": len(self._sheets_in(below)),
+                "notebook": lists.of[folder_id] if lists.registry else None,
             }
 
     def _sheets_in(self, folders: list[Folder]) -> list[tuple[str, str]]:
@@ -1247,19 +1374,28 @@ class Store:
             _atomic_write(self.trash / f"{stamp}-{folder_id}.tree.json", _dump(tree))
             self._write_folders([f for f in folders if f["id"] not in rank])
 
-    def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
-        """Put a sheet in a folder, or in none when `folder` is None."""
+    def set_sheet_folder(self, sheet_id: str, folder: object, notebook: object = None) -> SheetView:
+        """Put a sheet in a folder, or at the top of `notebook` when `folder` is None (None: its
+        current notebook); see _move_notebook."""
         if folder is not None and not _hex_id(folder):
             raise InvalidError("folder must be a folder id or null")
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             if folder is not None:
                 self._find_folder(self._read_folders(), folder)
-            moved = self._folder_of(sheet, self._known_folders()) != folder
+            lists = self._lists()
+            landing = self._move_notebook(lists, sheet_id, folder, notebook)
+            moved = self._folder_of(sheet, set(lists.parents)) != folder or landing not in (
+                None,
+                lists.of[sheet_id],
+            )
+            if not moved:  # a stored value that does not count is kept (agent ADR 0065)
+                return self._full(sheet)
             sheet["folder"] = folder
+            if folder is None and landing is not None:
+                sheet["notebook"] = landing
             self._write_sheet(sheet)
-            if moved:
-                self._forget_place(sheet_id)
+            self._forget_place(sheet_id)
             return self._full(sheet)
 
     # -- public sheets and folders (agent ADR 0034) ---------------------------
@@ -1325,7 +1461,7 @@ class Store:
         folder that is not public is never named, not even as a parent."""
         with self._lock:
             folders, parents, public = self._public_scope()
-            _, order = self._clean_order()
+            _, order = self._clean_order(self._lists())
             inside: dict[str, list[Json]] = {f: [] for f in public}
             alone: list[Json] = []
             for sheet in map(_without_photo_pages, self._each_sheet()):
@@ -1386,14 +1522,19 @@ class Store:
                 "position": None,
             }
 
-    def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
+    def copy_public(
+        self, sheet_id: str, target: "Store", folder: str | None = None, notebook: object = None
+    ) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
         backgrounds, audio items and files, recorders.json, cameras.json and instructions.md with
-        page ids mapped; nothing written on it (ink, marks, requests, session, position,
-        recordings, transcripts, photos) and no source file. Only the
-        reading of sheet.json, audio.json and instructions.md holds this store's lock: the files
-        are copied after it, so a copy never stalls the admin's saves; a file gone meanwhile
-        (the page was replaced or deleted) fails the copy with OSError."""
+        page ids mapped, and the sheet's Ask AI guide as guide.md; nothing written on it (ink,
+        marks, requests, session, position, recordings, transcripts, photos) and no source file.
+        Only the reading of sheet.json, audio.json, instructions.md and the guide holds this
+        store's lock: the files are copied after it, so a copy never stalls the admin's saves; a
+        file gone meanwhile (the page was replaced or deleted) fails the copy with OSError.
+        Without a folder the copy lands at the top of `notebook` in the target (None: its open
+        notebook)."""
+        landing = target.landing(notebook) if folder is None else None
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             origin = self.sheets / sheet_id
@@ -1406,6 +1547,7 @@ class Store:
                 text: str | None = read_regular(answers).decode("utf-8")
             except (FileNotFoundError, NotRegularError):  # a link or FIFO is never carried over
                 text = None
+            guide = self._sheet_guide(sheet_id).encode("utf-8")  # a snapshot (ticket #188)
         files: list[tuple[str, str]] = [(item["file"], item["file"]) for item in items]
         pages: list[Page] = []
         for page in sheet["pages"]:
@@ -1415,7 +1557,7 @@ class Store:
                 background = files[-1][1]
             pages.append({"id": new_page, "background": background})
         with target.filling:  # copies into one space go one at a time, each checked first
-            size = sum((origin / source).lstat().st_size for source, _ in files)
+            size = sum((origin / source).lstat().st_size for source, _ in files) + len(guide)
             target.check_room(size=size)
             new_id = _new_id()
             building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
@@ -1424,10 +1566,7 @@ class Store:
                 for source, name in files:
                     with open_regular(origin / source) as src, (building / name).open("xb") as dst:
                         shutil.copyfileobj(src, dst)
-                if text is not None:
-                    for old, new in ids.items():
-                        text = text.replace(old, new)
-                    _atomic_write(building / "instructions.md", text.encode("utf-8"))
+                _write_copy_texts(building, text, guide, ids)
                 spots = [
                     {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
                     for item in items
@@ -1449,6 +1588,8 @@ class Store:
                     "pages": pages,
                     "folder": folder,
                 }
+                if landing is not None:
+                    copy["notebook"] = landing
                 _atomic_write(building / "sheet.json", _dump(copy))
                 return target.adopt(building, copy)
             except Exception:
@@ -1470,7 +1611,7 @@ class Store:
         with self._lock:
             folders, parents, public = self._public_scope()
             top = self._find_folder([f for f in folders if f["id"] in public], folder_id)
-            _, order = self._clean_order()
+            _, order = self._clean_order(self._lists())
             sheets = [(s, self._folder_of(s, public)) for s in self._each_sheet()]
         names = {f["id"]: f["name"] for f in folders}
         level: dict[str, list[tuple[str, str, bool]]] = {f: [] for f in public}
@@ -1517,116 +1658,383 @@ class Store:
             raise NotFoundError("not found")  # a photo page's background is the owner's only
         return self.media_path(sheet_id, filename)
 
+    # -- notebooks.json (agent ADR 0065) ------------------------------------
+
+    def _migrate_notebooks(self) -> None:
+        """Give a space opened without a registry its first notebook: "Deutschkurs" holding
+        everything when it has sheets or folders, else "Notebook". The main list's order moves
+        into it. An existing registry, damaged or not, is never replaced; a damaged one is
+        logged."""
+        path = self.data / "notebooks.json"
+        if path.exists() or path.is_symlink():
+            with contextlib.suppress(CorruptError):  # logged on read; the lists show everything
+                self._read_notebooks()
+            return
+        try:
+            filled = bool(self._read_folders())
+        except CorruptError:
+            filled = True
+        filled = filled or any(ID_RE.fullmatch(e.name) for e in self.sheets.iterdir())
+        name = MIGRATED_NOTEBOOK if filled else FIRST_NOTEBOOK
+        first: Notebook = {"id": _new_id(), "name": name, "created": _now()}
+        self._write_notebooks([first], first["id"])
+        if (self.data / "order.json").exists():  # main is read as the default's until then
+            self._write_order(*self._clean_order(self._lists()))
+
+    def _read_notebooks(self) -> tuple[list[Notebook], str]:
+        """(notebooks, the open one); an open id no notebook has reads as the default."""
+        path = self.data / "notebooks.json"
+        try:
+            data = json.loads(read_regular(path).decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
+            raise CorruptError("notebooks.json is damaged") from exc
+        if not _valid_notebooks(data):
+            log.error("damaged %s: missing or wrong-typed fields", path)
+            raise CorruptError("notebooks.json is damaged")
+        notebooks: list[Notebook] = [
+            {"id": n["id"], "name": n["name"], "created": n["created"]} for n in data["notebooks"]
+        ]
+        listed = {n["id"] for n in notebooks}
+        return notebooks, _listed_or(data["open"], listed, _oldest(notebooks))
+
+    def _write_notebooks(self, notebooks: list[Notebook], open_id: str) -> None:
+        data = {"notebooks": notebooks, "open": open_id}
+        _atomic_write(self.data / "notebooks.json", _dump(data))
+
+    def list_notebooks(self) -> Json:
+        with self._lock:
+            notebooks, open_id = self._read_notebooks()
+        return {"notebooks": notebooks, "open": open_id}
+
+    def create_notebook(self, name: object) -> Notebook:
+        """A new notebook; the open one stays. A name another notebook has (ignoring case) and
+        more than NOTEBOOKS_MAX notebooks are refused (ConflictError)."""
+        clean = _clean_name(name)
+        with self._lock:
+            self._room()
+            notebooks, open_id = self._read_notebooks()
+            if len(notebooks) >= NOTEBOOKS_MAX:
+                raise ConflictError(f"A space holds at most {NOTEBOOKS_MAX} notebooks.")
+            if any(_same_name(n["name"], clean) for n in notebooks):
+                raise ConflictError(f'A notebook named "{clean}" already exists.')
+            notebook: Notebook = {"id": _new_id(), "name": clean, "created": _now()}
+            self._write_notebooks([*notebooks, notebook], open_id)
+            return notebook
+
+    def landing(self, notebook: object) -> str | None:
+        """_landing, taking the lock."""
+        with self._lock:
+            return self._landing(notebook)
+
+    def _landing(self, notebook: object) -> str | None:
+        """The notebook a new top-level item is stamped with: the named one (NotFoundError when
+        no notebook has the id), else the open one; None (no stamp, so the read rule places it)
+        when notebooks.json is damaged. The lock is held."""
+        try:
+            notebooks, open_id = self._read_notebooks()
+        except CorruptError:
+            return None
+        if notebook is None:
+            return open_id
+        if not any(n["id"] == notebook for n in notebooks):
+            raise NotFoundError("not found")
+        return str(notebook)
+
+    def rename_notebook(self, notebook_id: str, name: object) -> Notebook:
+        """A new name, 1 to 120 characters; another notebook's name (ignoring case) is refused
+        (ConflictError)."""
+        clean = _clean_name(name)
+        with self._lock:
+            notebooks, open_id = self._read_notebooks()
+            notebook = next((n for n in notebooks if n["id"] == notebook_id), None)
+            if notebook is None:
+                raise NotFoundError("not found")
+            if any(_same_name(n["name"], clean) for n in notebooks if n is not notebook):
+                raise ConflictError(f'A notebook named "{clean}" already exists.')
+            notebook["name"] = clean
+            self._write_notebooks(notebooks, open_id)
+            return notebook
+
+    def delete_notebook(self, notebook_id: str) -> None:
+        """Move an empty notebook and its folders to the trash (ticket #186). Refused while a sheet
+        sits in it at any depth and for the last notebook (ConflictError). Under the lock, so an
+        import or move meanwhile is counted or lands elsewhere. The trash file is written first,
+        then folders.json, then the registry: a delete cut off part way leaves the notebook, and
+        repeating it finishes (as agent ADR 0054). Deleting the open notebook opens the default."""
+        with self._lock:
+            notebooks, open_id = self._read_notebooks()
+            notebook = next((n for n in notebooks if n["id"] == notebook_id), None)
+            if notebook is None:
+                raise NotFoundError("not found")
+            if len(notebooks) == 1:
+                raise ConflictError("A space keeps at least one notebook: this is the last.")
+            self._read_folders()  # damaged: CorruptError, since _lists would hide filed sheets
+            lists = self._lists()
+            held = sum(1 for s in lists.sheets if lists.of[s["id"]] == notebook_id)
+            if held:
+                many = "sheet" if held == 1 else "sheets"
+                raise ConflictError(
+                    f'"{notebook["name"]}" still holds {held} {many}: move or delete them first.'
+                )
+            tops, _ = self._clean_order(lists)
+            gone = [f for f in lists.folders if lists.of[f["id"]] == notebook_id]
+            guide = self._guide_text(self._guide_path(notebook_id)) or None
+            saved = {"notebook": notebook, "order": tops.get(notebook_id, []), "guide": guide}
+            trash = self.trash / f"{_trash_stamp()}-{notebook_id}.notebook.json"
+            _atomic_write(trash, _dump(saved | {"folders": gone}))
+            if gone:
+                self._write_folders([f for f in lists.folders if f not in gone])
+            left = [n for n in notebooks if n is not notebook]
+            self._write_notebooks(left, _oldest(left) if open_id == notebook_id else open_id)
+            self._guide_path(notebook_id).unlink(missing_ok=True)  # its text is in the trash file
+
+    # -- the Ask AI guide per notebook (ticket #188, agent ADR 0068) ------------
+
+    def _guide_path(self, notebook_id: str) -> Path:
+        return self.data / "guides" / f"{notebook_id}.md"
+
+    @staticmethod
+    def _guide_text(path: Path) -> str:
+        """A guide file's text; "" when there is none, and when it is not a regular file, over
+        GUIDE_MAX or not UTF-8 (logged)."""
+        data, bad = _read_sidecar(path, GUIDE_MAX)
+        if data and b"\x00" in data:  # the prompt is an argv argument: a NUL fails every run
+            data, bad = None, "holds a NUL character"
+        if bad:
+            log.warning("guide %s skipped: %s", path, bad)
+        return data.decode("utf-8") if data else ""
+
+    def _known_notebook(self, notebook_id: str) -> None:
+        notebooks, _ = self._read_notebooks()
+        if not any(n["id"] == notebook_id for n in notebooks):
+            raise NotFoundError("not found")
+
+    def read_guide(self, notebook_id: str) -> Json:
+        with self._lock:
+            self._known_notebook(notebook_id)
+            return {"guide": self._guide_text(self._guide_path(notebook_id))}
+
+    def write_guide(self, notebook_id: str, guide: object) -> Json:
+        """Save a notebook's guide, UTF-8 text of at most GUIDE_MAX bytes; "" is no guide. A
+        member's space cap applies (QuotaError)."""
+        if not isinstance(guide, str):
+            raise InvalidError("guide must be text")
+        data = guide.encode("utf-8")
+        if len(data) > GUIDE_MAX:
+            raise InvalidError(f"A guide is at most {GUIDE_MAX // 1024} KiB.")
+        if b"\x00" in data:
+            raise InvalidError("A guide cannot hold a NUL character.")
+        with self._lock:
+            self._known_notebook(notebook_id)
+            path = self._guide_path(notebook_id)
+            try:  # the file it replaces is freed: its blocks, as used() counts them
+                old = path.lstat().st_blocks * 512
+            except FileNotFoundError:
+                old = 0
+            self._room(size=max(len(data) - old, 0))
+            path.parent.mkdir(exist_ok=True)
+            _atomic_write(path, data)
+            return {"guide": guide}
+
+    def guide_for(self, sheet_id: str) -> str:
+        """The guide an Ask AI run on this sheet reads: the guide its copy carries when it has
+        one, else its notebook's; "" for none."""
+        with self._lock:
+            return self._sheet_guide(sheet_id)
+
+    def _sheet_guide(self, sheet_id: str) -> str:
+        """guide_for with the lock held."""
+        carried = self.sheets / sheet_id / GUIDE
+        if os.path.lexists(carried):  # a copy's carried guide wins, even a broken one
+            return self._guide_text(carried)
+        lists = self._lists()
+        notebook = lists.of.get(sheet_id)
+        if lists.registry is None or notebook is None:
+            return ""
+        return self._guide_text(self._guide_path(notebook))
+
+    def open_notebook(self, notebook: object) -> Json:
+        """Make a notebook the open one: the list every device shows on its next load."""
+        with self._lock:
+            notebooks, _ = self._read_notebooks()
+            if not any(n["id"] == notebook for n in notebooks):
+                raise NotFoundError("not found")
+            self._write_notebooks(notebooks, str(notebook))
+            return {"open": notebook}
+
+    def _lists(self) -> _Lists:
+        """Every folder and readable sheet with its list and notebook; the lock is held."""
+        try:
+            folders = self._read_folders()
+        except CorruptError:
+            folders = []
+        parents = effective_parents(folders)
+        try:
+            registry: tuple[list[Notebook], str] | None = self._read_notebooks()
+        except CorruptError:
+            registry = None
+        listed = {n["id"] for n in registry[0]} if registry else set()
+        default = _oldest(registry[0]) if registry else ""
+        of = effective_notebooks(folders, parents, listed, default)
+        tops: dict[str, set[str]] = {notebook: set() for notebook in listed or {""}}
+        inside: dict[str, set[str]] = {folder: set() for folder in parents}
+        for folder, parent in parents.items():
+            (inside[parent] if parent else tops[of[folder]]).add(folder)
+        sheets = list(self._each_sheet())
+        for sheet in sheets:
+            filed = self._folder_of(sheet, set(parents))
+            if filed is None:
+                of[sheet["id"]] = _listed_or(sheet.get("notebook"), listed, default)
+                tops[of[sheet["id"]]].add(sheet["id"])
+            else:
+                of[sheet["id"]] = of[filed]
+                inside[filed].add(sheet["id"])
+        return _Lists(folders, parents, sheets, of, tops, inside, registry, default)
+
+    @staticmethod
+    def _move_notebook(
+        lists: _Lists, item: str, parent: str | None, notebook: object
+    ) -> str | None:
+        """The notebook a moved item lands in (ticket #187): its new folder's, where a `notebook`
+        that differs is refused (InvalidError); at the top level the named one, else the item's
+        current one. NotFoundError when no notebook has the id; None when notebooks.json is
+        damaged (nothing is stamped, as for a create, agent ADR 0066)."""
+        if lists.registry is None:
+            return None
+        if notebook is not None and not any(n["id"] == notebook for n in lists.registry[0]):
+            raise NotFoundError("not found")
+        if parent is not None:
+            if notebook not in (None, lists.of[parent]):
+                raise InvalidError("notebook must be the folder's notebook")
+            return lists.of[parent]
+        return str(notebook) if notebook is not None else lists.of[item]
+
+    @staticmethod
+    def _target(lists: _Lists, notebook: object) -> str | None:
+        """The notebook a list answers for: the named one (NotFoundError when no notebook has
+        the id), else the open one; None when notebooks.json is damaged (the list is whole)."""
+        if lists.registry is None:
+            return None
+        notebooks, open_id = lists.registry
+        if notebook is None:
+            return open_id
+        if not any(n["id"] == notebook for n in notebooks):
+            raise NotFoundError("not found")
+        return str(notebook)
+
     # -- order.json (agent ADR 0028) ----------------------------------------
 
-    def _read_order(self) -> tuple[list[str], dict[str, list[str]]]:
-        """The saved order as (main, per folder); a missing or malformed file means none."""
+    def _read_order(self) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """The saved order as (per notebook, per folder); a missing or malformed file means
+        none. A main list from before notebooks is kept under "" (agent ADR 0065)."""
         path = self.data / "order.json"
         try:
             data = json.loads(path.read_text("utf-8"))
         except FileNotFoundError:
-            return [], {}
+            return {}, {}
         except (OSError, ValueError) as exc:
             log.error("unreadable %s: %s", path, exc)  # noqa: TRY400
-            return [], {}
-        main = data.get("main", []) if isinstance(data, dict) else None
-        folders = data.get("folders", {}) if isinstance(data, dict) else None
-        if (
-            not _is_ids(main)
-            or not isinstance(folders, dict)
-            or not all(_hex_id(k) and _is_ids(v) for k, v in folders.items())
+            return {}, {}
+        if not isinstance(data, dict):
+            log.error("damaged %s: no custom order", path)
+            return {}, {}
+        main = data.get("main", [])
+        tops = data.get("notebooks", {})
+        folders = data.get("folders", {})
+        if not (
+            _is_ids(main)
+            and isinstance(tops, dict)
+            and isinstance(folders, dict)
+            and all(_hex_id(k) and _is_ids(v) for k, v in [*tops.items(), *folders.items()])
         ):
             log.error("damaged %s: no custom order", path)
-            return [], {}
-        return list(main), {k: list(v) for k, v in folders.items()}
+            return {}, {}
+        lists = {k: list(v) for k, v in tops.items()}
+        if main:
+            lists[""] = list(main)
+        return lists, {k: list(v) for k, v in folders.items()}
 
-    def _members(self) -> dict[str, set[str]]:
-        """The ids each list holds now: "main" (top folders, unfiled sheets), then one per
-        folder (its direct subfolders and sheets)."""
-        try:
-            parents = effective_parents(self._read_folders())
-        except CorruptError:
-            parents = {}
-        known = set(parents)
-        members: dict[str, set[str]] = {"main": set()}
-        members.update({folder: set() for folder in known})
-        for folder, parent in parents.items():
-            members[parent or "main"].add(folder)
-        for entry in self.sheets.iterdir():
-            if not ID_RE.fullmatch(entry.name):
-                continue
-            try:
-                sheet = self._read_sheet(entry.name)
-            except StoreError:
-                continue
-            members[self._folder_of(sheet, known) or "main"].add(sheet["id"])
-        return members
+    def _clean_order(self, lists: _Lists) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """The saved order cleaned of ids that no longer belong to their list; a main list
+        from before notebooks becomes the default notebook's."""
+        tops, folders = self._read_order()
+        if "" in tops and lists.registry is not None:
+            tops.setdefault(lists.default, tops.pop(""))
+        kept = {k: [i for i in v if i in lists.tops.get(k, ())] for k, v in tops.items()}
+        inside = {k: [i for i in v if i in lists.inside.get(k, ())] for k, v in folders.items()}
+        return {k: v for k, v in kept.items() if v}, {k: v for k, v in inside.items() if v}
 
-    def _clean_order(self) -> tuple[list[str], dict[str, list[str]]]:
-        members = self._members()
-        main, folders = self._read_order()
-        kept = {k: [i for i in ids if i in members.get(k, ())] for k, ids in folders.items()}
-        return [i for i in main if i in members["main"]], {k: v for k, v in kept.items() if v}
-
-    def get_order(self) -> Json:
-        """The saved order cleaned of ids that no longer belong to their list."""
+    def get_order(self, notebook: str | None) -> Json:
+        """The saved order of a notebook's main list and of every folder."""
         with self._lock:
-            main, folders = self._clean_order()
-            return {"main": main, "folders": folders}
+            tops, folders = self._clean_order(self._lists())
+            return {"main": tops.get(notebook or "", []), "folders": folders}
 
-    def set_order(self, list_id: object, ids: object) -> None:
-        """Save the full order of one list ("main" or a folder id), keeping the other lists."""
+    def set_order(self, list_id: object, ids: object, notebook: object = None) -> None:
+        """Save the full order of one list ("main" of `notebook`, or a folder id), keeping the
+        other lists. `notebook` is required with "main", so a tab from before notebooks cannot
+        overwrite another notebook's order; with notebooks.json damaged "main" is the one list."""
         if not (list_id == "main" or _hex_id(list_id)):
             raise InvalidError('list must be "main" or a folder id')
         if not _is_ids(ids) or len(ids) > ORDER_MAX or len(set(ids)) != len(ids):
             raise InvalidError(f"ids must be a list of at most {ORDER_MAX} different ids")
         with self._lock:
-            if list_id != "main":
-                self._find_folder(self._read_folders(), list_id)
-            main, folders = self._clean_order()
-            belongs = self._members()[list_id]
-            mine = [i for i in ids if i in belongs]
+            lists = self._lists()
+            tops, folders = self._clean_order(lists)
             if list_id == "main":
-                main = mine
+                if notebook is None and lists.registry is not None:
+                    raise InvalidError('notebook is required with "main"')
+                target = self._target(lists, notebook) or ""
+                tops[target] = [i for i in ids if i in lists.tops[target]]
             else:
-                folders[list_id] = mine
-            self._write_order(main, folders)
+                self._find_folder(lists.folders, list_id)
+                folders[list_id] = [i for i in ids if i in lists.inside[list_id]]
+            self._write_order(tops, folders)
 
-    def _write_order(self, main: list[str], folders: dict[str, list[str]]) -> None:
-        _atomic_write(self.data / "order.json", _dump({"main": main, "folders": folders}))
+    def _write_order(self, tops: dict[str, list[str]], folders: dict[str, list[str]]) -> None:
+        """A main list still under "" (notebooks.json damaged) is written back as "main"."""
+        data: Json = {"notebooks": {k: v for k, v in tops.items() if k}, "folders": folders}
+        if "" in tops:
+            data = {"main": tops[""], **data}
+        _atomic_write(self.data / "order.json", _dump(data))
 
     def _forget_place(self, ident: str) -> None:
         """A moved sheet or folder has no saved place in any list: the page shows it on top."""
         if not (self.data / "order.json").exists():
             return
-        main, folders = self._read_order()
-        if ident in main or any(ident in ids for ids in folders.values()):
+        tops, folders = self._read_order()
+        if any(ident in ids for ids in [*tops.values(), *folders.values()]):
             self._write_order(
-                [i for i in main if i != ident],
+                {k: [i for i in v if i != ident] for k, v in tops.items()},
                 {k: [i for i in v if i != ident] for k, v in folders.items()},
             )
 
-    def list_sheets(self) -> list[Json]:
+    def list_sheets(self, notebook: object = None) -> tuple[list[Json], str | None]:
+        """The sheets of a notebook (None: the open one) at any depth, newest first, and the
+        notebook answered for; every sheet and None when notebooks.json is damaged."""
         with self._lock:
             self._import_inbox()
-            known = self._known_folders()
-            rows: list[Json] = []
-            for sheet in self._each_sheet():
-                rows.append(
-                    {
-                        "id": sheet["id"],
-                        "name": sheet["name"],
-                        "created": sheet["created"],
-                        "updated": sheet["updated"],
-                        "pageCount": len(sheet["pages"]),
-                        "folder": self._folder_of(sheet, known),
-                        "public": sheet.get("public") is True,
-                    }
-                )
+            lists = self._lists()
+            target = self._target(lists, notebook)
+            known = set(lists.parents)
+            rows: list[Json] = [
+                {
+                    "id": sheet["id"],
+                    "name": sheet["name"],
+                    "created": sheet["created"],
+                    "updated": sheet["updated"],
+                    "pageCount": len(sheet["pages"]),
+                    "folder": self._folder_of(sheet, known),
+                    "public": sheet.get("public") is True,
+                }
+                for sheet in lists.sheets
+                if target is None or lists.of[sheet["id"]] == target
+            ]
         rows.sort(key=lambda r: r["id"])
         rows.sort(key=lambda r: r["created"], reverse=True)
         rows.sort(key=lambda r: r["updated"], reverse=True)
-        return rows
+        return rows, target
 
     def get_sheet(self, sheet_id: str) -> SheetView:
         with self._lock:
@@ -2154,7 +2562,12 @@ class Store:
             else:
                 backgrounds = [_image_background(claimed, work)]
             self._build_sheet(
-                name, backgrounds, claimed, entry.suffix.lower(), instructions=instructions
+                name,
+                backgrounds,
+                claimed,
+                entry.suffix.lower(),
+                notebook=self._landing(None),  # the open notebook (spec #183)
+                instructions=instructions,
             )
             claimed.unlink()
         except Exception:
@@ -2208,6 +2621,7 @@ class Store:
         ext: str,
         *,
         folder: str | None = None,
+        notebook: str | None = None,
         instructions: bytes | None = None,
         caller_holds_lock: bool = True,
     ) -> None:
@@ -2236,6 +2650,8 @@ class Store:
             }
             if folder is not None:
                 sheet["folder"] = folder
+            elif notebook is not None:
+                sheet["notebook"] = notebook
             _atomic_write(building / "sheet.json", _dump(sheet))
             with contextlib.nullcontext() if caller_holds_lock else self._lock:
                 building.rename(self.sheets / sheet_id)
@@ -2301,8 +2717,10 @@ class Store:
             if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check
                 why = "not a regular folder"
             else:
+                landing = self._landing(None)  # the open notebook (spec #183)
+                tops = self._top_siblings(folders, effective_parents(folders), landing)
                 try:
-                    plan, made = _plan_drop(folders, claimed)
+                    plan, made = _plan_drop(folders, claimed, tops, landing)
                 except InvalidError as exc:
                     why = str(exc)
                 else:  # folder drops are not capped, like root imports (agent ADR 0039)
@@ -2554,11 +2972,16 @@ def _settled(folder: Path) -> bool:
     return True
 
 
-def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], list[Folder]]:
+def _plan_drop(
+    folders: list[Folder], claimed: Path, tops: list[Folder], notebook: str | None
+) -> tuple[dict[Path, str], list[Folder]]:
     """The folder of each directory level of a claimed drop (its dot directories left out:
-    they fail as entries), and the folders to make, top down (agent ADR 0057). Checks the
-    whole tree first; InvalidError names the first level that cannot be placed."""
+    they fail as entries), and the folders to make, top down (agent ADR 0057). The top level
+    matches only `tops` (the open notebook's top-level folders) and a top folder made is
+    stamped with `notebook`. Checks the whole tree first; InvalidError names the first level
+    that cannot be placed."""
     parents = effective_parents(folders)
+    top_ids = {f["id"] for f in tops}
     plan: dict[Path, str] = {}
     made: list[Folder] = []
 
@@ -2570,7 +2993,11 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
         if not 1 <= len(name) <= NAME_MAX:
             raise InvalidError(f"{where}a folder name must be 1..{NAME_MAX} characters")
         matches = [
-            f for f in folders if parents[f["id"]] == parent and _same_name(f["name"], name)
+            f
+            for f in folders
+            if parents[f["id"]] == parent
+            and (parent is not None or f["id"] in top_ids)
+            and _same_name(f["name"], name)
         ] + [f for f in made if f.get("parent") == parent and _same_name(f["name"], name)]
         if len(matches) > 1:
             raise InvalidError(
@@ -2582,6 +3009,8 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
             folder = {"id": _new_id(), "name": name, "created": _now()}
             if parent is not None:
                 folder["parent"] = parent
+            elif notebook is not None:
+                folder["notebook"] = notebook
             made.append(folder)
         plan[path] = folder["id"]
         for entry in sorted(path.iterdir()):
@@ -2617,17 +3046,28 @@ def _reserved_drop(name: str) -> bool:
     return clean.startswith(".") or clean in RESERVED_DROPS
 
 
-def _read_sidecar(path: Path) -> tuple[bytes | None, str | None]:
+def _write_copy_texts(building: Path, text: str | None, guide: bytes, ids: dict[str, str]) -> None:
+    """A copy's instructions.md with its page ids mapped, and its carried guide when it has one."""
+    if text is not None:
+        for old, new in ids.items():
+            text = text.replace(old, new)
+        _atomic_write(building / "instructions.md", text.encode("utf-8"))
+    if guide.strip():
+        _atomic_write(building / GUIDE, guide)
+
+
+def _read_sidecar(path: Path, cap: int = SIDECAR_MAX) -> tuple[bytes | None, str | None]:
     """(instructions, None) for a valid sidecar, (None, reason) for an invalid one, (None, None)
-    when there is none. Valid: a regular file, at most SIDECAR_MAX bytes, UTF-8."""
+    when there is none. Valid: a regular file, at most cap bytes, UTF-8. A guide reads the same."""
+    too_big = f"over {cap // 1024} KB"
     try:
         st = os.lstat(path)
     except FileNotFoundError:
         return None, None
     if not stat.S_ISREG(st.st_mode):
         return None, "not a regular file"
-    if st.st_size > SIDECAR_MAX:
-        return None, "over 256 KB"
+    if st.st_size > cap:
+        return None, too_big
     try:
         data = read_regular(path)
         data.decode("utf-8")
@@ -2635,8 +3075,8 @@ def _read_sidecar(path: Path) -> tuple[bytes | None, str | None]:
         return None, "not valid UTF-8"
     except OSError as exc:
         return None, str(exc)
-    if len(data) > SIDECAR_MAX:  # grew since the lstat
-        return None, "over 256 KB"
+    if len(data) > cap:  # grew since the lstat
+        return None, too_big
     return data, None
 
 

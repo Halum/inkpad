@@ -19,6 +19,7 @@ def test_list_is_empty_at_first(app: App) -> None:
         "sheets": [],
         "order": {"main": [], "folders": {}},
         "public": {"folders": [], "sheets": []},
+        "notebook": app.client.get("/api/notebooks").json["open"],
     }
 
 

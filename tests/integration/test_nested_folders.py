@@ -132,6 +132,7 @@ def test_each_list_orders_its_own_subfolders_and_sheets(app: App) -> None:
     assert app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": top}).status == 200
     ids = [sheet["id"], sub]
     assert app.client.put("/api/order", {"list": top, "ids": ids}).status == 200
-    assert app.client.put("/api/order", {"list": "main", "ids": [sub, top]}).status == 200
+    main = {"list": "main", "notebook": app.open_notebook, "ids": [sub, top]}
+    assert app.client.put("/api/order", main).status == 200
     order = app.client.get("/api/sheets").json["order"]
     assert order == {"main": [top], "folders": {top: ids}}

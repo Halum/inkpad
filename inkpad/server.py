@@ -197,7 +197,46 @@ def make_handler(
             lambda m, b: (201, _debug_saved(b)),
             wants_body=True,
         ),
-        route("GET", "/api/folders", lambda m, b: (200, {"folders": own().list_folders()})),
+        route("GET", "/api/notebooks", lambda m, b: (200, own().list_notebooks())),
+        route(
+            "POST",
+            "/api/notebooks",
+            lambda m, b: (201, own().create_notebook(_obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "PUT",
+            "/api/notebooks/open",
+            lambda m, b: (200, own().open_notebook(_obj(b).get("notebook"))),
+            wants_body=True,
+        ),
+        route(
+            "PATCH",
+            f"/api/notebooks/(?P<notebook>{ID})",
+            lambda m, b: (200, own().rename_notebook(m["notebook"], _obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "DELETE",
+            f"/api/notebooks/(?P<notebook>{ID})",
+            lambda m, b: (200, _deleted(own().delete_notebook, m["notebook"])),
+        ),
+        route(
+            "GET",
+            f"/api/notebooks/(?P<notebook>{ID})/guide",
+            lambda m, b: (200, own().read_guide(m["notebook"])),
+        ),
+        route(
+            "PUT",
+            f"/api/notebooks/(?P<notebook>{ID})/guide",
+            lambda m, b: (200, own().write_guide(m["notebook"], _obj(b).get("guide"))),
+            wants_body=True,
+        ),
+        route(
+            "GET",
+            "/api/folders",
+            lambda m, b: (200, {"folders": own().list_folders(ctx.notebook)}),
+        ),
         route(
             "POST",
             "/api/folders",
@@ -223,13 +262,19 @@ def make_handler(
         route(
             "PUT",
             f"/api/folders/(?P<folder>{ID})/parent",
-            lambda m, b: (200, own().move_folder(m["folder"], _required(b, "parent"))),
+            lambda m, b: (
+                200,
+                own().move_folder(m["folder"], _required(b, "parent"), _obj(b).get("notebook")),
+            ),
             wants_body=True,
         ),
         route(
             "PUT",
             f"/api/sheets/(?P<sheet>{ID})/folder",
-            lambda m, b: (200, own().set_sheet_folder(m["sheet"], _required(b, "folder"))),
+            lambda m, b: (
+                200,
+                own().set_sheet_folder(m["sheet"], _required(b, "folder"), _obj(b).get("notebook")),
+            ),
             wants_body=True,
         ),
         route(
@@ -247,7 +292,7 @@ def make_handler(
         route(
             "GET",
             "/api/sheets",
-            lambda m, b: (200, spaces.sheet_list(ctx.member)),
+            lambda m, b: (200, spaces.sheet_list(ctx.member, ctx.notebook)),
         ),
         route(
             "PUT",
@@ -261,12 +306,14 @@ def make_handler(
         route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/copy",
-            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"])),
+            lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"], _sheet_fields(b)[1])),
+            wants_body=True,
         ),
         route(
             "POST",
             f"/api/folders/(?P<folder>{ID})/copy",
-            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"])),
+            lambda m, b: (201, spaces.copy_folder(ctx.member, m["folder"], _sheet_fields(b)[1])),
+            wants_body=True,
         ),
         route(
             "PUT",
@@ -282,7 +329,7 @@ def make_handler(
         route(
             "POST",
             "/api/sheets",
-            lambda m, b: (201, own().create_sheet(_obj(b).get("name") if b is not None else None)),
+            lambda m, b: (201, own().create_sheet(*_sheet_fields(b))),
             wants_body=True,
         ),
         route(
@@ -420,15 +467,21 @@ def make_handler(
         return fields[key]
 
     def _order_saved(fields: dict[str, Any]) -> dict[str, bool]:
-        own().set_order(fields.get("list"), fields.get("ids"))
+        own().set_order(fields.get("list"), fields.get("ids"), fields.get("notebook"))
         return {"ok": True}
 
     def _position_saved(sheet_id: str, fields: dict[str, Any]) -> dict[str, bool]:
         own().set_position(sheet_id, fields.get("page"), fields.get("y"))
         return {"ok": True}
 
+    def _sheet_fields(body: object) -> tuple[object, object]:
+        fields = _obj(body) if body is not None else {}
+        return fields.get("name"), fields.get("notebook")
+
     def _folder_created(fields: dict[str, Any]) -> Folder:
-        return own().create_folder(fields.get("name"), parent=fields.get("parent"))
+        return own().create_folder(
+            fields.get("name"), parent=fields.get("parent"), notebook=fields.get("notebook")
+        )
 
     def _deleted(delete: Callable[..., None], *ids: str) -> dict[str, bool]:
         delete(*ids)
@@ -504,6 +557,8 @@ def make_handler(
                     return
                 path = urlsplit(self.path).path
                 ctx.headers, ctx.cookie, ctx.secret = self.headers, None, False
+                asked = parse_qs(urlsplit(self.path).query).get("notebook")
+                ctx.notebook = asked[-1] if asked else None  # ?notebook= on the two lists
                 ctx.token = session_token(self.headers.get("Cookie"))
                 session = members.session(ctx.token)
                 ctx.member = session.member if session else None

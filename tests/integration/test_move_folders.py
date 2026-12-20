@@ -39,7 +39,8 @@ def test_a_moved_folder_keeps_its_id_contents_order_and_public_flag(app: App) ->
 def test_a_moved_folder_loses_its_saved_place(app: App) -> None:
     a1, a2 = new_folder(app, "A1"), new_folder(app, "A2")
     b = new_folder(app, "B", a2)
-    assert app.client.put("/api/order", {"list": "main", "ids": [a2, a1]}).status == 200
+    main = {"list": "main", "notebook": app.open_notebook}
+    assert app.client.put("/api/order", main | {"ids": [a2, a1]}).status == 200
     assert app.client.put("/api/order", {"list": a2, "ids": [b]}).status == 200
     assert move(app, a1, a2).status == 200
     assert order(app) == {"main": [a2], "folders": {a2: [b]}}
@@ -49,7 +50,8 @@ def test_a_move_to_the_same_parent_changes_nothing(app: App) -> None:
     a1 = new_folder(app, "A1")
     b, c = new_folder(app, "B", a1), new_folder(app, "C", a1)
     assert app.client.put("/api/order", {"list": a1, "ids": [c, b]}).status == 200
-    assert app.client.put("/api/order", {"list": "main", "ids": [a1]}).status == 200
+    main = {"list": "main", "notebook": app.open_notebook}
+    assert app.client.put("/api/order", main | {"ids": [a1]}).status == 200
     assert move(app, b, a1).status == 200
     assert move(app, a1, None).status == 200
     assert order(app) == {"main": [a1], "folders": {a1: [c, b]}}

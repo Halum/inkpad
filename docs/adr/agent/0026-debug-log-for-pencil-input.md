@@ -49,3 +49,7 @@ On 2026-12-05 script scroll stayed on after debug was turned off and made normal
 ## Amendment: one debug folder per member (issue #89)
 
 With members, every member's device can save debug logs. A shared folder pruned to the newest 50 would let one member's saves push out everyone else's, the admin's included (review of #89). Debug logs stay one global folder outside the spaces, but each member saves into `data/debug/<member id>/` and its `flags/`, and the 50 and 200 caps apply per member. Logs saved before this, in `data/debug/` and `data/debug/flags/`, move into the admin's folder when the server starts. A member's save leaves out the browser string (`ua`), which is now optional (agent ADR 0033).
+
+## Amendment: only the admin has Debug
+
+Members have no Debug button and debug stays off on their devices (agent ADR 0064).

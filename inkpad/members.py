@@ -556,10 +556,13 @@ class Spaces:
             raise NotFoundError("not found")
         return self.store(member_id)
 
-    def sheet_list(self, member_id: str) -> Json:
+    def sheet_list(self, member_id: str, notebook: object = None) -> Json:
+        """A notebook's list (None: the open one); the admin's public section in every one."""
         own, source = self.store(member_id), self._public_source(member_id)
         public = source.public_list() if source else {"folders": [], "sheets": []}
-        return {"sheets": own.list_sheets(), "order": own.get_order(), "public": public}
+        sheets, answered = own.list_sheets(notebook)
+        order = own.get_order(answered)
+        return {"sheets": sheets, "order": order, "public": public, "notebook": answered}
 
     def sheet(self, member_id: str, sheet_id: str) -> Json:
         """The member's own sheet, else the admin's public sheet read-only, else not found."""
@@ -579,21 +582,25 @@ class Spaces:
                 raise
             return _hidden(lambda: source.public_file(sheet_id, name))
 
-    def copy_sheet(self, member_id: str, sheet_id: str) -> Json:
-        """Copy the admin's public sheet into the member's space."""
+    def copy_sheet(self, member_id: str, sheet_id: str, notebook: object = None) -> Json:
+        """Copy the admin's public sheet into a notebook of the member's space (None: the open
+        one)."""
         source, own = self.store(self.admin()), self.store(member_id)
-        return dict(_hidden(lambda: source.copy_public(sheet_id, own), SOURCE_GONE))
+        return dict(
+            _hidden(lambda: source.copy_public(sheet_id, own, notebook=notebook), SOURCE_GONE)
+        )
 
-    def copy_folder(self, member_id: str, folder_id: str) -> Json:
+    def copy_folder(self, member_id: str, folder_id: str, notebook: object = None) -> Json:
         """The public folder's whole tree as a new top-level folder in the member's space
-        (agent ADR 0056): the top named like the original ("Name (2)" when the member's top
-        level has the name), its subfolders made first, top down, then its sheets in tree
-        order; each level's saved order is mapped to the new ids. A sheet that stops being
-        public meanwhile is skipped. The size cap may stop it part way, keeping what it made."""
+        (agent ADR 0056), at the top of `notebook` (None: the open one): the top named like the
+        original ("Name (2)" when that notebook's top level has the name), its subfolders made
+        first, top down, then its sheets in tree order; each level's saved order is mapped to
+        the new ids. A sheet that stops being public meanwhile is skipped. The size cap may stop
+        it part way, keeping what it made."""
         source, own = self.store(self.admin()), self.store(member_id)
         tree = source.public_tree(folder_id)
         with own.filling:
-            top = own.create_folder(tree.name, numbered=True)
+            top = own.create_folder(tree.name, notebook=notebook, numbered=True)
             new_id = {tree.id: top["id"]}  # each original folder or sheet id to its copy's
             folders: list[Json] = []
             copies: list[Json] = []
