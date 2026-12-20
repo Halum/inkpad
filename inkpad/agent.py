@@ -349,7 +349,7 @@ class Agent:
         if not guide.strip():
             return []
         return [
-            "The Ask AI guide of this sheet's notebook, from the sheet's owner; follow it:",
+            "The Ask AI guide for this sheet; follow it:",
             "<guide>",
             guide,
             "</guide>",

@@ -79,6 +79,14 @@ def test_a_guide_must_be_text(app: App, guide: object) -> None:
     assert reply.status == 400, reply.body
 
 
+def test_a_guide_with_a_nul_character_is_refused(app: App) -> None:
+    notebook = _open_id(app.client)
+    _save(app.client, notebook, "kept")
+    reply = _save(app.client, notebook, "a\x00b")
+    assert reply.status == 400, reply.body
+    assert _guide(app.client, notebook).json == {"guide": "kept"}
+
+
 def test_the_guide_of_an_unknown_notebook_is_not_found(app: App) -> None:
     assert _guide(app.client, MISSING).status == 404
     assert _save(app.client, MISSING, "x").status == 404
@@ -116,6 +124,8 @@ def test_a_guide_write_past_a_members_space_cap_answers_413(
     full = _save(ann, notebook, "y" * (100 * KIB))
     assert full.status == 413, full.body
     assert _guide(ann, notebook).json == {"guide": "fits"}
+    same_size = _save(ann, made, "z" * (100 * KIB))  # replacing a guide frees its old size
+    assert same_size.status == 200, same_size.body
 
 
 def _run(app: App, sheet_id: str, body: dict[str, Any]) -> str:
@@ -265,3 +275,16 @@ def test_a_deleted_notebooks_trash_file_holds_its_guide(app: App) -> None:
     [trashed] = (app.data / "trash").glob(f"*-{maths}.notebook.json")
     assert json.loads(trashed.read_text("utf-8"))["guide"] == "Maths guide"
     assert not (app.data / "guides" / f"{maths}.md").exists()
+
+
+def test_a_guide_file_with_a_nul_character_is_skipped_and_the_run_still_starts(
+    agent_app: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    sheet = agent_app.new_sheet()
+    notebook = _open_id(agent_app.client)
+    _save(agent_app.client, notebook, "old")
+    (agent_app.data / "guides" / f"{notebook}.md").write_bytes(b"written by hand\x00oops")
+    prompt = _run(agent_app, sheet["id"], {"kind": "check"})
+    assert "written by hand" not in prompt
+    assert "NUL" in caplog.text
+    assert _guide(agent_app.client, notebook).json == {"guide": ""}

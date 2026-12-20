@@ -1780,6 +1780,8 @@ class Store:
         """A guide file's text; "" when there is none, and when it is not a regular file, over
         GUIDE_MAX or not UTF-8 (logged)."""
         data, bad = _read_sidecar(path, GUIDE_MAX)
+        if data and b"\x00" in data:  # the prompt is an argv argument: a NUL fails every run
+            data, bad = None, "holds a NUL character"
         if bad:
             log.warning("guide %s skipped: %s", path, bad)
         return data.decode("utf-8") if data else ""
@@ -1802,10 +1804,16 @@ class Store:
         data = guide.encode("utf-8")
         if len(data) > GUIDE_MAX:
             raise InvalidError(f"A guide is at most {GUIDE_MAX // 1024} KiB.")
+        if b"\x00" in data:
+            raise InvalidError("A guide cannot hold a NUL character.")
         with self._lock:
             self._known_notebook(notebook_id)
             path = self._guide_path(notebook_id)
-            self._room(size=len(data))
+            try:
+                old = path.lstat().st_size if path.is_file() and not path.is_symlink() else 0
+            except FileNotFoundError:
+                old = 0
+            self._room(size=max(len(data) - old, 0))  # the file it replaces is freed
             path.parent.mkdir(exist_ok=True)
             _atomic_write(path, data)
             return {"guide": guide}
