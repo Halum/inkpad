@@ -1110,9 +1110,11 @@ class Store:
 
     # -- sheets -------------------------------------------------------------
 
-    def create_sheet(self, name: object = None) -> SheetView:
+    def create_sheet(self, name: object = None, notebook: object = None) -> SheetView:
+        """A new top-level sheet in `notebook` (None: the open one)."""
         clean = _clean_name(name) if name is not None else datetime.now(UTC).date().isoformat()
         with self.filling, self._lock:  # never beside a copy that has checked the same room
+            landing = self._landing(notebook)
             self._room()
             sheet_id = _new_id()
             now = _now()
@@ -1123,6 +1125,8 @@ class Store:
                 "updated": now,
                 "pages": [{"id": _new_id(), "background": None}],
             }
+            if landing is not None:
+                sheet["notebook"] = landing
             (self.sheets / sheet_id).mkdir()
             _fsync_dir(self.sheets)
             self._write_sheet(sheet)
@@ -1205,11 +1209,16 @@ class Store:
         ]
 
     def create_folder(
-        self, name: object, *, parent: object = None, numbered: bool = False
+        self,
+        name: object,
+        *,
+        parent: object = None,
+        notebook: object = None,
+        numbered: bool = False,
     ) -> Folder:
-        """A new folder in `parent` (None: the top). A name a sibling uses is refused
-        (ConflictError), or with `numbered` made free as "Name (2)", "(3)", the first free
-        number, the name cut so it fits NAME_MAX."""
+        """A new folder in `parent`, or at the top of `notebook` (None: the open one; ignored
+        with a parent). A name a sibling uses is refused (ConflictError), or with `numbered`
+        made free as "Name (2)", "(3)", the first free number, the name cut so it fits NAME_MAX."""
         clean = _clean_name(name)
         if parent is not None and not _hex_id(parent):
             raise InvalidError("parent must be a folder id or null")
@@ -1222,15 +1231,37 @@ class Store:
                 above = self._find_folder(folders, str(parent))["id"]
                 if _level(parents, above) >= MAX_DEPTH:
                     raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            siblings = [f for f in folders if parents[f["id"]] == above]
+            landing = None if above is not None else self._landing(notebook)
+            if above is None:
+                siblings = self._top_siblings(folders, parents, landing)
+            else:
+                siblings = [f for f in folders if parents[f["id"]] == above]
             if numbered:
                 clean = _free_name(siblings, clean)
             _refuse_clash(siblings, clean)
             folder: Folder = {"id": _new_id(), "name": clean, "created": _now()}
             if above is not None:
                 folder["parent"] = above
+            elif landing is not None:
+                folder["notebook"] = landing
             self._write_folders([*folders, folder])
             return folder
+
+    def _top_siblings(
+        self, folders: list[Folder], parents: dict[str, str | None], notebook: object
+    ) -> list[Folder]:
+        """The top-level folders of `notebook` as the read rule places them (a stored value
+        that names no listed notebook reads as the default, `notebook` too), whose names a new
+        or renamed top-level folder there must not take; every top-level folder with
+        notebooks.json damaged. The lock is held."""
+        tops = [f for f in folders if parents[f["id"]] is None]
+        try:
+            notebooks, _ = self._read_notebooks()
+        except CorruptError:
+            return tops
+        listed, default = {n["id"] for n in notebooks}, _oldest(notebooks)
+        mine = _listed_or(notebook, listed, default)
+        return [f for f in tops if _listed_or(f.get("notebook"), listed, default) == mine]
 
     def _find_folder(self, folders: list[Folder], folder_id: str) -> Folder:
         _check_id(folder_id)
@@ -1245,7 +1276,11 @@ class Store:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
             parents = effective_parents(folders)
-            _refuse_clash(_siblings(folders, parents[folder_id]), clean, keep=folder_id)
+            if parents[folder_id] is None:
+                siblings = self._top_siblings(folders, parents, folder.get("notebook"))
+            else:
+                siblings = _siblings(folders, parents[folder_id])
+            _refuse_clash(siblings, clean, keep=folder_id)
             folder["name"] = clean
             self._write_folders(folders)
             return _reply_record(folder, parents[folder_id])
@@ -1468,14 +1503,19 @@ class Store:
                 "position": None,
             }
 
-    def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
+    def copy_public(
+        self, sheet_id: str, target: "Store", folder: str | None = None, notebook: object = None
+    ) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
         backgrounds, audio items and files, recorders.json, cameras.json and instructions.md with
         page ids mapped, and the sheet's Ask AI guide as guide.md; nothing written on it (ink,
         marks, requests, session, position, recordings, transcripts, photos) and no source file.
         Only the reading of sheet.json, audio.json, instructions.md and the guide holds this
         store's lock: the files are copied after it, so a copy never stalls the admin's saves; a
-        file gone meanwhile (the page was replaced or deleted) fails the copy with OSError."""
+        file gone meanwhile (the page was replaced or deleted) fails the copy with OSError.
+        Without a folder the copy lands at the top of `notebook` in the target (None: its open
+        notebook)."""
+        landing = target.landing(notebook) if folder is None else None
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             origin = self.sheets / sheet_id
@@ -1507,12 +1547,7 @@ class Store:
                 for source, name in files:
                     with open_regular(origin / source) as src, (building / name).open("xb") as dst:
                         shutil.copyfileobj(src, dst)
-                if text is not None:
-                    for old, new in ids.items():
-                        text = text.replace(old, new)
-                    _atomic_write(building / "instructions.md", text.encode("utf-8"))
-                if guide.strip():
-                    _atomic_write(building / GUIDE, guide)
+                _write_copy_texts(building, text, guide, ids)
                 spots = [
                     {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
                     for item in items
@@ -1534,6 +1569,8 @@ class Store:
                     "pages": pages,
                     "folder": folder,
                 }
+                if landing is not None:
+                    copy["notebook"] = landing
                 _atomic_write(building / "sheet.json", _dump(copy))
                 return target.adopt(building, copy)
             except Exception:
@@ -1665,6 +1702,25 @@ class Store:
             notebook: Notebook = {"id": _new_id(), "name": clean, "created": _now()}
             self._write_notebooks([*notebooks, notebook], open_id)
             return notebook
+
+    def landing(self, notebook: object) -> str | None:
+        """_landing, taking the lock."""
+        with self._lock:
+            return self._landing(notebook)
+
+    def _landing(self, notebook: object) -> str | None:
+        """The notebook a new top-level item is stamped with: the named one (NotFoundError when
+        no notebook has the id), else the open one; None (no stamp, so the read rule places it)
+        when notebooks.json is damaged. The lock is held."""
+        try:
+            notebooks, open_id = self._read_notebooks()
+        except CorruptError:
+            return None
+        if notebook is None:
+            return open_id
+        if not any(n["id"] == notebook for n in notebooks):
+            raise NotFoundError("not found")
+        return str(notebook)
 
     def rename_notebook(self, notebook_id: str, name: object) -> Notebook:
         """A new name, 1 to 120 characters; another notebook's name (ignoring case) is refused
@@ -2461,7 +2517,12 @@ class Store:
             else:
                 backgrounds = [_image_background(claimed, work)]
             self._build_sheet(
-                name, backgrounds, claimed, entry.suffix.lower(), instructions=instructions
+                name,
+                backgrounds,
+                claimed,
+                entry.suffix.lower(),
+                notebook=self._landing(None),  # the open notebook (spec #183)
+                instructions=instructions,
             )
             claimed.unlink()
         except Exception:
@@ -2515,6 +2576,7 @@ class Store:
         ext: str,
         *,
         folder: str | None = None,
+        notebook: str | None = None,
         instructions: bytes | None = None,
         caller_holds_lock: bool = True,
     ) -> None:
@@ -2543,6 +2605,8 @@ class Store:
             }
             if folder is not None:
                 sheet["folder"] = folder
+            elif notebook is not None:
+                sheet["notebook"] = notebook
             _atomic_write(building / "sheet.json", _dump(sheet))
             with contextlib.nullcontext() if caller_holds_lock else self._lock:
                 building.rename(self.sheets / sheet_id)
@@ -2608,8 +2672,10 @@ class Store:
             if not stat.S_ISDIR(os.lstat(claimed).st_mode):  # swapped for a link since the check
                 why = "not a regular folder"
             else:
+                landing = self._landing(None)  # the open notebook (spec #183)
+                tops = self._top_siblings(folders, effective_parents(folders), landing)
                 try:
-                    plan, made = _plan_drop(folders, claimed)
+                    plan, made = _plan_drop(folders, claimed, tops, landing)
                 except InvalidError as exc:
                     why = str(exc)
                 else:  # folder drops are not capped, like root imports (agent ADR 0039)
@@ -2861,11 +2927,16 @@ def _settled(folder: Path) -> bool:
     return True
 
 
-def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], list[Folder]]:
+def _plan_drop(
+    folders: list[Folder], claimed: Path, tops: list[Folder], notebook: str | None
+) -> tuple[dict[Path, str], list[Folder]]:
     """The folder of each directory level of a claimed drop (its dot directories left out:
-    they fail as entries), and the folders to make, top down (agent ADR 0057). Checks the
-    whole tree first; InvalidError names the first level that cannot be placed."""
+    they fail as entries), and the folders to make, top down (agent ADR 0057). The top level
+    matches only `tops` (the open notebook's top-level folders) and a top folder made is
+    stamped with `notebook`. Checks the whole tree first; InvalidError names the first level
+    that cannot be placed."""
     parents = effective_parents(folders)
+    top_ids = {f["id"] for f in tops}
     plan: dict[Path, str] = {}
     made: list[Folder] = []
 
@@ -2877,7 +2948,11 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
         if not 1 <= len(name) <= NAME_MAX:
             raise InvalidError(f"{where}a folder name must be 1..{NAME_MAX} characters")
         matches = [
-            f for f in folders if parents[f["id"]] == parent and _same_name(f["name"], name)
+            f
+            for f in folders
+            if parents[f["id"]] == parent
+            and (parent is not None or f["id"] in top_ids)
+            and _same_name(f["name"], name)
         ] + [f for f in made if f.get("parent") == parent and _same_name(f["name"], name)]
         if len(matches) > 1:
             raise InvalidError(
@@ -2889,6 +2964,8 @@ def _plan_drop(folders: list[Folder], claimed: Path) -> tuple[dict[Path, str], l
             folder = {"id": _new_id(), "name": name, "created": _now()}
             if parent is not None:
                 folder["parent"] = parent
+            elif notebook is not None:
+                folder["notebook"] = notebook
             made.append(folder)
         plan[path] = folder["id"]
         for entry in sorted(path.iterdir()):
@@ -2922,6 +2999,16 @@ def _reserved_drop(name: str) -> bool:
     """failed, .processing and dot names keep their meaning: never a folder drop."""
     clean = name.strip().casefold()
     return clean.startswith(".") or clean in RESERVED_DROPS
+
+
+def _write_copy_texts(building: Path, text: str | None, guide: bytes, ids: dict[str, str]) -> None:
+    """A copy's instructions.md with its page ids mapped, and its carried guide when it has one."""
+    if text is not None:
+        for old, new in ids.items():
+            text = text.replace(old, new)
+        _atomic_write(building / "instructions.md", text.encode("utf-8"))
+    if guide.strip():
+        _atomic_write(building / GUIDE, guide)
 
 
 def _read_sidecar(path: Path, cap: int = SIDECAR_MAX) -> tuple[bytes | None, str | None]:

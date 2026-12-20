@@ -208,6 +208,10 @@ def test_a_dangling_or_missing_notebook_reads_as_the_default_and_is_kept(app: Ap
     app.client.put("/api/notebooks/open", {"notebook": maths["id"]})
     lost, bare = app.new_sheet("Lost"), app.new_sheet("Bare")
     folder = _folder(app, "Lost folder")
+    path = app.data / "sheets" / bare["id"] / "sheet.json"
+    path.write_text(
+        json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "notebook"})
+    )
     _in_notebook(app, "sheet", lost["id"], MISSING)
     _in_notebook(app, "folder", folder["id"], ["not", "an", "id"])
     shown = app.client.get(f"/api/sheets?notebook={first}").json["sheets"]

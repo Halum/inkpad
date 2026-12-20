@@ -3285,7 +3285,7 @@ function showPublicSheet(s, name) {
   const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Sheets" }, "‹");
   const copy = h("button", { type: "button", class: "primary" }, "Copy to my sheets");
   copy.addEventListener("click", guarded(async () => {
-    const made = /** @type {SheetSummary} */ (await api("POST", "/api/sheets/" + s.id + "/copy", {}));
+    const made = /** @type {SheetSummary} */ (await api("POST", "/api/sheets/" + s.id + "/copy", { notebook: shownNotebook || undefined }));
     location.hash = "#/sheet/" + made.id;
   }));
   bar.className = "aligned";
@@ -3598,7 +3598,7 @@ function publicRow(item) {
  * @param {"sheets" | "folders"} kind @param {string} id
  */
 async function copyPublic(kind, id) {
-  const made = /** @type {{ id: string, folder?: FolderRow }} */ (await api("POST", "/api/" + kind + "/" + id + "/copy", {}));
+  const made = /** @type {{ id: string, folder?: FolderRow }} */ (await api("POST", "/api/" + kind + "/" + id + "/copy", { notebook: shownNotebook || undefined }));
   location.hash = made.folder && kind === "folders" ? "#/folder/" + made.folder.id : "#/sheet/" + made.id;
 }
 
@@ -3661,7 +3661,7 @@ function newFolderButton(parent) {
   button.addEventListener("click", guarded(async () => {
     const name = prompt("Folder name")?.trim();
     if (!name) return;
-    await api("POST", "/api/folders", { name, parent: parent || null });
+    await api("POST", "/api/folders", { name, parent: parent || null, notebook: shownNotebook || undefined });
     void refreshList(route);
   }));
   return button;
@@ -3858,7 +3858,7 @@ function survivor(id, folders) {
   return folders.some((f) => f.id === at) ? at : "";
 }
 
-/** The notebook whose lists this device shows ("" when notebooks.json is damaged): its main-list order saves name it. */
+/** The notebook whose lists this device shows ("" when notebooks.json is damaged): new sheets, folders, copies and main-list order saves name it (the server's open one when ""). */
 let shownNotebook = "";
 
 /**
@@ -4020,7 +4020,7 @@ async function showList(token) {
   const { sheets, folders, shared } = lists;
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
-    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
+    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate(), notebook: shownNotebook || undefined }));
     location.hash = "#/sheet/" + sheet.id;
   }));
   const logoutButton = h("button", { type: "button" }, "Log out");
@@ -4072,7 +4072,7 @@ async function showFolder(id, token) {
   const { back, path } = folderPath(above, folder.name, "#/folder/", notebookName(lists), lists.notebook === lists.open ? "#/" : "");
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
-    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
+    const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate(), notebook: shownNotebook || undefined }));
     await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: id });
     location.hash = "#/sheet/" + sheet.id;
   }));

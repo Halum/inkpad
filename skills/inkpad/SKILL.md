@@ -54,9 +54,9 @@ To put a PDF or image into one member's list: take the id from `list`, then drop
 
 ## Notebooks, folders and public sheets
 
-A space's top-level folders and sheets are grouped into notebooks (agent ADR 0065); one is open, the same on every device, and the list shows only its folders and sheets. Everything inside a folder is in its top folder's notebook. A top-level item with no valid `notebook` value is in the default notebook, the oldest. New sheets, folders and imports land in the default notebook, whatever is open.
+A space's top-level folders and sheets are grouped into notebooks (agent ADR 0065); one is open, the same on every device, and the list shows only its folders and sheets. Everything inside a folder is in its top folder's notebook. A top-level item with no valid `notebook` value is in the default notebook, the oldest. New sheets, folders and copies land in the notebook the call names (`notebook`), else the open one; inbox imports (files and folder drops) always land in the open notebook, so to put one elsewhere move it afterwards.
 
-Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, ignoring case and surrounding spaces (agent ADR 0051): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
+Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within their parent, top-level ones within their notebook, ignoring case and surrounding spaces (agent ADRs 0051 and 0066): a create, rename or move onto a sibling's name answers 409. Send each request as `curl -s -b "$JAR" -X <method> -H 'Content-Type: application/json' -d '<body>' "$API<path>"`.
 
 | Action | Request |
 |---|---|
@@ -67,7 +67,8 @@ Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within th
 | Delete a notebook | `DELETE /api/notebooks/<id>`, ask the user first: 409 while it holds any sheet at any depth (the error gives the count) or when it is the last; an empty one and its folders go to the trash, and if it was open the default opens |
 | Read or set a notebook's Ask AI guide | `GET /api/notebooks/<id>/guide` → `{guide}`; `PUT /api/notebooks/<id>/guide` body `{"guide": "..."}` ("" clears it; 400 over 100 KiB). Without a session write `$SPACE/guides/<notebookId>.md` (UTF-8, at most 100 KiB) by temp file and rename. Every check, make and update on a sheet of that notebook gets it in the prompt before `instructions.md`, so put topic-wide rules (the tutor's role, the language) there and sheet-specific ones in `instructions.md`. A public copy carries the admin's guide as `guide.md` in its sheet folder, which wins over the member's notebook guide |
 | List folders | `GET /api/folders` (the open notebook's; `?notebook=<id>` for another; each entry carries `parent`) |
-| Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` (no `parent`: the top of the default notebook) |
+| Create a sheet | `POST /api/sheets` body `{"name": "Lektion 3", "notebook": "<id>"}` (no `notebook`: the open one) |
+| Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` or `{"name": "Übungen", "notebook": "<id>"}` (no `parent`: the top of `notebook`, else of the open one) |
 | Rename a folder | `PATCH /api/folders/<id>` body `{"name": "..."}` |
 | Move a folder with everything in it | `PUT /api/folders/<id>/parent` body `{"parent": "<folderId>"}`, or `{"parent": null}` for the main list (400 into itself, below itself or past 10 levels) |
 | Move a sheet | `PUT /api/sheets/<id>/folder` body `{"folder": "<folderId>"}`, or `{"folder": null}` |
