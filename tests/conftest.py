@@ -128,6 +128,12 @@ class App:
     def token(self) -> str:
         return self.cookie.partition("=")[2]
 
+    @property
+    def open_notebook(self) -> str:
+        """The admin's open notebook: a main-list order names it."""
+        notebook: str = self.client.get("/api/notebooks").json["open"]
+        return notebook
+
     def new_sheet(self, name: str = "Test") -> dict[str, Any]:
         reply = self.client.post("/api/sheets", {"name": name})
         assert reply.status == 201, reply.body

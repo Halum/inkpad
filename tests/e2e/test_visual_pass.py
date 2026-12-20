@@ -81,7 +81,7 @@ def test_list_buttons_have_room(page: Page, app: App, tmp_path: Path) -> None:
     open_list(page)
     snap(page, tmp_path, "list")
     bar = gaps(page, "#bar button")
-    assert bar["count"] == 3  # Log out, New folder, New sheet
+    assert bar["count"] == 4  # the notebook button, Log out, New folder, New sheet
     assert bar["min"] >= 8, bar
     rows = gaps(page, ".sheet .actions button")
     assert rows["count"] >= 4

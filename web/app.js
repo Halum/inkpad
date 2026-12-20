@@ -112,6 +112,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, name: string, created: string, order: string[], folders: PublicFolder[], sheets: PublicSheet[] }} PublicFolder */
 /** @typedef {{ folders: PublicFolder[], sheets: PublicSheet[] }} PublicReply */
 /** @typedef {{ main: string[], folders: Record<string, string[]> }} OrderReply */
+/** @typedef {{ id: string, name: string, created: string }} Notebook */
 /** @typedef {{ id: string, stamp: string, folder?: FolderRow, sheet?: SheetSummary }} ListItem */
 /** @typedef {{ strokes: Item[], erased: string[], rev: number }} InkReply */
 
@@ -3803,13 +3804,13 @@ function beginDrag(ul, source, handle, down, listId, token, folderIds) {
     if (hit.zone === "into") {
       if (sourceIsFolder) await api("PUT", "/api/folders/" + sourceId + "/parent", { parent: targetId });
       else await api("PUT", "/api/sheets/" + sourceId + "/folder", { folder: targetId });
-      await api("PUT", "/api/order", { list: targetId, ids: [sourceId, ...folderIds(targetId)] }); // lands at the top
+      await api("PUT", "/api/order", { list: targetId, ids: [sourceId, ...folderIds(targetId)], notebook: shownNotebook || undefined }); // lands at the top
     } else {
       const shown = Array.from(ul.children).map((li) => /** @type {HTMLElement} */ (li).dataset.id ?? "");
       const ids = shown.filter((id) => id !== sourceId);
       ids.splice(ids.indexOf(targetId) + (hit.zone === "after" ? 1 : 0), 0, sourceId);
       if (ids.join() === shown.join()) return;
-      await api("PUT", "/api/order", { list: listId, ids });
+      await api("PUT", "/api/order", { list: listId, ids, notebook: shownNotebook || undefined });
     }
     void refreshList(token);
   };
@@ -3857,18 +3858,87 @@ function survivor(id, folders) {
   return folders.some((f) => f.id === at) ? at : "";
 }
 
-/** @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply }>} */
-async function loadLists() {
-  const [s, f] = await Promise.all([api("GET", "/api/sheets"), api("GET", "/api/folders")]);
-  const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply }} */ (s);
+/** The notebook whose lists this device shows ("" when notebooks.json is damaged): its main-list order saves name it. */
+let shownNotebook = "";
+
+/**
+ * A notebook's lists (the open one without an id) and every notebook. A damaged notebooks.json leaves one list of everything.
+ * @param {string} [notebook]
+ * @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply, notebook: string, notebooks: Notebook[], open: string }>}
+ */
+async function loadLists(notebook = "") {
+  const asked = notebook ? "?notebook=" + encodeURIComponent(notebook) : "";
+  const noNotebooks = { notebooks: [], open: "" };
+  const [s, f, n] = await Promise.all([api("GET", "/api/sheets" + asked), api("GET", "/api/folders" + asked), api("GET", "/api/notebooks").catch(() => noNotebooks)]);
+  const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply, notebook?: string | null }} */ (s);
   const { folders } = /** @type {{ folders: FolderRow[] }} */ (f);
   for (const folder of folders) lastParent.set(folder.id, folder.parent ?? "");
+  shownNotebook = list.notebook ?? "";
   return {
     sheets: list.sheets,
     folders,
     order: list.order ?? { main: [], folders: {} },
     shared: list.public ?? { folders: [], sheets: [] },
+    notebook: shownNotebook,
+    notebooks: /** @type {{ notebooks: Notebook[] }} */ (n).notebooks,
+    open: /** @type {{ open: string }} */ (n).open,
   };
+}
+
+/** The shown notebook's name, "Ink Pad" when notebooks.json is damaged. @param {Lists} lists */
+const notebookName = (lists) => lists.notebooks.find((n) => n.id === lists.notebook)?.name ?? "Ink Pad";
+
+/**
+ * The list bar's title: the shown notebook's name as a button that opens the notebook menu.
+ * @param {Lists} lists @param {number} token
+ */
+function notebookTitle(lists, token) {
+  const name = notebookName(lists);
+  const button = h("button", { type: "button", class: "notebook", "aria-haspopup": "dialog", title: name }, h("span", {}, name));
+  button.addEventListener("click", () => notebookMenu(lists, token, button));
+  return h("h1", {}, button);
+}
+
+/**
+ * The notebook menu: every notebook (a tap switches to it) and New notebook, which makes one and switches to it.
+ * Only this menu writes the open notebook; other devices see it on their next list load.
+ * @param {Lists} lists @param {number} token @param {HTMLElement} opener
+ */
+function notebookMenu(lists, token, opener) {
+  const close = h("button", { type: "button" }, "Close");
+  const add = h("button", { type: "button" }, "New notebook");
+  const dialog = h("dialog", { class: "dialog", "aria-label": "Notebooks" });
+  /** @param {string} id */
+  const switchTo = async (id) => {
+    await api("PUT", "/api/notebooks/open", { notebook: id });
+    dialog.close();
+    void refreshList(token);
+  };
+  const rows = lists.notebooks.map((n) => {
+    const choice = h("button", { type: "button", class: "choice" }, n.name);
+    if (n.id === lists.notebook) choice.setAttribute("aria-current", "true");
+    choice.addEventListener("click", guarded(async () => {
+      if (n.id === lists.notebook) dialog.close();
+      else await switchTo(n.id);
+    }));
+    return h("li", {}, choice);
+  });
+  add.addEventListener("click", guarded(async () => {
+    const name = prompt("Notebook name")?.trim();
+    if (!name) return;
+    const made = /** @type {Notebook} */ (await api("POST", "/api/notebooks", { name }));
+    await switchTo(made.id);
+  }));
+  close.addEventListener("click", () => dialog.close());
+  dialog.append(h("h2", {}, "Notebooks"), h("ul", { class: "notebooks" }, ...rows), h("div", { class: "actions" }, add, close));
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (opener.isConnected) opener.focus();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  const current = dialog.querySelector("[aria-current]");
+  (current instanceof HTMLElement ? current : close).focus();
 }
 
 /**
@@ -3906,7 +3976,7 @@ async function showList(token) {
   const who = member.admin
     ? h("a", { class: "who", href: "#/members", "aria-label": "Members, logged in as " + member.name, title: "Members" }, member.name)
     : h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
-  bar.replaceChildren(h("h1", {}, "Ink Pad"), statusEl, who, logoutButton, newFolderButton(""), create);
+  bar.replaceChildren(notebookTitle(lists, token), statusEl, who, logoutButton, newFolderButton(""), create);
 
   // The admin's public sheets and folders, at the top of every other member's list (agent ADR 0034).
   const publicItems = [...shared.folders, ...shared.sheets];
@@ -3926,7 +3996,9 @@ async function showList(token) {
  */
 async function showFolder(id, token) {
   inFolder = id;
-  const [lists, member] = await Promise.all([loadLists(), whoAmI()]);
+  // The folder's own notebook, which may not be the open one (a link or a bookmark); opening it switches nothing.
+  const found = /** @type {{ notebook?: string | null } | null} */ (await api("GET", "/api/folders/" + id).catch(() => null));
+  const [lists, member] = await Promise.all([loadLists(found?.notebook ?? ""), whoAmI()]);
   if (token !== route) return;
   const { folders } = lists;
   const folder = folders.find((f) => f.id === id);
@@ -3942,7 +4014,8 @@ async function showFolder(id, token) {
     if (!up) break;
     above.unshift((at = up));
   }
-  const { back, path } = folderPath(above, folder.name, "#/folder/");
+  // Its notebook leads the path; a link only when it is the open one, which is the list "#/" shows.
+  const { back, path } = folderPath(above, folder.name, "#/folder/", notebookName(lists), lists.notebook === lists.open ? "#/" : "");
   const create = h("button", { type: "button", class: "primary" }, "New sheet");
   create.addEventListener("click", guarded(async () => {
     const sheet = /** @type {SheetSummary} */ (await api("POST", "/api/sheets", { name: localDate() }));
@@ -3959,12 +4032,13 @@ async function showFolder(id, token) {
  * A folder view's Back link (to the folder above, else the main list) and its tappable path (agent ADR 0053).
  * @param {{ id: string, name: string }[]} above the folders above it, the top one first
  * @param {string} name this folder's @param {"#/folder/" | "#/public/"} prefix
+ * @param {string} [top] the first step's name: the folder's notebook @param {string} [topHref] its link, "" for plain text
  */
-function folderPath(above, name, prefix) {
+function folderPath(above, name, prefix, top = "Main", topHref = "#/") {
   const parent = above.at(-1);
   const back = h("a", { class: "btn glyph back", href: parent ? prefix + parent.id : "#/", "aria-label": parent ? "Back to " + parent.name : "Back to all sheets" }, "‹");
-  const steps = [{ href: "#/", name: "Main" }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
-  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [h("a", { href: s.href }, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
+  const steps = [{ href: topHref, name: top }, ...above.map((f) => ({ href: prefix + f.id, name: f.name }))];
+  const path = h("nav", { class: "path", "aria-label": "Path" }, ...steps.flatMap((s) => [s.href ? h("a", { href: s.href }, s.name) : h("span", {}, s.name), h("span", { "aria-hidden": "true" }, "›")]), h("h1", {}, name));
   return { back, path };
 }
 

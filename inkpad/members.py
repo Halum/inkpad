@@ -556,10 +556,13 @@ class Spaces:
             raise NotFoundError("not found")
         return self.store(member_id)
 
-    def sheet_list(self, member_id: str) -> Json:
+    def sheet_list(self, member_id: str, notebook: object = None) -> Json:
+        """A notebook's list (None: the open one); the admin's public section in every one."""
         own, source = self.store(member_id), self._public_source(member_id)
         public = source.public_list() if source else {"folders": [], "sheets": []}
-        return {"sheets": own.list_sheets(), "order": own.get_order(), "public": public}
+        sheets, answered = own.list_sheets(notebook)
+        order = own.get_order(answered)
+        return {"sheets": sheets, "order": order, "public": public, "notebook": answered}
 
     def sheet(self, member_id: str, sheet_id: str) -> Json:
         """The member's own sheet, else the admin's public sheet read-only, else not found."""

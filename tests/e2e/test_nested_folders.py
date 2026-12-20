@@ -58,7 +58,7 @@ def test_path_links_and_back_at_level_three(page: Page, app: App) -> None:
     file_sheet(app, "Alpha", deep["id"])
     page.goto("/#/folder/" + deep["id"])
     path = page.get_by_role("navigation", name="Path")
-    expect(path.get_by_role("link")).to_have_text(["Main", "A1", "Unit 1"])
+    expect(path.get_by_role("link")).to_have_text(["Notebook", "A1", "Unit 1"])  # its notebook
     expect(path.get_by_role("heading", name="Übungen")).to_be_in_viewport(ratio=1)
     path.get_by_role("link", name="A1").click()
     expect(page).to_have_url(at(a1))
