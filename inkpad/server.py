@@ -223,6 +223,17 @@ def make_handler(
         ),
         route(
             "GET",
+            f"/api/notebooks/(?P<notebook>{ID})/guide",
+            lambda m, b: (200, own().read_guide(m["notebook"])),
+        ),
+        route(
+            "PUT",
+            f"/api/notebooks/(?P<notebook>{ID})/guide",
+            lambda m, b: (200, own().write_guide(m["notebook"], _obj(b).get("guide"))),
+            wants_body=True,
+        ),
+        route(
+            "GET",
             "/api/folders",
             lambda m, b: (200, {"folders": own().list_folders(ctx.notebook)}),
         ),

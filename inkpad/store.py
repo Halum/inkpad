@@ -235,6 +235,10 @@ UPDATE_FILE_MAX = 50 * 1024 * 1024
 UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
 SIDECAR = ".instructions.md"  # <file name>.instructions.md beside an inbox file (agent ADR 0052)
 SIDECAR_MAX = 256 * 1024
+# The guide goes into the agent's prompt, one argv argument, which Linux caps at 128 KiB
+# (MAX_ARG_STRLEN): 100 KiB leaves room for the rest of the prompt (agent ADR 0068).
+GUIDE_MAX = 100 * 1024
+GUIDE = "guide.md"  # the Ask AI guide a public copy carries in its sheet folder (ticket #188)
 RESERVED_DROPS = ("failed", ".processing")  # inbox folders that are never folder drops
 PDFTOPPM_OUT = re.compile(r"p-(\d+)\.png")
 MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the oldest are dropped
@@ -1467,11 +1471,11 @@ class Store:
     def copy_public(self, sheet_id: str, target: "Store", folder: str | None = None) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
         backgrounds, audio items and files, recorders.json, cameras.json and instructions.md with
-        page ids mapped; nothing written on it (ink, marks, requests, session, position,
-        recordings, transcripts, photos) and no source file. Only the
-        reading of sheet.json, audio.json and instructions.md holds this store's lock: the files
-        are copied after it, so a copy never stalls the admin's saves; a file gone meanwhile
-        (the page was replaced or deleted) fails the copy with OSError."""
+        page ids mapped, and the sheet's Ask AI guide as guide.md; nothing written on it (ink,
+        marks, requests, session, position, recordings, transcripts, photos) and no source file.
+        Only the reading of sheet.json, audio.json, instructions.md and the guide holds this
+        store's lock: the files are copied after it, so a copy never stalls the admin's saves; a
+        file gone meanwhile (the page was replaced or deleted) fails the copy with OSError."""
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             origin = self.sheets / sheet_id
@@ -1484,6 +1488,7 @@ class Store:
                 text: str | None = read_regular(answers).decode("utf-8")
             except (FileNotFoundError, NotRegularError):  # a link or FIFO is never carried over
                 text = None
+            guide = self._sheet_guide(sheet_id).encode("utf-8")  # a snapshot (ticket #188)
         files: list[tuple[str, str]] = [(item["file"], item["file"]) for item in items]
         pages: list[Page] = []
         for page in sheet["pages"]:
@@ -1493,7 +1498,7 @@ class Store:
                 background = files[-1][1]
             pages.append({"id": new_page, "background": background})
         with target.filling:  # copies into one space go one at a time, each checked first
-            size = sum((origin / source).lstat().st_size for source, _ in files)
+            size = sum((origin / source).lstat().st_size for source, _ in files) + len(guide)
             target.check_room(size=size)
             new_id = _new_id()
             building = target.sheets / f".tmp-{new_id}"  # a crash leaves it for the target to clear
@@ -1506,6 +1511,8 @@ class Store:
                     for old, new in ids.items():
                         text = text.replace(old, new)
                     _atomic_write(building / "instructions.md", text.encode("utf-8"))
+                if guide.strip():
+                    _atomic_write(building / GUIDE, guide)
                 spots = [
                     {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
                     for item in items
@@ -1697,14 +1704,72 @@ class Store:
                 )
             tops, _ = self._clean_order(lists)
             gone = [f for f in lists.folders if lists.of[f["id"]] == notebook_id]
-            # ponytail: guide is null until the Ask AI guide file exists (ticket #188)
-            saved = {"notebook": notebook, "order": tops.get(notebook_id, []), "guide": None}
+            guide = self._guide_text(self._guide_path(notebook_id)) or None
+            saved = {"notebook": notebook, "order": tops.get(notebook_id, []), "guide": guide}
             trash = self.trash / f"{_trash_stamp()}-{notebook_id}.notebook.json"
             _atomic_write(trash, _dump(saved | {"folders": gone}))
             if gone:
                 self._write_folders([f for f in lists.folders if f not in gone])
             left = [n for n in notebooks if n is not notebook]
             self._write_notebooks(left, _oldest(left) if open_id == notebook_id else open_id)
+            self._guide_path(notebook_id).unlink(missing_ok=True)  # its text is in the trash file
+
+    # -- the Ask AI guide per notebook (ticket #188, agent ADR 0068) ------------
+
+    def _guide_path(self, notebook_id: str) -> Path:
+        return self.data / "guides" / f"{notebook_id}.md"
+
+    @staticmethod
+    def _guide_text(path: Path) -> str:
+        """A guide file's text; "" when there is none, and when it is not a regular file, over
+        GUIDE_MAX or not UTF-8 (logged)."""
+        data, bad = _read_sidecar(path, GUIDE_MAX)
+        if bad:
+            log.warning("guide %s skipped: %s", path, bad)
+        return data.decode("utf-8") if data else ""
+
+    def _known_notebook(self, notebook_id: str) -> None:
+        notebooks, _ = self._read_notebooks()
+        if not any(n["id"] == notebook_id for n in notebooks):
+            raise NotFoundError("not found")
+
+    def read_guide(self, notebook_id: str) -> Json:
+        with self._lock:
+            self._known_notebook(notebook_id)
+            return {"guide": self._guide_text(self._guide_path(notebook_id))}
+
+    def write_guide(self, notebook_id: str, guide: object) -> Json:
+        """Save a notebook's guide, UTF-8 text of at most GUIDE_MAX bytes; "" is no guide. A
+        member's space cap applies (QuotaError)."""
+        if not isinstance(guide, str):
+            raise InvalidError("guide must be text")
+        data = guide.encode("utf-8")
+        if len(data) > GUIDE_MAX:
+            raise InvalidError(f"A guide is at most {GUIDE_MAX // 1024} KiB.")
+        with self._lock:
+            self._known_notebook(notebook_id)
+            path = self._guide_path(notebook_id)
+            self._room(size=len(data))
+            path.parent.mkdir(exist_ok=True)
+            _atomic_write(path, data)
+            return {"guide": guide}
+
+    def guide_for(self, sheet_id: str) -> str:
+        """The guide an Ask AI run on this sheet reads: the guide its copy carries when it has
+        one, else its notebook's; "" for none."""
+        with self._lock:
+            return self._sheet_guide(sheet_id)
+
+    def _sheet_guide(self, sheet_id: str) -> str:
+        """guide_for with the lock held."""
+        carried = self.sheets / sheet_id / GUIDE
+        if os.path.lexists(carried):  # a copy's carried guide wins, even a broken one
+            return self._guide_text(carried)
+        lists = self._lists()
+        notebook = lists.of.get(sheet_id)
+        if lists.registry is None or notebook is None:
+            return ""
+        return self._guide_text(self._guide_path(notebook))
 
     def open_notebook(self, notebook: object) -> Json:
         """Make a notebook the open one: the list every device shows on its next load."""
@@ -2859,17 +2924,18 @@ def _reserved_drop(name: str) -> bool:
     return clean.startswith(".") or clean in RESERVED_DROPS
 
 
-def _read_sidecar(path: Path) -> tuple[bytes | None, str | None]:
+def _read_sidecar(path: Path, cap: int = SIDECAR_MAX) -> tuple[bytes | None, str | None]:
     """(instructions, None) for a valid sidecar, (None, reason) for an invalid one, (None, None)
-    when there is none. Valid: a regular file, at most SIDECAR_MAX bytes, UTF-8."""
+    when there is none. Valid: a regular file, at most cap bytes, UTF-8. A guide reads the same."""
+    too_big = f"over {cap // 1024} KB"
     try:
         st = os.lstat(path)
     except FileNotFoundError:
         return None, None
     if not stat.S_ISREG(st.st_mode):
         return None, "not a regular file"
-    if st.st_size > SIDECAR_MAX:
-        return None, "over 256 KB"
+    if st.st_size > cap:
+        return None, too_big
     try:
         data = read_regular(path)
         data.decode("utf-8")
@@ -2877,8 +2943,8 @@ def _read_sidecar(path: Path) -> tuple[bytes | None, str | None]:
         return None, "not valid UTF-8"
     except OSError as exc:
         return None, str(exc)
-    if len(data) > SIDECAR_MAX:  # grew since the lstat
-        return None, "over 256 KB"
+    if len(data) > cap:  # grew since the lstat
+        return None, too_big
     return data, None
 
 
