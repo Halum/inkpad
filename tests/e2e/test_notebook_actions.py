@@ -35,6 +35,7 @@ def test_a_new_sheet_and_folder_land_in_the_shown_notebook_only(page: Page, app:
     page.get_by_role("button", name="New sheet").click()
     expect(page).to_have_url(re.compile(r"#/sheet/[0-9a-f]{12}$"))
     made = page.url.rsplit("/", 1)[1]
+    page.wait_for_selector("#here[data-live='yes']")  # leave only once the socket's fetch is done
     assert _ids(app, f"/api/sheets?notebook={maths['id']}", "sheets") == {made}
     page.goto("/")
     _menu(page).get_by_role("button", name="Maths", exact=True).click()
