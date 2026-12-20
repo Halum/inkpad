@@ -1687,6 +1687,7 @@ class Store:
                 raise NotFoundError("not found")
             if len(notebooks) == 1:
                 raise ConflictError("A space keeps at least one notebook: this is the last.")
+            self._read_folders()  # damaged: CorruptError, since _lists would hide filed sheets
             lists = self._lists()
             held = sum(1 for s in lists.sheets if lists.of[s["id"]] == notebook_id)
             if held:

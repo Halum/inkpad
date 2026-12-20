@@ -175,6 +175,18 @@ def test_a_restored_item_naming_a_deleted_notebook_reads_as_the_default(app: App
     assert _ids(app.client, f"/api/folders?notebook={first}", "folders") == {folder["id"]}
 
 
+def test_delete_answers_500_with_a_damaged_folders_file(app: App) -> None:
+    maths = _maths(app)
+    folder = _folder(app, "Algebra")
+    _in_notebook(app, "folder", folder["id"], maths["id"])
+    sheet = app.new_sheet("Proof")
+    app.client.put(f"/api/sheets/{sheet['id']}/folder", {"folder": folder["id"]})
+    (app.data / "folders.json").write_text("{not json")
+    assert app.client.delete(f"/api/notebooks/{maths['id']}").status == 500
+    assert maths["id"] in {n["id"] for n in _notebooks(app.client)["notebooks"]}
+    assert _trash_files(app) == []
+
+
 def test_rename_and_delete_answer_500_with_a_damaged_registry(start: Callable[..., App]) -> None:
     app = start()
     maths = _maths(app)
