@@ -1,10 +1,11 @@
 """Moves across notebooks (spec #183, ticket #187): the two move calls take an optional
 `notebook`; over HTTP with real files on disk."""
 
+import json
 from typing import Any
 
 from tests.conftest import App
-from tests.integration.test_nested_folders import new_folder
+from tests.integration.test_nested_folders import new_folder, saved
 from tests.integration.test_notebooks import MISSING, _ids, _new
 
 
@@ -130,3 +131,73 @@ def test_an_unknown_notebook_is_404_and_moves_nothing(app: App) -> None:
         assert move_folder(app, a, None, notebook=bad).status == 404
     assert folders_of(app, first) == {a}
     assert sheets_of(app, first) == {sheet}
+
+
+def stored_sheet(app: App, sheet: str) -> dict[str, Any]:
+    found: dict[str, Any] = json.loads((app.data / "sheets" / sheet / "sheet.json").read_text())
+    return found
+
+
+def stored_folder(app: App, folder: str) -> dict[str, Any]:
+    (found,) = [f for f in saved(app) if f["id"] == folder]
+    result: dict[str, Any] = found
+    return result
+
+
+def test_a_move_writes_only_the_moved_record(app: App) -> None:
+    first = app.open_notebook
+    maths = _new(app.client, "Maths")["id"]
+    unit = new_folder(app, "Unit")
+    sub = new_folder(app, "Sub", unit)
+    deep = app.new_sheet("Deep")["id"]  # stores the first notebook, then is filed below Unit
+    assert move_sheet(app, deep, sub).status == 200
+    assert move_folder(app, unit, None, notebook=maths).status == 200
+    assert stored_folder(app, unit)["notebook"] == maths
+    assert "notebook" not in stored_folder(app, sub)
+    assert stored_sheet(app, deep)["notebook"] == first
+    proofs = app.client.post("/api/folders", {"name": "Proofs", "notebook": maths}).json["id"]
+    other = app.new_sheet("Other")["id"]
+    assert move_sheet(app, other, proofs).status == 200  # into a folder: the value is left alone
+    assert stored_sheet(app, other)["notebook"] == first
+    assert sheets_of(app, maths) == {deep, other}
+
+
+def test_a_move_that_changes_nothing_keeps_a_dangling_value_and_writes_nothing(app: App) -> None:
+    first = app.open_notebook
+    sheet = app.new_sheet("S")["id"]
+    path = app.data / "sheets" / sheet / "sheet.json"
+    path.write_text(json.dumps(stored_sheet(app, sheet) | {"notebook": MISSING}))
+    folder = new_folder(app, "F")
+    store_value(app, folder, MISSING)
+    before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (path, app.data / "folders.json")]
+    for notebook in ({}, {"notebook": first}):
+        assert move_sheet(app, sheet, None, **notebook).status == 200
+        assert move_folder(app, folder, None, **notebook).status == 200
+    after = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (path, app.data / "folders.json")]
+    assert after == before
+    assert stored_sheet(app, sheet)["notebook"] == MISSING
+    assert sheets_of(app, first) == {sheet}
+
+
+def store_value(app: App, folder: str, notebook: str) -> None:
+    path = app.data / "folders.json"
+    data = json.loads(path.read_text())
+    for row in data["folders"]:
+        if row["id"] == folder:
+            row["notebook"] = notebook
+    path.write_text(json.dumps(data))
+
+
+def test_with_a_damaged_registry_a_move_ignores_notebook_and_stamps_nothing(app: App) -> None:
+    first = app.open_notebook
+    f = new_folder(app, "F")
+    sub = new_folder(app, "Sub", f)
+    sheet = app.new_sheet("S")["id"]
+    assert move_sheet(app, sheet, f).status == 200
+    (app.data / "notebooks.json").write_text("{not json")
+    assert move_sheet(app, sheet, None, notebook=MISSING).status == 200
+    assert move_folder(app, sub, None, notebook=MISSING).status == 200
+    assert stored_sheet(app, sheet)["notebook"] == first
+    assert stored_sheet(app, sheet)["folder"] is None
+    assert "notebook" not in stored_folder(app, sub)
+    assert "parent" not in stored_folder(app, sub)

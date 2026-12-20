@@ -1307,7 +1307,7 @@ class Store:
                     height = max(height, chain.index(folder_id) + 1)
             if _level(parents, above) + height > MAX_DEPTH:
                 raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            if above is None:  # the top level of the notebook it lands in (agent ADR 0066)
+            if above is None:  # the top level of the notebook it lands in (agent ADR 0069)
                 there = lists.of[folder_id] if landing is None else landing
                 siblings = [f for f in folders if f["id"] in lists.tops[there]]
             else:
@@ -1385,12 +1385,13 @@ class Store:
                 None,
                 lists.of[sheet_id],
             )
+            if not moved:  # a stored value that does not count is kept (agent ADR 0065)
+                return self._full(sheet)
             sheet["folder"] = folder
             if folder is None and landing is not None:
                 sheet["notebook"] = landing
             self._write_sheet(sheet)
-            if moved:
-                self._forget_place(sheet_id)
+            self._forget_place(sheet_id)
             return self._full(sheet)
 
     # -- public sheets and folders (agent ADR 0034) ---------------------------

@@ -3451,13 +3451,15 @@ function pickFolder(name, lists, now, moving = "") {
     listFolders(lists, now ?? "");
     const select = h("select", { name: "notebook" }, ...lists.notebooks.map((n) => h("option", { value: n.id }, n.name)));
     select.value = lists.notebook;
+    // While another notebook loads, nothing in the dialog can be picked or sent, so no stale tree or choice is used.
+    const busy = (/** @type {boolean} */ on) => { fieldset.disabled = select.disabled = move.disabled = on; };
     select.addEventListener("change", () => {
       const id = select.value;
-      fieldset.disabled = true;
+      busy(true);
       (id === lists.notebook ? Promise.resolve(lists) : loadLists(id, false))
         .then((shown) => listFolders(shown, id === lists.notebook ? now ?? "" : ""))
-        .catch(() => { select.value = lists.notebook; listFolders(lists, now ?? ""); })
-        .finally(() => { fieldset.disabled = false; });
+        .catch((err) => { alert(errorText(err)); select.value = lists.notebook; listFolders(lists, now ?? ""); })
+        .finally(() => busy(false));
     });
     const pick = lists.notebooks.length > 1 ? [h("label", { class: "notebook-pick" }, h("span", {}, "Notebook"), select)] : [];
     const cancel = h("button", { type: "button" }, "Cancel");
@@ -3884,7 +3886,8 @@ let shownNotebook = "";
 
 /**
  * A notebook's lists (the open one without an id) and every notebook. A damaged notebooks.json leaves one list of everything.
- * The device shows them unless `show` is false (the Move dialog looking into another notebook).
+ * The device shows them unless `show` is false (the Move dialog looking into another notebook); either way the folders'
+ * parents are remembered for finding the nearest folder left (folder ids are unique across notebooks).
  * @param {string} [notebook] @param {boolean} [show]
  * @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply, notebook: string, notebooks: Notebook[], open: string }>}
  */
