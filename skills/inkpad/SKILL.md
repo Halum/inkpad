@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), place audio, recorders or cameras on a page and read their transcripts and photos, write red marks (corrections), organize sheets into notebooks (list, create, switch) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), place audio, recorders or cameras on a page and read their transcripts and photos, write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
 ---
 
 # Ink Pad (operating it as an agent)
@@ -63,6 +63,8 @@ Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within th
 | List notebooks | `GET /api/notebooks` → `{notebooks: [{id, name, created}], open}` |
 | Create a notebook | `POST /api/notebooks` body `{"name": "Maths"}` (409 for a name in use, ignoring case, or past 50) |
 | Switch the open notebook | `PUT /api/notebooks/open` body `{"notebook": "<id>"}`: every device shows it on its next list load; ask the user first, it changes what they see |
+| Rename a notebook | `PATCH /api/notebooks/<id>` body `{"name": "Mathe"}` (409 for another notebook's name, ignoring case) |
+| Delete a notebook | `DELETE /api/notebooks/<id>`, ask the user first: 409 while it holds any sheet at any depth (the error gives the count) or when it is the last; an empty one and its folders go to the trash, and if it was open the default opens |
 | List folders | `GET /api/folders` (the open notebook's; `?notebook=<id>` for another; each entry carries `parent`) |
 | Create a folder | `POST /api/folders` body `{"name": "Übungen", "parent": "<folderId>"}` (no `parent`: the top of the default notebook) |
 | Rename a folder | `PATCH /api/folders/<id>` body `{"name": "..."}` |
@@ -199,6 +201,6 @@ To change some pages of a sheet without losing its id, folder, list place or pos
 
 Done when it answers 200 with the sheet (Add and Delete page: the sheet with its new page list); Delete a sheet or folder answers `{"ok": true}`.
 
-Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. A deleted folder leaves `$SPACE/trash/<stamp>-<folderId>.tree.json` (its folder records and sheet ids): restore it by moving each sheet folder with that stamp back (after a delete that was stopped and repeated, the first run's sheets have an earlier stamp and are not listed in the file: look for the folder's sheets by id in the trash too) into `$SPACE/sheets/` and putting the records back into `$SPACE/folders.json`. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
+Ask the user before any delete. Deleting moves to `$SPACE/trash/<stamp>-<sheetId>[-<pageId>]/`; restore a sheet by moving its folder back into `$SPACE/sheets/`, and a page by moving its files back and putting its entry (`page.json` holds it and its old index) back into `sheet.json`. A deleted folder leaves `$SPACE/trash/<stamp>-<folderId>.tree.json` (its folder records and sheet ids): restore it by moving each sheet folder with that stamp back (after a delete that was stopped and repeated, the first run's sheets have an earlier stamp and are not listed in the file: look for the folder's sheets by id in the trash too) into `$SPACE/sheets/` and putting the records back into `$SPACE/folders.json`. A deleted notebook leaves `$SPACE/trash/<stamp>-<notebookId>.notebook.json` (`{notebook, order, guide, folders}`): restore it by putting `notebook` back into `$SPACE/notebooks.json`, `folders` into `$SPACE/folders.json` and `order` under `notebooks.<id>` in `$SPACE/order.json`, each by temp file and rename. Strokes that reached a deleted page later are in `late-ops.json` in its trash folder.
 
 Ink belongs to the writer and changes only through the app: leave `*.ink.json` and page PNGs as the server writes them.

@@ -1659,6 +1659,52 @@ class Store:
             self._write_notebooks([*notebooks, notebook], open_id)
             return notebook
 
+    def rename_notebook(self, notebook_id: str, name: object) -> Notebook:
+        """A new name, 1 to 120 characters; another notebook's name (ignoring case) is refused
+        (ConflictError)."""
+        clean = _clean_name(name)
+        with self._lock:
+            notebooks, open_id = self._read_notebooks()
+            notebook = next((n for n in notebooks if n["id"] == notebook_id), None)
+            if notebook is None:
+                raise NotFoundError("not found")
+            if any(_same_name(n["name"], clean) for n in notebooks if n is not notebook):
+                raise ConflictError(f'A notebook named "{clean}" already exists.')
+            notebook["name"] = clean
+            self._write_notebooks(notebooks, open_id)
+            return notebook
+
+    def delete_notebook(self, notebook_id: str) -> None:
+        """Move an empty notebook and its folders to the trash (ticket #186). Refused while a sheet
+        sits in it at any depth and for the last notebook (ConflictError). Under the lock, so an
+        import or move meanwhile is counted or lands elsewhere. The trash file is written first,
+        then folders.json, then the registry: a delete cut off part way leaves the notebook, and
+        repeating it finishes (as agent ADR 0054). Deleting the open notebook opens the default."""
+        with self._lock:
+            notebooks, open_id = self._read_notebooks()
+            notebook = next((n for n in notebooks if n["id"] == notebook_id), None)
+            if notebook is None:
+                raise NotFoundError("not found")
+            if len(notebooks) == 1:
+                raise ConflictError("A space keeps at least one notebook: this is the last.")
+            lists = self._lists()
+            held = sum(1 for s in lists.sheets if lists.of[s["id"]] == notebook_id)
+            if held:
+                many = "sheet" if held == 1 else "sheets"
+                raise ConflictError(
+                    f'"{notebook["name"]}" still holds {held} {many}: move or delete them first.'
+                )
+            tops, _ = self._clean_order(lists)
+            gone = [f for f in lists.folders if lists.of[f["id"]] == notebook_id]
+            # ponytail: guide is null until the Ask AI guide file exists (ticket #188)
+            saved = {"notebook": notebook, "order": tops.get(notebook_id, []), "guide": None}
+            trash = self.trash / f"{_trash_stamp()}-{notebook_id}.notebook.json"
+            _atomic_write(trash, _dump(saved | {"folders": gone}))
+            if gone:
+                self._write_folders([f for f in lists.folders if f not in gone])
+            left = [n for n in notebooks if n is not notebook]
+            self._write_notebooks(left, _oldest(left) if open_id == notebook_id else open_id)
+
     def open_notebook(self, notebook: object) -> Json:
         """Make a notebook the open one: the list every device shows on its next load."""
         with self._lock:

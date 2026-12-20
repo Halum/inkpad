@@ -211,6 +211,17 @@ def make_handler(
             wants_body=True,
         ),
         route(
+            "PATCH",
+            f"/api/notebooks/(?P<notebook>{ID})",
+            lambda m, b: (200, own().rename_notebook(m["notebook"], _obj(b).get("name"))),
+            wants_body=True,
+        ),
+        route(
+            "DELETE",
+            f"/api/notebooks/(?P<notebook>{ID})",
+            lambda m, b: (200, _deleted(own().delete_notebook, m["notebook"])),
+        ),
+        route(
             "GET",
             "/api/folders",
             lambda m, b: (200, {"folders": own().list_folders(ctx.notebook)}),
