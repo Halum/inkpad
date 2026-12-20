@@ -1809,11 +1809,11 @@ class Store:
         with self._lock:
             self._known_notebook(notebook_id)
             path = self._guide_path(notebook_id)
-            try:
-                old = path.lstat().st_size if path.is_file() and not path.is_symlink() else 0
+            try:  # the file it replaces is freed: its blocks, as used() counts them
+                old = path.lstat().st_blocks * 512
             except FileNotFoundError:
                 old = 0
-            self._room(size=max(len(data) - old, 0))  # the file it replaces is freed
+            self._room(size=max(len(data) - old, 0))
             path.parent.mkdir(exist_ok=True)
             _atomic_write(path, data)
             return {"guide": guide}

@@ -114,17 +114,20 @@ def test_a_guide_write_past_a_members_space_cap_answers_413(
     ann = _login(app, _add(app, capsys, "Ann"))
     notebook = _open_id(ann)
     assert _save(ann, notebook, "fits").status == 200
-    for n in range(5):  # fill the space close to its 1 MB with guides of other notebooks
+    held: list[str] = []  # notebooks whose 100 KiB guide was saved
+    for n in range(12):  # fill the space with guides of other notebooks until it refuses one
         made = ann.post("/api/notebooks", {"name": f"N{n}"}).json["id"]
-        assert _save(ann, made, "x" * (100 * KIB)).status == 200
-    for n in range(5, 10):
-        made = ann.post("/api/notebooks", {"name": f"N{n}"}).json["id"]
-        if _save(ann, made, "x" * (100 * KIB)).status == 413:
+        saved = _save(ann, made, "x" * (100 * KIB))
+        if saved.status == 413:
             break
+        assert saved.status == 200, saved.body
+        held.append(made)
+    else:
+        pytest.fail("the space never filled")
     full = _save(ann, notebook, "y" * (100 * KIB))
     assert full.status == 413, full.body
     assert _guide(ann, notebook).json == {"guide": "fits"}
-    same_size = _save(ann, made, "z" * (100 * KIB))  # replacing a guide frees its old size
+    same_size = _save(ann, held[-1], "z" * (100 * KIB))  # replacing a guide frees its old size
     assert same_size.status == 200, same_size.body
 
 
