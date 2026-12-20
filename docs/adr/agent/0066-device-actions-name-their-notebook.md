@@ -10,7 +10,7 @@ A new top-level sheet or folder, from a device, a copy or the inbox, stores the 
 
 **A damaged `notebooks.json` stamps nothing.** The read rule then places every item in the one list (0065), and an item without a value reads as the default notebook once the file is repaired; nothing is refused for it.
 
-**Top-level names are unique per notebook** (spec #183). A create, a rename and a folder copy's numbering compare against the top-level folders the read rule places in that notebook, a dangling value reading as the default. A folder drop matches its top folder only among the open notebook's top-level folders and stamps the one it makes. Moving a folder to the top level (`PUT /api/folders/<id>/parent`) still compares against every top-level folder; moves across notebooks are ticket #187.
+**Top-level names are unique per notebook** (spec #183). A create, a rename and a folder copy's numbering compare against the top-level folders the read rule places in that notebook, a dangling value reading as the default. A folder drop matches its top folder only among the open notebook's top-level folders and stamps the one it makes. Moving a folder to the top level compares against the top-level folders of the notebook it lands in (agent ADR 0069).
 
 **Replies carry the stored `notebook` as it is,** like every other `sheet.json` and `folders.json` field; the list an item appears in is where the read rule puts it.
 

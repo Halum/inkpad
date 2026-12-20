@@ -3422,33 +3422,56 @@ function folderTree(lists, moving, parent = "", depth = 0, below = false) {
 }
 
 /**
- * Ask where a sheet or folder goes: one radio for the main list and one per folder, indented as a tree.
- * Resolves with the folder id, "" for the main list, or null when cancelled.
+ * Ask where a sheet or folder goes: a notebook select when the space has more than one, then one radio for that
+ * notebook's main list and one per folder, indented as a tree. Picking another notebook lists its folders, with its
+ * main list chosen. Resolves with the folder id ("" for the main list) and the notebook ("" when there is no select),
+ * or null when cancelled.
  * @param {string} name the sheet's or folder's
  * @param {Lists} lists
  * @param {string | null} now the folder it is in at the moment
  * @param {string} [moving] the id of the folder being moved
- * @returns {Promise<string | null>}
+ * @returns {Promise<{ folder: string, notebook: string } | null>}
  */
 function pickFolder(name, lists, now, moving = "") {
   return new Promise((resolve) => {
-    const radios = [{ id: "", name: "Main list", depth: 0, disabled: false }, ...folderTree(lists, moving)].map((f) => {
-      const input = h("input", { type: "radio", name: "folder", value: f.id });
-      input.checked = f.id === (now ?? "");
-      input.disabled = f.disabled;
-      const label = h("label", { class: "choice" }, input, h("span", {}, f.name));
-      label.style.paddingInlineStart = f.depth * 1.5 + "rem";
-      return label;
+    const fieldset = h("fieldset", {}, h("legend", {}, name));
+    /** @type {HTMLLabelElement[]} */
+    let radios = [];
+    const listFolders = (/** @type {Lists} */ shown, /** @type {string} */ checked) => {
+      radios = [{ id: "", name: "Main list", depth: 0, disabled: false }, ...folderTree(shown, moving)].map((f) => {
+        const input = h("input", { type: "radio", name: "folder", value: f.id });
+        input.checked = f.id === checked;
+        input.disabled = f.disabled;
+        const label = h("label", { class: "choice" }, input, h("span", {}, f.name));
+        label.style.paddingInlineStart = f.depth * 1.5 + "rem";
+        return label;
+      });
+      fieldset.replaceChildren(h("legend", {}, name), ...radios);
+    };
+    listFolders(lists, now ?? "");
+    const select = h("select", { name: "notebook" }, ...lists.notebooks.map((n) => h("option", { value: n.id }, n.name)));
+    select.value = lists.notebook;
+    // While another notebook loads, nothing in the dialog can be picked or sent, so no stale tree or choice is used.
+    const busy = (/** @type {boolean} */ on) => { fieldset.disabled = select.disabled = move.disabled = on; };
+    select.addEventListener("change", () => {
+      const id = select.value;
+      busy(true);
+      (id === lists.notebook ? Promise.resolve(lists) : loadLists(id, false))
+        .then((shown) => listFolders(shown, id === lists.notebook ? now ?? "" : ""))
+        .catch((err) => { alert(errorText(err)); select.value = lists.notebook; listFolders(lists, now ?? ""); })
+        .finally(() => busy(false));
     });
+    const pick = lists.notebooks.length > 1 ? [h("label", { class: "notebook-pick" }, h("span", {}, "Notebook"), select)] : [];
     const cancel = h("button", { type: "button" }, "Cancel");
     const move = h("button", { type: "submit", class: "primary" }, "Move");
-    const form = h("form", {}, h("h2", {}, "Move to folder"), h("fieldset", {}, h("legend", {}, name), ...radios), h("div", { class: "actions" }, cancel, move));
+    const form = h("form", {}, h("h2", {}, "Move to folder"), ...pick, fieldset, h("div", { class: "actions" }, cancel, move));
     const dialog = h("dialog", { class: "dialog", "aria-label": "Move to folder" }, form);
-    /** @type {string | null} */
+    /** @type {{ folder: string, notebook: string } | null} */
     let choice = null;
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      choice = radios.map((r) => r.querySelector("input")).find((i) => i?.checked)?.value ?? "";
+      const folder = radios.map((r) => r.querySelector("input")).find((i) => i?.checked)?.value ?? "";
+      choice = { folder, notebook: pick.length ? select.value : "" };
       dialog.close();
     });
     cancel.addEventListener("click", () => dialog.close());
@@ -3486,7 +3509,7 @@ function sheetRow(sheet, lists, token, admin = false) {
   move.addEventListener("click", guarded(async () => {
     const choice = await pickFolder(sheet.name, lists, sheet.folder);
     if (choice === null) return;
-    await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: choice || null });
+    await api("PUT", "/api/sheets/" + sheet.id + "/folder", { folder: choice.folder || null, notebook: choice.notebook || undefined });
     reload();
   }));
   del.addEventListener("click", guarded(async () => {
@@ -3542,7 +3565,7 @@ function folderRow(folder, lists, token, admin = false) {
   move.addEventListener("click", guarded(async () => {
     const choice = await pickFolder(folder.name, lists, folder.parent ?? null, folder.id);
     if (choice === null) return;
-    await api("PUT", "/api/folders/" + folder.id + "/parent", { parent: choice || null });
+    await api("PUT", "/api/folders/" + folder.id + "/parent", { parent: choice.folder || null, notebook: choice.notebook || undefined });
     void refreshList(token);
   }));
   const del = h("button", { type: "button", class: "danger", "aria-label": "Delete folder " + folder.name }, "Delete");
@@ -3863,23 +3886,25 @@ let shownNotebook = "";
 
 /**
  * A notebook's lists (the open one without an id) and every notebook. A damaged notebooks.json leaves one list of everything.
- * @param {string} [notebook]
+ * The device shows them unless `show` is false (the Move dialog looking into another notebook); either way the folders'
+ * parents are remembered for finding the nearest folder left (folder ids are unique across notebooks).
+ * @param {string} [notebook] @param {boolean} [show]
  * @returns {Promise<{ sheets: SheetSummary[], folders: FolderRow[], order: OrderReply, shared: PublicReply, notebook: string, notebooks: Notebook[], open: string }>}
  */
-async function loadLists(notebook = "") {
+async function loadLists(notebook = "", show = true) {
   const asked = notebook ? "?notebook=" + encodeURIComponent(notebook) : "";
   const noNotebooks = { notebooks: [], open: "" };
   const [s, f, n] = await Promise.all([api("GET", "/api/sheets" + asked), api("GET", "/api/folders" + asked), api("GET", "/api/notebooks").catch(() => noNotebooks)]);
   const list = /** @type {{ sheets: SheetSummary[], order?: OrderReply, public?: PublicReply, notebook?: string | null }} */ (s);
   const { folders } = /** @type {{ folders: FolderRow[] }} */ (f);
   for (const folder of folders) lastParent.set(folder.id, folder.parent ?? "");
-  shownNotebook = list.notebook ?? "";
+  if (show) shownNotebook = list.notebook ?? "";
   return {
     sheets: list.sheets,
     folders,
     order: list.order ?? { main: [], folders: {} },
     shared: list.public ?? { folders: [], sheets: [] },
-    notebook: shownNotebook,
+    notebook: list.notebook ?? "",
     notebooks: /** @type {{ notebooks: Notebook[] }} */ (n).notebooks,
     open: /** @type {{ open: string }} */ (n).open,
   };
