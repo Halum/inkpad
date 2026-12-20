@@ -3900,7 +3900,35 @@ function notebookTitle(lists, token) {
 }
 
 /**
- * The notebook menu: every notebook (a tap switches to it) and New notebook, which makes one and switches to it.
+ * The shown notebook's settings in the notebook menu: Rename, and Delete when it is not the last.
+ * @param {Notebook} notebook @param {boolean} deletable @param {HTMLDialogElement} dialog @param {number} token
+ */
+function notebookSettings(notebook, deletable, dialog, token) {
+  const rename = h("button", { type: "button" }, "Rename notebook");
+  rename.addEventListener("click", guarded(async () => {
+    const name = prompt("Notebook name", notebook.name)?.trim();
+    if (!name || name === notebook.name) return;
+    await api("PATCH", "/api/notebooks/" + notebook.id, { name });
+    dialog.close();
+    void refreshList(token);
+  }));
+  const group = h("div", { class: "actions", role: "group", "aria-label": notebook.name + " settings" }, rename);
+  if (deletable) {
+    const del = h("button", { type: "button" }, "Delete notebook");
+    del.addEventListener("click", guarded(async () => {
+      if (!confirm('Delete "' + notebook.name + '"? It goes to the trash.')) return;
+      await api("DELETE", "/api/notebooks/" + notebook.id);
+      dialog.close();
+      void refreshList(token);
+    }));
+    group.append(del);
+  }
+  return group;
+}
+
+/**
+ * The notebook menu: every notebook (a tap switches to it), New notebook, which makes one and switches to it, and the
+ * shown notebook's settings: Rename, and Delete unless it is the last (the server refuses one that holds sheets).
  * Only this menu writes the open notebook; other devices see it on their next list load.
  * @param {Lists} lists @param {number} token @param {HTMLElement} opener
  */
@@ -3930,7 +3958,10 @@ function notebookMenu(lists, token, opener) {
     await switchTo(made.id);
   }));
   close.addEventListener("click", () => dialog.close());
-  dialog.append(h("h2", {}, "Notebooks"), h("ul", { class: "notebooks" }, ...rows), h("div", { class: "actions" }, add, close));
+  dialog.append(h("h2", {}, "Notebooks"), h("ul", { class: "notebooks" }, ...rows));
+  const shown = lists.notebooks.find((n) => n.id === lists.notebook);
+  if (shown) dialog.append(notebookSettings(shown, lists.notebooks.length > 1, dialog, token));
+  dialog.append(h("div", { class: "actions" }, add, close));
   dialog.addEventListener("close", () => {
     dialog.remove();
     if (opener.isConnected) opener.focus();
