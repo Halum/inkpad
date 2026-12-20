@@ -1281,17 +1281,20 @@ class Store:
             self._write_folders(folders)
             return _reply_record(folder, parents[folder_id])
 
-    def move_folder(self, folder_id: str, parent: object) -> Folder:
-        """Put a folder in another one (None: the top), its contents and order with it.
-        The parent it already has changes nothing."""
+    def move_folder(self, folder_id: str, parent: object, notebook: object = None) -> Folder:
+        """Put a folder in another one, or at the top of `notebook` when `parent` is None (None:
+        its current notebook; see _move_notebook), its contents and order with it. The parent
+        and notebook it already has change nothing."""
         if parent is not None and not _hex_id(parent):
             raise InvalidError("parent must be a folder id or null")
         with self._lock:
-            folders = self._read_folders()
+            self._read_folders()  # a damaged folders.json fails the move
+            lists = self._lists()
+            folders, parents = lists.folders, lists.parents
             folder = self._find_folder(folders, folder_id)
-            parents = effective_parents(folders)
             above = None if parent is None else self._find_folder(folders, str(parent))["id"]
-            if above == parents[folder_id]:
+            landing = self._move_notebook(lists, folder_id, above, notebook)
+            if above == parents[folder_id] and landing in (None, lists.of[folder_id]):
                 return _reply_record(folder, above)
             height = 1  # levels in the moved subtree
             for ident in parents:
@@ -1304,9 +1307,16 @@ class Store:
                     height = max(height, chain.index(folder_id) + 1)
             if _level(parents, above) + height > MAX_DEPTH:
                 raise InvalidError(f"folders nest at most {MAX_DEPTH} levels deep")
-            _refuse_clash([f for f in folders if parents[f["id"]] == above], folder["name"])
+            if above is None:  # the top level of the notebook it lands in (agent ADR 0069)
+                there = lists.of[folder_id] if landing is None else landing
+                siblings = [f for f in folders if f["id"] in lists.tops[there]]
+            else:
+                siblings = [f for f in folders if parents[f["id"]] == above]
+            _refuse_clash(siblings, folder["name"], keep=folder_id)
             if above is None:
                 folder.pop("parent", None)
+                if landing is not None:
+                    folder["notebook"] = landing
             else:
                 folder["parent"] = above
             self._write_folders(folders)
@@ -1360,19 +1370,28 @@ class Store:
             _atomic_write(self.trash / f"{stamp}-{folder_id}.tree.json", _dump(tree))
             self._write_folders([f for f in folders if f["id"] not in rank])
 
-    def set_sheet_folder(self, sheet_id: str, folder: object) -> SheetView:
-        """Put a sheet in a folder, or in none when `folder` is None."""
+    def set_sheet_folder(self, sheet_id: str, folder: object, notebook: object = None) -> SheetView:
+        """Put a sheet in a folder, or at the top of `notebook` when `folder` is None (None: its
+        current notebook); see _move_notebook."""
         if folder is not None and not _hex_id(folder):
             raise InvalidError("folder must be a folder id or null")
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             if folder is not None:
                 self._find_folder(self._read_folders(), folder)
-            moved = self._folder_of(sheet, self._known_folders()) != folder
+            lists = self._lists()
+            landing = self._move_notebook(lists, sheet_id, folder, notebook)
+            moved = self._folder_of(sheet, set(lists.parents)) != folder or landing not in (
+                None,
+                lists.of[sheet_id],
+            )
+            if not moved:  # a stored value that does not count is kept (agent ADR 0065)
+                return self._full(sheet)
             sheet["folder"] = folder
+            if folder is None and landing is not None:
+                sheet["notebook"] = landing
             self._write_sheet(sheet)
-            if moved:
-                self._forget_place(sheet_id)
+            self._forget_place(sheet_id)
             return self._full(sheet)
 
     # -- public sheets and folders (agent ADR 0034) ---------------------------
@@ -1803,6 +1822,24 @@ class Store:
                 of[sheet["id"]] = of[filed]
                 inside[filed].add(sheet["id"])
         return _Lists(folders, parents, sheets, of, tops, inside, registry, default)
+
+    @staticmethod
+    def _move_notebook(
+        lists: _Lists, item: str, parent: str | None, notebook: object
+    ) -> str | None:
+        """The notebook a moved item lands in (ticket #187): its new folder's, where a `notebook`
+        that differs is refused (InvalidError); at the top level the named one, else the item's
+        current one. NotFoundError when no notebook has the id; None when notebooks.json is
+        damaged (nothing is stamped, as for a create, agent ADR 0066)."""
+        if lists.registry is None:
+            return None
+        if notebook is not None and not any(n["id"] == notebook for n in lists.registry[0]):
+            raise NotFoundError("not found")
+        if parent is not None:
+            if notebook not in (None, lists.of[parent]):
+                raise InvalidError("notebook must be the folder's notebook")
+            return lists.of[parent]
+        return str(notebook) if notebook is not None else lists.of[item]
 
     @staticmethod
     def _target(lists: _Lists, notebook: object) -> str | None:

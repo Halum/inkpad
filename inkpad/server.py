@@ -251,13 +251,19 @@ def make_handler(
         route(
             "PUT",
             f"/api/folders/(?P<folder>{ID})/parent",
-            lambda m, b: (200, own().move_folder(m["folder"], _required(b, "parent"))),
+            lambda m, b: (
+                200,
+                own().move_folder(m["folder"], _required(b, "parent"), _obj(b).get("notebook")),
+            ),
             wants_body=True,
         ),
         route(
             "PUT",
             f"/api/sheets/(?P<sheet>{ID})/folder",
-            lambda m, b: (200, own().set_sheet_folder(m["sheet"], _required(b, "folder"))),
+            lambda m, b: (
+                200,
+                own().set_sheet_folder(m["sheet"], _required(b, "folder"), _obj(b).get("notebook")),
+            ),
             wants_body=True,
         ),
         route(

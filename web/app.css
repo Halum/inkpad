@@ -240,10 +240,11 @@ body.text-mode .page canvas { cursor: text; }
 .dialog h2 { margin: 0 0 var(--s4); font-size: var(--fs-title); font-weight: 600; }
 .dialog b { font-weight: 600; }
 .dialog label { display: grid; gap: var(--s2); }
-.dialog input { font: inherit; min-height: var(--touch); padding: 0 var(--s3); border: 1px solid var(--line); border-radius: var(--radius); }
+.dialog input, .dialog select { font: inherit; min-height: var(--touch); padding: 0 var(--s3); border: 1px solid var(--line); border-radius: var(--radius); }
 .dialog p { margin: var(--s2) 0 0; color: var(--danger); }
 .dialog fieldset { border: 0; margin: 0 0 var(--s4); padding: 0; display: grid; gap: var(--s1); }
 .dialog legend { padding: 0; margin-bottom: var(--s2); color: var(--muted); font-size: var(--fs-meta); }
+.dialog .notebook-pick { margin-bottom: var(--s4); }
 .dialog .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--touch); }
 .dialog textarea { font: inherit; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
 .dialog .hint { color: var(--muted); font-size: var(--fs-meta); }
