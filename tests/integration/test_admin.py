@@ -246,6 +246,28 @@ def test_a_visit_is_stamped_at_login_and_then_at_most_once_an_hour(
     assert _stats(app)["Ann"]["lastVisit"] == "2026-06-01T11:00:01Z"
 
 
+def test_devices_count_each_members_live_logins_the_admin_included(
+    start: Callable[..., App],
+) -> None:
+    clock = Clock("2026-06-01T10:00:00+00:00")
+    app = start(clock=clock)
+    ann, ben = _add(app, "Ann"), _add(app, "Ben")
+    assert _stats(app)["Ann"]["devices"] == 0
+    phone = _login(app, ann["key"])
+    _login(app, ann["key"])
+    _login(app, ben["key"])
+    devices = {name: row["devices"] for name, row in _stats(app).items()}
+    assert devices == {"Admin": 1, "Ann": 2, "Ben": 1}
+    _login(app, app.key)  # a second admin device
+    assert _stats(app)["Admin"]["devices"] == 2
+    assert phone.post("/api/logout").status == 200
+    assert _stats(app)["Ann"]["devices"] == 1
+    clock.set("2026-08-31T10:00:00+00:00")  # 91 days on: every session expired, still on disk
+    # read without the endpoint: the admin's own session has expired too
+    rows = members.stats(app.root, clock.now)
+    assert {row["name"]: row["devices"] for row in rows} == {"Admin": 0, "Ann": 0, "Ben": 0}
+
+
 def test_the_registry_keeps_only_the_trace_stats(start: Callable[..., App]) -> None:
     clock = Clock("2026-06-01T10:00:00+00:00")
     app = start(agent_command=QUICK, clock=clock)
