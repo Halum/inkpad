@@ -4198,7 +4198,7 @@ function showKey(title, key) {
   });
 }
 
-/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, space: number, spaceLimit: number | null }} MemberRow */
+/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, devices: number, space: number, spaceLimit: number | null }} MemberRow */
 
 const MB = 1024 * 1024;
 /** A space's size, against its cap when it has one (agent ADR 0039). @param {MemberRow} m */
@@ -4232,7 +4232,7 @@ async function showMembers(token) {
   }));
   bar.className = "aligned";
   bar.replaceChildren(back, h("h1", {}, "Members"), statusEl, add);
-  const head = h("tr", {}, ...["Name", "Last visit", "Last Ask Claude", "Today", "7 days", "Lifetime", "Space", "Actions"].map((t) => h("th", { scope: "col" }, t)));
+  const head = h("tr", {}, ...["Name", "Last visit", "Devices", "Last Ask Claude", "Today", "7 days", "Lifetime", "Space", "Actions"].map((t) => h("th", { scope: "col" }, t)));
   const rows = members.map((m) => {
     const rename = h("button", { type: "button", "aria-label": "Rename " + m.name }, "Rename");
     rename.addEventListener("click", guarded(async () => {
@@ -4262,7 +4262,7 @@ async function showMembers(token) {
       actions.append(remove);
     }
     const name = h("th", { scope: "row" }, m.name + (m.admin ? " (admin)" : ""));
-    return h("tr", {}, name, ...[shortWhen(m.lastVisit), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime), spaceText(m)].map((t) => h("td", {}, t)), h("td", {}, actions));
+    return h("tr", {}, name, ...[shortWhen(m.lastVisit), String(m.devices), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime), spaceText(m)].map((t) => h("td", {}, t)), h("td", {}, actions));
   });
   view.replaceChildren(h("div", { class: "members-wrap" }, h("table", { class: "members" }, h("thead", {}, head), h("tbody", {}, ...rows))));
 }

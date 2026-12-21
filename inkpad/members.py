@@ -22,6 +22,7 @@ import shutil
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -154,10 +155,15 @@ def _stamp(root: Path, member_id: str, now: float, *, ask: bool = False) -> None
 
 
 def stats(root: Path, now: float) -> list[Json]:
-    """Every member with the trace stats the admin page shows (never the key hash)."""
+    """Every member with the trace stats the admin page shows (never the key hash), and devices:
+    how many live logins the member has now, counted from sessions.json, not stored."""
+    root = root.resolve()
     week = _week(now)
+    devices = Counter(
+        str(s.get("member")) for s in _sessions(root).values() if float(s.get("expires", 0)) > now
+    )
     found = []
-    for m in _members(root.resolve()):
+    for m in _members(root):
         runs = dict(m.get("runs", {}))
         found.append(
             {
@@ -169,6 +175,7 @@ def stats(root: Path, now: float) -> list[Json]:
                 "today": int(runs.get(week[0], 0)),
                 "week": sum(int(runs.get(day, 0)) for day in week),
                 "lifetime": int(m.get("lifetime", 0)),
+                "devices": devices[str(m["id"])],
             }
         )
     return found
