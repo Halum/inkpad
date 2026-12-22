@@ -157,7 +157,7 @@ def default_command(session: str | None = None, resume: bool = False) -> list[st
         "--restricted",
         # --restricted also drops the owner's model setting, so the run is pinned here.
         "--model",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         "--effort",
         "medium",
         "--strict-mcp-config",

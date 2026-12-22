@@ -125,6 +125,19 @@ def test_the_admin_renames_a_member_who_keeps_their_key(page: Page, app: App) ->
     expect(page.get_by_role("link", name="Members, logged in as Sajjad")).to_be_visible()
 
 
+def test_the_members_page_shows_how_many_devices_each_member_is_logged_in_on(
+    page: Page, app: App
+) -> None:
+    key = add_member(app.root, "Ann")
+    assert _logs_in(app, key)
+    assert _logs_in(app, key)
+    _members_page(page)
+    headers = page.get_by_role("columnheader").all_inner_texts()
+    assert headers[headers.index("Last visit") + 1] == "Devices"
+    row = page.get_by_role("row", name=re.compile("^Ann"))
+    expect(row.get_by_role("cell").nth(1)).to_have_text("2")  # after Last visit
+
+
 def test_replacing_the_admins_own_key_shows_it_before_logging_out(page: Page, app: App) -> None:
     _members_page(page)
     page.get_by_role("button", name="Replace key of Admin").click()
