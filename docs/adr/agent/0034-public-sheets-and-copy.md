@@ -21,3 +21,5 @@ Amended by 0051: folder names are unique per space (casefold after trimming); a 
 Amended by 0056: a folder below a public folder is public too, and so is every sheet in it; the Public section lists the top public folders as trees, and Copy folder copies the whole tree.
 
 Amended by 0062: a member reading a public sheet gets camera placements (never photos), the read-only view shows recorder and camera panels with every button disabled, and Copy copies cameras.json.
+
+Amended by 0070: a member reading a public sheet gets its hints and opens them, and Copy copies hints.json.

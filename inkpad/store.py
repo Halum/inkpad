@@ -22,7 +22,7 @@ import threading
 import time
 import unicodedata
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
@@ -85,9 +85,14 @@ class Folder(TypedDict):
     notebook: NotRequired[object]  # as stored on a top folder: read it through effective_notebooks
 
 
-class AudioSpot(TypedDict):
+class Placed(TypedDict):
+    """Anything a sheet maker places on a page from a file of its own."""
+
     id: str
     page: str
+
+
+class AudioSpot(Placed):
     x: float
     y: float
     label: str | None
@@ -143,11 +148,19 @@ class Camera(AudioSpot):
     photos: list[Photo]
 
 
+class Hint(Placed):
+    """Hidden text on words of a page, as the sheet maker placed it in hints.json (spec #200)."""
+
+    boxes: list[list[float]]  # [x, y, w, h] in page units, one per line of the hinted words
+    text: str
+
+
 class SheetView(Sheet):
     marks: dict[str, list[Json]]
     audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
     recorders: list[Recorder]  # only in replies, read from recorders.json at request time
     cameras: list[Camera]  # only in replies, read from cameras.json and photos.json (spec #164)
+    hints: list[Hint]  # only in replies, read from hints.json at request time (spec #200)
     position: Json | None  # only in replies: { page, y } from position.json (agent ADR 0029)
 
 
@@ -201,7 +214,12 @@ DEBUG_MAX_FLAGS = 50
 PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
-AUDIO_MAX_PER_PAGE = 20
+PLACED_MAX_PER_PAGE = 20  # audio items, recorders or cameras
+HINTS_MAX_PER_PAGE = 60
+HINT_BOXES_MAX = 6  # per hint: one box per line of its words
+HINT_BOX_MIN = 8  # page units, the least width and height
+HINT_TEXT_MAX = 300
+HINT_BREAKS_MAX = 6  # line breaks in one hint's text
 AUDIO_LABEL_MAX = 60
 RECORDER_DEFAULT_LANG = "de"
 RECORDING_EXTS = ("m4a", "webm", "ogg")  # one recording per recorder; m4a wins, then webm, ogg
@@ -681,6 +699,7 @@ class Store:
             "audio": self._load_audio(sheet),
             "recorders": [self._recorder_view(sheet["id"], r) for r in recorders],
             "cameras": cameras,
+            "hints": self._load_hints(sheet),
             "position": self._load_position(sheet),
         }
 
@@ -726,9 +745,10 @@ class Store:
         """The sheet's audio.json; an item without its file on disk is dropped (agent ADR 0027)."""
         folder = self.sheets / sheet["id"]
 
-        def with_file(_raw: dict[str, object], spot: AudioSpot) -> AudioItem | None:
-            name = self._audio_name(folder, spot["id"])
-            return None if name is None else {**spot, "file": name}
+        def with_file(raw: object, pages: set[str]) -> AudioItem | None:
+            spot = _valid_audio_item(raw, pages)
+            name = self._audio_name(folder, spot["id"]) if spot else None
+            return None if spot is None or name is None else {**spot, "file": name}
 
         return self._load_placed(sheet, "audio.json", with_file)
 
@@ -736,9 +756,10 @@ class Store:
         """The sheet's recorders.json; lang is `de` or `en`, default `de` (spec #113). A
         dropped recorder's recording and transcript stay on disk."""
 
-        def with_lang(raw: dict[str, object], spot: AudioSpot) -> RecorderSpot | None:
-            lang = raw.get("lang", RECORDER_DEFAULT_LANG)
-            if lang not in ("de", "en"):
+        def with_lang(raw: object, pages: set[str]) -> RecorderSpot | None:
+            spot = _valid_audio_item(raw, pages)
+            lang = raw.get("lang", RECORDER_DEFAULT_LANG) if isinstance(raw, dict) else None
+            if spot is None or lang not in ("de", "en"):
                 return None
             return {**spot, "lang": "en" if lang == "en" else "de"}  # narrows to the Literal
 
@@ -754,7 +775,11 @@ class Store:
 
     def _load_camera_spots(self, sheet: Sheet) -> list[AudioSpot]:
         """The sheet's cameras.json placements, without photos."""
-        return self._load_placed(sheet, "cameras.json", lambda _raw, spot: spot)
+        return self._load_placed(sheet, "cameras.json", _valid_audio_item)
+
+    def _load_hints(self, sheet: Sheet) -> list[Hint]:
+        """The sheet's hints.json (spec #200)."""
+        return self._load_placed(sheet, "hints.json", _valid_hint, HINTS_MAX_PER_PAGE)
 
     def _camera(self, sheet_id: str, camera_id: str) -> Camera:
         """A camera still placed in the sheet's cameras.json, with its photos; the lock is held."""
@@ -995,13 +1020,17 @@ class Store:
         for name in found:  # a link moves as itself, never followed
             (folder / name).replace(dest / name)
 
-    def _load_placed[T](
-        self, sheet: Sheet, name: str, finish: Callable[[dict[str, object], AudioSpot], T | None]
+    def _load_placed[T: Placed](
+        self,
+        sheet: Sheet,
+        name: str,
+        check: Callable[[object, set[str]], T | None],
+        cap: int = PLACED_MAX_PER_PAGE,
     ) -> list[T]:
-        """Items placed on pages (audio.json, recorders.json, cameras.json), validated one by one:
-        bad id, unknown page, off the page, bad label or duplicate id (the first item with an id
-        wins, valid or not), then `finish`'s own check; at most 20 per page, file order kept. A
-        malformed file means no items (logged)."""
+        """Items placed on pages (audio.json, recorders.json, cameras.json, hints.json), each kept
+        as `check` returns it for the raw item and the sheet's page ids, or dropped alone on None
+        or a duplicate id (the first item with an id wins, valid or not); at most `cap` per page,
+        file order kept. A malformed file means no items (logged)."""
         path = self.sheets / sheet["id"] / name
         try:
             data = parse_json(read_regular(path))
@@ -1024,13 +1053,10 @@ class Store:
                 if raw_id in seen:
                     continue
                 seen.add(raw_id)
-            spot = _valid_audio_item(raw, known)
-            if spot is None or per_page.get(spot["page"], 0) >= AUDIO_MAX_PER_PAGE:
+            item = check(raw, known)
+            if item is None or per_page.get(item["page"], 0) >= cap:
                 continue
-            item = finish(raw, spot)
-            if item is None:
-                continue
-            per_page[spot["page"]] = per_page.get(spot["page"], 0) + 1
+            per_page[item["page"]] = per_page.get(item["page"], 0) + 1
             kept.append(item)
         return kept
 
@@ -1503,7 +1529,8 @@ class Store:
         }
 
     def public_view(self, sheet_id: str) -> Json:
-        """A public sheet as a member sees it: pages, backgrounds and audio, nothing written."""
+        """A public sheet as a member sees it: pages, backgrounds, audio and hints, nothing
+        written."""
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             return {
@@ -1519,6 +1546,7 @@ class Store:
                 "audio": self._load_audio(sheet),
                 "recorders": self._load_recorders(sheet),  # placements only, never a recording
                 "cameras": self._load_camera_spots(sheet),  # placements only, never a photo
+                "hints": self._load_hints(sheet),
                 "position": None,
             }
 
@@ -1526,22 +1554,26 @@ class Store:
         self, sheet_id: str, target: "Store", folder: str | None = None, notebook: object = None
     ) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
-        backgrounds, audio items and files, recorders.json, cameras.json and instructions.md with
-        page ids mapped, and the sheet's Ask AI guide as guide.md; nothing written on it (ink,
-        marks, requests, session, position, recordings, transcripts, photos) and no source file.
-        Only the reading of sheet.json, audio.json, instructions.md and the guide holds this
-        store's lock: the files are copied after it, so a copy never stalls the admin's saves; a
-        file gone meanwhile (the page was replaced or deleted) fails the copy with OSError.
-        Without a folder the copy lands at the top of `notebook` in the target (None: its open
-        notebook)."""
+        backgrounds, audio items and files, recorders.json, cameras.json, hints.json and
+        instructions.md with page ids mapped, and the sheet's Ask AI guide as guide.md; nothing
+        written on it (ink, marks, requests, session, position, recordings, transcripts, photos)
+        and no source file. Only the reading of sheet.json, audio.json, instructions.md and the
+        guide holds this store's lock: the files are copied after it, so a copy never stalls the
+        admin's saves; a file gone meanwhile (the page was replaced or deleted) fails the copy
+        with OSError. Without a folder the copy lands at the top of `notebook` in the target
+        (None: its open notebook)."""
         landing = target.landing(notebook) if folder is None else None
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             origin = self.sheets / sheet_id
             ids = {p["id"]: _new_id() for p in sheet["pages"]}
             items = self._load_audio(sheet)
-            recorders = self._load_recorders(sheet)
-            cameras = self._load_camera_spots(sheet)
+            # placements only: recordings, transcripts and photos are the writer's own
+            placed: dict[str, Sequence[Placed]] = {
+                "recorders.json": self._load_recorders(sheet),
+                "cameras.json": self._load_camera_spots(sheet),
+                "hints.json": self._load_hints(sheet),
+            }
             answers = origin / "instructions.md"
             try:
                 text: str | None = read_regular(answers).decode("utf-8")
@@ -1573,12 +1605,10 @@ class Store:
                 ]
                 if spots:
                     _atomic_write(building / "audio.json", _dump({"items": spots}))
-                placed = [r | {"page": ids[r["page"]]} for r in recorders]
-                if placed:  # recordings and transcripts are the writer's own, never copied
-                    _atomic_write(building / "recorders.json", _dump({"items": placed}))
-                cams = [c | {"page": ids[c["page"]]} for c in cameras]
-                if cams:  # photos and photos.json are the writer's own, never copied
-                    _atomic_write(building / "cameras.json", _dump({"items": cams}))
+                for name, rows in placed.items():
+                    mapped = [{**row, "page": ids[row["page"]]} for row in rows]
+                    if mapped:
+                        _atomic_write(building / name, _dump({"items": mapped}))
                 now = _now()
                 copy: Sheet = {
                     "id": new_id,
@@ -3639,6 +3669,41 @@ def _valid_audio_item(item: object, pages: set[str]) -> AudioSpot | None:
         return None
     spot: AudioSpot = {"id": item_id, "page": page, "x": x, "y": y, "label": label}
     return spot
+
+
+def _valid_hint(item: object, pages: set[str]) -> Hint | None:
+    """One hints.json item, its text trimmed, or None when any field is wrong (spec #200)."""
+    if not isinstance(item, dict):
+        return None
+    item_id, page, boxes, text = (item.get(k) for k in ("id", "page", "boxes", "text"))
+    if not (_hex_id(item_id) and isinstance(page, str) and page in pages):
+        return None
+    if not (isinstance(boxes, list) and 1 <= len(boxes) <= HINT_BOXES_MAX):
+        return None
+    if not (all(map(_valid_box, boxes)) and isinstance(text, str) and _valid_hint_text(text)):
+        return None
+    return {"id": item_id, "page": page, "boxes": boxes, "text": text.strip()}
+
+
+def _valid_box(box: object) -> bool:
+    """[x, y, w, h] in page units, inside the page and at least 8 by 8."""
+    if not (isinstance(box, list) and len(box) == 4 and all(map(_is_number, box))):
+        return False
+    x, y, w, h = box
+    inside = x >= 0 and y >= 0 and x + w <= PAGE_W and y + h <= PAGE_H
+    return bool(inside and min(w, h) >= HINT_BOX_MIN)
+
+
+def _valid_hint_text(text: str) -> bool:
+    """1 to 300 characters once trimmed, at most 6 line breaks, and no control or format character
+    but the line break and the joiners, which Bengali spelling needs."""
+    text = text.strip()
+    plain = re.sub("[\n\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", text)
+    return (
+        1 <= len(text) <= HINT_TEXT_MAX
+        and text.count("\n") <= HINT_BREAKS_MAX
+        and not _has_control(plain)
+    )
 
 
 # The room a recorder or camera panel takes, in page units right of and below its x, y, at the

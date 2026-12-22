@@ -64,6 +64,9 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLImageElement | null} img
  * @property {HTMLElement | null} caption
  * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
+ * @property {Hint[]} hints this page's hints in file order
+ * @property {Hint[]} openHints the open ones, the last opened last (it is on top)
+ * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
  * @property {(() => void)[]} recorders what lets go of this page's recorder and camera panels (a recording, the microphone, uploads)
  */
 /**
@@ -77,6 +80,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
  * @property {number} cameraNews how many camera messages came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
+ * @property {HintItem[]} hints the sheet's hints (spec #200)
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -96,6 +100,11 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 
 /** @typedef {{ id: string, background: string | null }} PageReply */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, file: string }} AudioItem */
+/** @typedef {{ id: string, page: string, boxes: [number, number, number, number][], text: string }} HintItem */
+/** A hint as its page shows it (spec #200): the label is in the page only while the hint is open. */
+/** @typedef {{ item: HintItem, button: HTMLButtonElement, label: HTMLElement }} Hint */
+/** A finger or mouse press on a page with hints; `hold`: a mouse pen press on a hint, no ink until it has `moved`; `barred`: never a tap. */
+/** @typedef {{ x: number, y: number, t: number, moved: boolean, hold: boolean, barred: boolean }} Press */
 /** @typedef {{ page: string, y: number }} Position */
 /** @typedef {"de" | "en"} RecorderLang */
 /** @typedef {{ file: string, lang?: RecorderLang, recorded?: string, seconds?: number, text?: string, error?: string }} Recording */
@@ -103,7 +112,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, state: RecorderItem["state"], recorded?: string, text?: string, error?: string, seconds?: number }} RecorderMsg */
 /** @typedef {{ id: string, file: string, uploaded: string, w: number, h: number }} PhotoItem */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, photos: PhotoItem[] }} CameraItem */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], cameras?: CameraItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], cameras?: CameraItem[], hints?: HintItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string, public?: boolean, parent?: string }} FolderRow */
 /** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
@@ -2375,6 +2384,167 @@ document.addEventListener("pointercancel", () => {
 }, true);
 window.visualViewport?.addEventListener("resize", () => typing?.input.scrollIntoView({ block: "center", inline: "nearest" }));
 
+/** A client position in page units. @param {HTMLElement} el @param {number} x @param {number} y @returns {[number, number]} */
+function pageXY(el, x, y) {
+  const rect = el.getBoundingClientRect();
+  return [((x - rect.left) * W) / rect.width, ((y - rect.top) * H) / rect.height];
+}
+
+/** The topmost typed answer at a spot. @param {PageState} p @param {number[]} pt */
+function textAt(p, pt) {
+  return p.strokes.filter(isText).findLast((it) => inTextBox(it, pt));
+}
+
+// ---------------------------------------------------------------------- hints
+
+const HINT_REACH = 22; // CSS px: how far beside a hint's words a finger still counts, outside Text mode
+const GLIDE_STOP_MS = 100; // a finger landing this soon after the page scrolled only stops the glide
+
+/** More than one finger was on the screen at some time since the first of them landed: none of them taps a hint. */
+let fingersTogether = false;
+document.addEventListener("touchstart", (e) => {
+  const fingers = Array.from(e.touches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus").length;
+  if (fingers) fingersTogether = fingers > 1;
+}, { capture: true, passive: true });
+/** performance.now() of the last scroll of the page. */
+let scrolledAt = -Infinity;
+for (const target of [window, window.visualViewport]) target?.addEventListener("scroll", () => { scrolledAt = performance.now(); }, { passive: true });
+
+/**
+ * Put a page's hints between its background and its ink, all closed, and let fingers and the mouse open them
+ * (agent ADR 0070). The layer takes no pointer: the taps are read from the page's own events.
+ * @param {Session} s @param {PageState} p @param {HTMLElement} el
+ */
+function showHints(s, p, el) {
+  const items = s.hints.filter((item) => item.page === p.id);
+  if (!items.length) return;
+  const layer = h("div", { class: "hints" });
+  // The label's own size follows the page's width and its fonts.
+  const sizes = new ResizeObserver(() => p.openHints.forEach((hint) => placeLabel(hint, layer)));
+  sizes.observe(layer);
+  const toggle = (/** @type {Hint} */ hint) => {
+    const { item, button, label } = hint;
+    const open = !p.openHints.includes(hint);
+    if (open) {
+      p.openHints.push(hint);
+      layer.append(label); // last, so on top
+      placeLabel(hint, layer);
+      sizes.observe(label);
+      button.setAttribute("aria-describedby", label.id);
+    } else {
+      p.openHints = p.openHints.filter((other) => other !== hint);
+      sizes.unobserve(label);
+      label.remove();
+      button.removeAttribute("aria-describedby");
+    }
+    button.setAttribute("aria-expanded", String(open));
+    dlog(`hint ${item.id} ${open ? "opened" : "closed"}`);
+  };
+  p.hints = items.map((item, i) => {
+    const button = h("button", { type: "button", class: "hint", "aria-label": "Hint " + (i + 1), "aria-expanded": "false" });
+    const label = h("div", { class: "hint-text", id: "hint-" + item.id });
+    label.textContent = item.text;
+    const hint = { item, button, label };
+    button.addEventListener("click", () => toggle(hint)); // only ever the keyboard or a screen reader
+    item.boxes.forEach(([x, y, w, hh], n) => {
+      const line = n ? h("span", { class: "hint" }) : button;
+      const bottom = Math.min(H, y + hh + 4); // the dotted line runs just under the words
+      line.style.cssText = `left:${(x * 100) / W}%;top:${(y * 100) / H}%;width:${(w * 100) / W}%;height:${((bottom - y) * 100) / H}%`;
+      layer.append(line);
+    });
+    return hint;
+  });
+  el.prepend(layer);
+  attachHintTaps(s, p, el, toggle);
+}
+
+/** Just above the hint's first box, else just below its last, always inside the page. @param {Hint} hint @param {HTMLElement} layer */
+function placeLabel({ item: { boxes }, label }, layer) {
+  const k = layer.clientWidth / W;
+  const [x, y] = boxes[0] ?? [0, 0];
+  const [, lastY, , lastH] = boxes[boxes.length - 1] ?? [0, 0, 0, 0];
+  const above = y * k - label.offsetHeight - 1;
+  const below = (lastY + lastH + 4) * k + 1;
+  const lowest = layer.clientHeight - label.offsetHeight;
+  const top = above >= 0 ? above : below <= lowest ? below : 0;
+  label.style.left = Math.max(0, Math.min(x * k, layer.clientWidth - label.offsetWidth)) + "px";
+  label.style.top = Math.max(0, Math.min(top, lowest)) + "px";
+}
+
+/**
+ * The hint a tap at a client position is for: an open label first, then (unless a typed answer lies there in Text
+ * mode) the smallest box around it, then, for a finger outside Text mode, the nearest box within reach.
+ * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {number} x @param {number} y @param {boolean} finger @returns {Hint | null}
+ */
+function hintAt(s, p, el, x, y, finger) {
+  const onLabel = p.openHints.findLast(({ label }) => {
+    const r = label.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  });
+  if (onLabel) return onLabel;
+  const [px, py] = pageXY(el, x, y);
+  if (s.tool === "text" && textAt(p, [px, py])) return null;
+  const k = el.getBoundingClientRect().width / W;
+  /** @type {Hint | null} */
+  let best = null;
+  let bestAway = finger && s.tool !== "text" ? HINT_REACH : 0;
+  let bestArea = Infinity;
+  for (const hint of p.hints) {
+    for (const [bx, by, w, hh] of hint.item.boxes) {
+      const away = k * Math.hypot(Math.max(bx - px, 0, px - bx - w), Math.max(by - py, 0, py - by - hh));
+      const area = away ? Infinity : w * hh; // the size decides only between boxes around the tap
+      if (away > bestAway || (away === bestAway && area >= bestArea && best)) continue;
+      best = hint;
+      bestAway = away;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
+/**
+ * A finger tap or a mouse click toggles a hint; the Pencil never does. A mouse press on a hint with a pen is only
+ * told apart from a stroke here (`hold` and `moved`): attachDrawing draws it.
+ * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {(hint: Hint) => void} toggle
+ */
+function attachHintTaps(s, p, el, toggle) {
+  const far = (/** @type {Press} */ press, /** @type {PointerEvent} */ e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX;
+  el.addEventListener("pointerdown", (e) => {
+    p.presses.delete(e.pointerId); // one whose end never came
+    if (e.pointerType === "pen" || onAudioBar(e) || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const finger = e.pointerType === "touch";
+    p.presses.set(e.pointerId, {
+      x: e.clientX, y: e.clientY, t: e.timeStamp, moved: false,
+      hold: !finger && s.tool !== "eraser" && s.tool !== "text" && hintAt(s, p, el, e.clientX, e.clientY, false) !== null,
+      barred: finger && (penBusy() || performance.now() - scrolledAt < GLIDE_STOP_MS),
+    });
+  });
+  el.addEventListener("pointermove", (e) => {
+    const press = p.presses.get(e.pointerId);
+    if (!press || press.moved) return;
+    const samples = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+    press.moved = [e, ...samples].some((ev) => far(press, ev));
+  });
+  el.addEventListener("pointercancel", (e) => p.presses.delete(e.pointerId));
+  el.addEventListener("pointerup", (e) => {
+    const press = p.presses.get(e.pointerId);
+    if (!press) return;
+    p.presses.delete(e.pointerId);
+    if (far(press, e)) press.moved = true;
+    const finger = e.pointerType === "touch";
+    if (!finger && s.tool === "eraser") return;
+    // A mouse press on a hint was judged where it began; a finger, like the Text tool's, where it lifts.
+    const hint = finger ? hintAt(s, p, el, e.clientX, e.clientY, true) : hintAt(s, p, el, press.x, press.y, false);
+    if (!hint) return;
+    prevent(e, "pointerup (hint)"); // also when it is refused as a tap: the Text tool never types on a hint's words
+    if (press.moved || (finger && (e.timeStamp - press.t > TAP_MS || press.barred || penBusy() || fingersTogether))) {
+      dlog("hint tap rejected");
+      return;
+    }
+    toggle(hint);
+  });
+}
+
 /** @param {Session} s @param {PageState} p @param {HTMLElement} el */
 function attachDrawing(s, p, el) {
   // Text mode (agent ADR 0024): a tap places the input, or edits the text item under it. A finger tap is a
@@ -2390,16 +2560,15 @@ function attachDrawing(s, p, el) {
   el.addEventListener("pointerup", (e) => {
     const t = tap;
     tap = null;
-    if (!t || t.id !== e.pointerId || s.tool !== "text") return;
+    if (!t || t.id !== e.pointerId || s.tool !== "text" || e.defaultPrevented) return; // prevented: it was on a hint
     if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_PX || (e.pointerType === "touch" && e.timeStamp - t.t > TAP_MS)) {
       dlog("text tap rejected: moved too far or took too long");
       return;
     }
-    const rect = el.getBoundingClientRect();
-    const pt = [((e.clientX - rect.left) * W) / rect.width, ((e.clientY - rect.top) * H) / rect.height];
+    const pt = pageXY(el, e.clientX, e.clientY);
     const round = (/** @type {number} */ v) => Math.round(v * 10) / 10;
-    const old = p.strokes.findLast((it) => isText(it) && inTextBox(it, pt));
-    if (old && isText(old)) openText(s, p, old.x, old.y, old);
+    const old = textAt(p, pt);
+    if (old) openText(s, p, old.x, old.y, old);
     else openText(s, p, round(pt[0] ?? 0), round(pt[1] ?? 0), null);
   });
   // iOS only opens the keyboard from a gesture it counts: the click after a tap is one.
@@ -2407,7 +2576,11 @@ function attachDrawing(s, p, el) {
     if (typing && document.activeElement !== typing.input) typing.input.focus({ preventScroll: true });
   });
 
-  /** @type {{ id: number, stroke: Stroke | null } | null} */
+  /**
+   * held: a mouse press on a hint, a click so far. Its stroke collects points but is on no list, canvas or socket
+   * until the press has moved (agent ADR 0070).
+   * @type {{ id: number, stroke: Stroke | null, held: Press | null } | null}
+   */
   let active = null;
 
   /** Client position of the last recorded point, to match it with the stylus touch that belongs to it. */
@@ -2478,6 +2651,10 @@ function attachDrawing(s, p, el) {
         continue;
       }
       const pts = stroke.points;
+      if (cur.held) {
+        if (pts.length < MAX_POINTS - 1) pts.push(pt);
+        continue;
+      }
       const prev = pts[pts.length - 1];
       pts.push(pt);
       const ctx = p.canvas?.getContext("2d");
@@ -2493,7 +2670,22 @@ function attachDrawing(s, p, el) {
         p.active = cur.stroke;
       }
     }
+    if (!cur.held) scheduleDraw();
+  };
+
+  /** Show the active stroke from its first point on, here and on the other devices. @param {Stroke} stroke */
+  const begin = (stroke) => {
+    p.strokes.push(stroke);
+    p.active = stroke;
+    dlog(`stroke start id=${stroke.id} tool=${s.tool} penMode=${penMode ? "on" : "off"}`);
+    redraw(s, p);
     scheduleDraw();
+  };
+  /** The held press turned out a drag: its whole stroke becomes a normal one. */
+  const release = () => {
+    if (!active?.held?.moved) return;
+    active.held = null;
+    if (active.stroke) begin(active.stroke);
   };
 
   /** Pen mode and script scroll (issue 67): the canvases own all touches, so one finger scrolls by script. */
@@ -2570,18 +2762,15 @@ function attachDrawing(s, p, el) {
     coalesced = 0;
     if (s.tool === "eraser") {
       dlog("erase start tool=eraser");
-      active = { id: e.pointerId, stroke: null };
+      active = { id: e.pointerId, stroke: null, held: null };
       eraseAt(s, p, point(e));
       return;
     }
     /** @type {Stroke} */
     const stroke = { id: newId(), color: s.color, width: PEN_SIZES[penSize], points: [point(e)] };
-    p.strokes.push(stroke);
-    p.active = stroke;
-    active = { id: e.pointerId, stroke };
-    dlog(`stroke start id=${stroke.id} tool=${s.tool} penMode=${penMode ? "on" : "off"}`);
-    redraw(s, p);
-    scheduleDraw();
+    const press = p.presses.get(e.pointerId);
+    active = { id: e.pointerId, stroke, held: press?.hold ? press : null };
+    if (!active.held) begin(stroke);
   });
   el.addEventListener("pointermove", (e) => {
     if (!active || e.pointerId !== active.id || e.buttons === 0) {
@@ -2590,11 +2779,17 @@ function attachDrawing(s, p, el) {
     }
     moves++;
     prevent(e, "pointermove (stroke)");
+    release();
     extend(e);
   });
   const endStroke = () => {
     if (!active) return;
-    const { stroke } = active;
+    release();
+    const { stroke, held } = active;
+    if (held) {
+      active = null; // a click on the hint: nothing was drawn or sent
+      return;
+    }
     dlog(`${stroke ? "stroke" : "erase"} end id=${stroke?.id ?? "-"} moves=${moves} ignoredMoves=${ignoredMoves} coalesced=${coalesced}`);
     active = null;
     p.active = null;
@@ -2636,12 +2831,12 @@ function attachDrawing(s, p, el) {
   // The native shell cancelled a Pencil touch that never moved: drop its one-point stroke, not a dot (agent ADR 0030).
   el.addEventListener("inkpad-drop", () => {
     if (!active) return;
-    const { stroke } = active;
+    const { stroke, held } = active;
     active = null;
     p.active = null;
     cancelAnimationFrame(drawFrame);
     drawFrame = 0;
-    if (stroke) p.strokes.splice(p.strokes.indexOf(stroke), 1);
+    if (stroke && !held) p.strokes.splice(p.strokes.indexOf(stroke), 1);
     dlog(`stroke dropped id=${stroke?.id ?? "-"} reason=native cancel before any move`);
     penLifted(new PointerEvent("pointercancel", { pointerType: "pen" }));
     redraw(s, p);
@@ -2705,6 +2900,7 @@ function addPageEl(s, p, list, prev) {
   if (p.loaded) el.dataset.ink = "loaded";
   if (s.readOnly) {
     p.el = el;
+    showHints(s, p, el);
     for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
     for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
     for (const item of s.cameras) if (item.page === p.id) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
@@ -2721,6 +2917,7 @@ function addPageEl(s, p, list, prev) {
   actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
+  showHints(s, p, el); // before attachDrawing: its listeners decide first whether a press is a tap on a hint
   for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
   for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
   for (const item of s.cameras) if (item.page === p.id) el.append(buildCamera(s, p, item));
@@ -2831,7 +3028,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [],
+    audio: [], recorders: [], hints: [], openHints: [], presses: new Map(),
   };
 }
 
@@ -3154,7 +3351,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], cameraNews: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], cameraNews: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };

@@ -1,0 +1,478 @@
+"""Hints on a page (#201, spec #200): a finger tap or a mouse click opens the hidden text of a word,
+the Pencil writes over it."""
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+import pytest
+from playwright.sync_api import Locator, Page, expect
+
+from tests.conftest import App
+from tests.e2e.conftest import AXE, Ink
+
+WORD = [200, 400, 200, 30]
+FAR = [800, 1200]  # nowhere near a hint
+
+# Real pointer and touch events in the order a browser sends them, built by hand: WebKit and
+# Chromium differ on the Touch constructor. Steps: [type, id, kind, x, y] in page units,
+# ["wait", ms] or ["touches", n] for a touchstart with n fingers on the screen.
+STEPS_JS = """
+async (steps) => {
+  const el = document.querySelector('.page canvas') ?? document.querySelector('.page');
+  for (const [type, id, kind, x, y] of steps) {
+    if (type === 'wait') { await new Promise((r) => setTimeout(r, id)); continue; }
+    if (type === 'touches') {
+      const e = new Event('touchstart', { bubbles: true, cancelable: true });
+      const finger = { touchType: 'direct', target: el, clientX: 0, clientY: 0 };
+      const all = Array.from({ length: id }, (_, identifier) => ({ ...finger, identifier }));
+      Object.defineProperty(e, 'touches', { value: all });
+      Object.defineProperty(e, 'changedTouches', { value: all.slice(-1) });
+      el.dispatchEvent(e);
+      continue;
+    }
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new PointerEvent(type, {
+      pointerId: id, pointerType: kind, isPrimary: true, pressure: 0.5, button: 0,
+      buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+      clientX: r.left + (x * r.width) / 1240, clientY: r.top + (y * r.height) / 1754,
+      bubbles: true, cancelable: true,
+    }));
+  }
+}
+"""
+
+
+def place(app: App, sheet: dict[str, Any], *hints: tuple[list[list[int]], str]) -> None:
+    page = sheet["pages"][0]["id"]
+    items = [
+        {"id": f"{n:012x}", "page": page, "boxes": boxes, "text": text}
+        for n, (boxes, text) in enumerate(hints)
+    ]
+    path = app.data / "sheets" / sheet["id"] / "hints.json"
+    path.write_text(json.dumps({"items": items}))
+
+
+@pytest.fixture
+def sheet(app: App, ink: Ink) -> dict[str, Any]:
+    """An open sheet with one hint on WORD."""
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "the cup"))
+    ink.open_sheet(sheet)
+    return sheet
+
+
+def label(page: Page, text: str = "the cup") -> Locator:
+    return page.locator(".hint-text", has_text=text)
+
+
+def steps(page: Page, *items: Sequence[object]) -> None:
+    page.evaluate(STEPS_JS, list(items))
+
+
+def press(kind: str, *pts: Sequence[float], pid: int = 3) -> list[list[object]]:
+    """Down at the first point, moves over the rest, up at the last."""
+    rows: list[list[object]] = [["pointerdown", pid, kind, *pts[0]]]
+    rows += [["pointermove", pid, kind, *pt] for pt in pts[1:]]
+    return [*rows, ["pointerup", pid, kind, *pts[-1]]]
+
+
+def tap(page: Page, x: float, y: float) -> None:
+    """A real finger tap at a spot in page units."""
+    page.wait_for_timeout(150)  # no scroll just before, or the tap would only stop it
+    box = page.locator(".page").first.bounding_box()
+    assert box
+    page.touchscreen.tap(box["x"] + x * box["width"] / 1240, box["y"] + y * box["height"] / 1754)
+
+
+def click_at(page: Page, x: float, y: float) -> tuple[float, float]:
+    box = page.locator(".page").first.bounding_box()
+    assert box
+    return box["x"] + x * box["width"] / 1240, box["y"] + y * box["height"] / 1754
+
+
+# -- fingers ------------------------------------------------------------------------------------
+
+
+def test_a_finger_tap_opens_and_closes_a_hint_and_reopening_the_sheet_closes_it(
+    page: Page, app: App, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    expect(label(page)).to_have_count(0)
+    tap(page, 300, 415)
+    expect(label(page)).to_be_visible()
+    tap(page, 300, 415)
+    expect(label(page)).to_have_count(0)
+    tap(page, 300, 415)
+    expect(label(page)).to_be_visible()
+    page.goto("/#/")
+    page.wait_for_selector("li.sheet")
+    ink.open_sheet(sheet)
+    expect(page.get_by_role("button", name="Hint 1")).to_have_attribute("aria-expanded", "false")
+    expect(label(page)).to_have_count(0)
+    assert ink.strokes(sheet) == []
+
+
+def test_several_hints_stay_open_and_a_tap_on_a_label_closes_that_one(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "one"), ([[200, 700, 200, 30]], "two"))
+    ink.open_sheet(sheet)
+    tap(page, 300, 415)
+    tap(page, 300, 715)
+    expect(label(page, "one")).to_be_visible()
+    expect(label(page, "two")).to_be_visible()
+    box = label(page, "one").bounding_box()
+    assert box
+    page.touchscreen.tap(box["x"] + 5, box["y"] + 5)
+    expect(label(page, "one")).to_have_count(0)
+    expect(label(page, "two")).to_be_visible()
+
+
+def test_a_finger_reaches_a_near_hint_and_the_nearest_and_smallest_win(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    place(
+        app,
+        sheet,
+        ([[100, 800, 600, 40]], "sentence"),
+        ([[200, 805, 80, 30]], "word"),
+        ([[100, 880, 600, 30]], "below"),
+        ([[100, 1200, 300, 30], [60, 1240, 200, 30]], "wrapped"),
+    )
+    ink.open_sheet(sheet)
+    k = 1240 / page.locator(".page").first.evaluate("e => e.getBoundingClientRect().width")
+    steps(page, *press("touch", [240, 820]))  # in both: the smaller box
+    expect(page.locator(".hint-text")).to_have_text(["word"])
+    steps(page, *press("touch", [650, 845]))  # between two lines, nearer to the sentence
+    expect(page.locator(".hint-text")).to_have_text(["word", "sentence"])
+    steps(page, *press("touch", [650, 870]))
+    expect(page.locator(".hint-text")).to_have_text(["word", "sentence", "below"])
+    steps(page, *press("touch", [400 + 23 * k, 1215]))  # past the reach of 22 px
+    expect(page.locator(".hint-text")).to_have_count(3)
+    steps(page, *press("touch", [260 + 21 * k, 1260]))  # near the second line of a wrapped one
+    expect(label(page, "wrapped")).to_be_visible()
+
+
+def test_a_slow_press_a_drag_a_cancel_and_a_second_finger_open_nothing(
+    page: Page, sheet: dict[str, Any]
+) -> None:
+    down, up = press("touch", [300, 415])
+    steps(page, down, ["wait", 350], up)
+    steps(page, *press("touch", [300, 415], [300, 445]))
+    steps(page, *press("touch", [300, 415], [300, 445], [300, 415]))  # out and back
+    steps(page, down, ["pointercancel", 3, "touch", 300, 415], up)
+    steps(page, down, ["touches", 1], ["touches", 2], up)  # another finger lands during it
+    second = press("touch", [300, 415], pid=4)
+    steps(page, second[0], ["touches", 2], second[1])  # it is the second finger itself
+    expect(label(page)).to_have_count(0)
+    steps(page, down, ["touches", 1], up)
+    expect(label(page)).to_be_visible()
+
+
+@pytest.mark.parametrize("guard", ["on", "off"])
+def test_a_finger_while_the_pen_is_busy_opens_nothing(
+    page: Page, app: App, ink: Ink, guard: str
+) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "the cup"))
+    ink.open_sheet(sheet)
+    if guard == "off":
+        page.get_by_role("button", name="Debug", exact=True).click()
+        page.get_by_role("button", name="Palm guard on").first.click()
+    palm = press("touch", [300, 415])
+    pen = press("pen", FAR, [840, 1200], pid=5)
+    steps(page, *pen[:-1], *palm, pen[-1])  # the pen is down
+    steps(page, *palm)  # it has just lifted
+    page.wait_for_timeout(650)
+    steps(page, palm[0], *pen, palm[1])  # it wrote while the palm lay there
+    expect(label(page)).to_have_count(0)
+    page.wait_for_timeout(650)
+    steps(page, *palm)
+    expect(label(page)).to_be_visible()
+
+
+def test_a_tap_that_stops_a_scroll_opens_nothing(page: Page, sheet: dict[str, Any]) -> None:
+    page.evaluate(
+        "() => new Promise((r) => {"
+        " addEventListener('scroll', r, { once: true }); scrollTo(0, 60); })"
+    )
+    steps(page, *press("touch", [300, 415]))
+    expect(label(page)).to_have_count(0)
+    page.wait_for_timeout(150)
+    steps(page, *press("touch", [300, 415]))
+    expect(label(page)).to_be_visible()
+
+
+# -- the Pencil ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_the_pencil_writes_over_a_hint_and_never_toggles_it(
+    page: Page, ink: Ink, sheet: dict[str, Any], opened: bool
+) -> None:
+    if opened:
+        tap(page, 300, 415)
+        expect(label(page)).to_be_visible()
+    ink.draw([[210, 385], [300, 390], [390, 420]])
+    ink.draw([[300, 415]])  # a dot on the word
+    ink.wait_strokes(sheet, 2)
+    assert len(ink.strokes(sheet)[0]["points"]) == 3
+    expect(label(page)).to_have_count(1 if opened else 0)
+    page.get_by_role("button", name="Eraser").click()
+    ink.draw([[300, 415]])
+    ink.wait_strokes(sheet, 1)
+    expect(label(page)).to_have_count(1 if opened else 0)
+
+
+def test_the_ink_is_above_the_label_and_hints_take_no_pointer(
+    page: Page, sheet: dict[str, Any]
+) -> None:
+    tap(page, 300, 415)
+    box = label(page).bounding_box()
+    assert box
+    on_top = "([x, y]) => document.elementsFromPoint(x, y)[0].tagName"
+    assert page.evaluate(on_top, [box["x"] + 5, box["y"] + 5]) == "CANVAS"
+    order = """() => {
+      const [hints, canvas] = ['.hints', '.page canvas'].map((q) => document.querySelector(q));
+      const z = [hints, canvas].map((e) => getComputedStyle(e).zIndex);
+      return [z, Boolean(hints.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING)];
+    }"""
+    assert page.evaluate(order) == [["auto", "auto"], True]
+
+
+# -- the mouse ----------------------------------------------------------------------------------
+
+
+def test_a_mouse_click_toggles_and_leaves_no_stroke_draw_message_or_undo_step(
+    page: Page, app: App, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    sent: list[str] = []
+    page.on("websocket", lambda ws: ws.on("framesent", lambda data: sent.append(str(data))))
+    page.reload()
+    page.wait_for_selector(".page[data-ink='loaded'] canvas")
+    ink.wait_for(lambda: ink.status() == "saved")
+    x, y = click_at(page, 300, 415)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 4, y + 3)
+    page.wait_for_timeout(100)  # a frame would have sent the live draw message
+    page.mouse.up()
+    expect(label(page)).to_be_visible()
+    page.mouse.click(x, y)
+    expect(label(page)).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert [m for m in sent if '"draw"' in m or '"add"' in m] == []
+    assert ink.strokes(sheet) == []
+    expect(page.get_by_role("button", name="Undo")).to_be_disabled()
+
+
+def test_a_mouse_drag_from_a_hint_draws_the_whole_stroke(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    ink.draw([[300, 415], [303, 415], [306, 415], [500, 415], [600, 500]], "mouse")
+    ink.wait_strokes(sheet, 1)
+    assert [p[:2] for p in ink.strokes(sheet)[0]["points"]] == [
+        pytest.approx(at, abs=1)
+        for at in ([300, 415], [303, 415], [306, 415], [500, 415], [600, 500])
+    ]
+    expect(label(page)).to_have_count(0)
+    page.get_by_role("button", name="Undo").click()
+    ink.wait_strokes(sheet, 0)
+
+
+def test_a_finger_during_a_mouse_press_on_a_hint_never_loses_the_stroke(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    down, *rest = press("mouse", [300, 415], [500, 415], [600, 500], pid=1)
+    steps(page, down, *press("touch", FAR), *rest)
+    ink.wait_strokes(sheet, 1)
+    assert len(ink.strokes(sheet)[0]["points"]) == 3
+
+
+def test_a_mouse_beside_a_hint_draws_a_dot_and_the_eraser_only_erases(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    ink.draw([[410, 415]], "mouse")  # within a finger's reach, not in the box
+    ink.wait_strokes(sheet, 1)
+    ink.draw([[390, 415], [410, 415]], "pen")
+    ink.wait_strokes(sheet, 2)
+    page.get_by_role("button", name="Eraser").click()
+    ink.draw([[398, 415]], "mouse")  # on the word, over both strokes
+    ink.wait_strokes(sheet, 0)
+    expect(label(page)).to_have_count(0)
+
+
+# -- Text mode ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["touch", "mouse"])
+def test_in_text_mode_a_tap_on_a_hint_toggles_and_one_beside_it_types(
+    page: Page, ink: Ink, sheet: dict[str, Any], kind: str
+) -> None:
+    page.get_by_role("button", name="Text", exact=True).click()
+    field = page.get_by_label("Typed answer")
+    steps(page, *press(kind, FAR))
+    field.wait_for(state="visible")
+    page.keyboard.type("meine Antwort")
+    steps(page, *press(kind, [300, 415]))
+    expect(label(page)).to_be_visible()
+    expect(field).to_have_count(0)  # the open answer was committed
+    ink.wait_strokes(sheet, 1)
+    steps(page, *press(kind, [410, 415]))  # the answer line right beside the word
+    field.wait_for(state="visible")
+    page.keyboard.type("Tasse")
+    page.keyboard.press("Enter")
+    ink.wait_strokes(sheet, 2)
+    expect(label(page)).to_be_visible()
+
+
+def test_in_text_mode_a_refused_tap_on_a_hint_types_nothing_and_the_pencil_types(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    page.get_by_role("button", name="Text", exact=True).click()
+    field = page.get_by_label("Typed answer")
+    down, up = press("touch", [300, 415])
+    steps(page, down, ["touches", 2], up)
+    expect(field).to_have_count(0)
+    expect(label(page)).to_have_count(0)
+    steps(page, *press("pen", [300, 415]))
+    field.wait_for(state="visible")
+    expect(label(page)).to_have_count(0)
+
+
+def test_in_text_mode_a_typed_answer_on_a_hint_is_edited_and_a_label_over_it_closes_first(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "the cup"), ([[200, 445, 200, 30]], "lower"))
+    ink.open_sheet(sheet)
+    page.get_by_role("button", name="Text", exact=True).click()
+    field = page.get_by_label("Typed answer")
+    steps(page, *press("pen", [210, 425]))
+    field.wait_for(state="visible")
+    page.keyboard.type("Tasse")
+    page.keyboard.press("Enter")
+    ink.wait_strokes(sheet, 1)
+    steps(page, *press("mouse", [230, 415]))
+    expect(field).to_have_value("Tasse")
+    page.keyboard.press("Escape")
+    steps(page, *press("mouse", [390, 465]))  # opens the lower hint, its label over the answer
+    expect(label(page, "lower")).to_be_visible()
+    steps(page, *press("mouse", [230, 425]))
+    expect(label(page, "lower")).to_have_count(0)
+    expect(field).to_have_count(0)
+
+
+# -- display ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("width", [820, 390])
+def test_labels_stay_inside_the_page_at_every_edge(
+    page: Page, app: App, ink: Ink, width: int
+) -> None:
+    long = "a long explanation of this word, " * 8
+    sheet = app.new_sheet()
+    corners = [[0, 0], [1140, 0], [0, 1724], [1140, 1724], [560, 860]]
+    place(
+        app,
+        sheet,
+        *[([[x, y, 100, 30]], long.strip()) for x, y in corners],
+        ([[500, 0, 100, 900], [500, 900, 100, 854]], long.strip()),  # no room above or below
+    )
+    page.set_viewport_size({"width": width, "height": 1180})
+    ink.open_sheet(sheet)
+    for n in range(6):
+        page.get_by_role("button", name=f"Hint {n + 1}", exact=True).press("Enter")
+    page.set_viewport_size({"width": width - 40, "height": 1180})  # they follow a resize
+    page.wait_for_timeout(200)
+    inside = """() => {
+      const p = document.querySelector('.page').getBoundingClientRect();
+      return [...document.querySelectorAll('.hint-text')].map((l) => {
+        const r = l.getBoundingClientRect();
+        return [r.left >= p.left - 0.5 && r.right <= p.right + 0.5 && r.top >= p.top - 0.5
+          && r.bottom <= p.bottom + 0.5, r.width <= p.width * 0.6 + 1,
+          parseFloat(getComputedStyle(l).fontSize) >= 13];
+      });
+    }"""
+    assert page.evaluate(inside) == [[True, True, True]] * 6
+
+
+def test_the_label_hangs_above_the_first_box_and_shows_text_as_text(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD, [100, 440, 90, 30]], "<b>কাপ</b>\nzwei"), ([[600, 5, 90, 30]], "top"))
+    ink.open_sheet(sheet)
+    tap(page, 300, 415)
+    tap(page, 640, 20)
+    expect(label(page, "zwei")).to_have_text("<b>কাপ</b>\nzwei")
+    x, y = click_at(page, 200, 400)
+    box, top = label(page, "zwei").bounding_box(), label(page, "top").bounding_box()
+    assert box
+    assert top
+    assert box["x"] == pytest.approx(x, abs=1)
+    assert -4 <= box["y"] + box["height"] - y <= 0  # just above the words
+    assert top["y"] >= click_at(page, 0, 35)[1]  # no room above: below the words
+
+
+def test_a_closed_hint_covers_no_print(page: Page, sheet: dict[str, Any]) -> None:
+    style = page.get_by_role("button", name="Hint 1").evaluate(
+        "b => { const c = getComputedStyle(b); return [c.backgroundColor, c.borderTopWidth, "
+        "c.boxShadow, c.borderBottomStyle, b.getBoundingClientRect().height]; }"
+    )
+    assert style[:4] == ["rgba(0, 0, 0, 0)", "0px", "none", "dotted"]
+    assert style[4] < 30  # the word's own size, not the 44 px of other buttons
+
+
+def test_the_keyboard_and_a_screen_reader_reach_a_hint(page: Page, sheet: dict[str, Any]) -> None:
+    button = page.get_by_role("button", name="Hint 1")
+    expect(button).to_have_attribute("aria-expanded", "false")
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(button).to_have_accessible_description("the cup")
+    page.keyboard.press("Space")
+    expect(button).to_have_attribute("aria-expanded", "false")
+    expect(label(page)).to_have_count(0)
+
+
+def test_axe_finds_no_serious_violations_with_a_hint_open(
+    page: Page, sheet: dict[str, Any]
+) -> None:
+    page.get_by_role("button", name="Hint 1").press("Enter")
+    page.add_script_tag(path=str(AXE))
+    result = page.evaluate("axe.run().then(r => r.violations)")
+    bad = [v for v in result if v["impact"] in ("serious", "critical")]
+    assert bad == [], json.dumps(bad, indent=1)[:2000]
+
+
+def test_the_page_picture_has_no_trace_of_an_open_hint(
+    page: Page, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    tap(page, 300, 415)
+    expect(label(page)).to_be_visible()
+    ink.draw([[800, 1200], [900, 1200]])
+    ink.wait_strokes(sheet, 1)
+    drawn = ink.pixels(ink.fresh_png(sheet), "nonwhite")
+    plain = ink.app.new_sheet()
+    ink.open_sheet(plain)
+    ink.draw([[800, 1200], [900, 1200]])
+    ink.wait_strokes(plain, 1)
+    assert drawn == ink.pixels(ink.fresh_png(plain), "nonwhite") > 0
+
+
+# -- panels ------------------------------------------------------------------------------------
+
+
+def test_a_panel_over_a_hint_keeps_its_taps(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "the cup"))
+    camera = {"id": "c" * 12, "page": sheet["pages"][0]["id"], "x": 190, "y": 380}
+    path = app.data / "sheets" / sheet["id"] / "cameras.json"
+    path.write_text(json.dumps({"items": [camera]}))
+    ink.open_sheet(sheet)
+    tap(page, 300, 415)
+    page.wait_for_timeout(200)
+    expect(label(page)).to_have_count(0)
