@@ -383,6 +383,37 @@ final class InkPadUITests: XCTestCase {
         XCTAssertFalse(web.staticTexts["die Tasse"].exists, "writing over the hint opened it")
     }
 
+    // MARK: sounds (spec #207)
+
+    /// A finger tap on a speaker really starts playback: iOS plays only from a gesture it counts, and the page's tap is
+    /// a pointerup. A refused play() returns the button to "Play sound 1" at once, so the clip must run and end.
+    func testAFingerTapPlaysASoundAndASecondStopsIt() throws {
+        try XCTSkipIf(audioSheet.isEmpty || space.isEmpty, "no space folder (run ios/sim-test.sh)")
+        let s = newSheet("Sound Tap")
+        let folder = "\(space)/sheets/\(s.id)"
+        try FileManager.default.copyItem(atPath: "\(space)/sheets/\(audioSheet)/audio-a00000000001.mp3", toPath: "\(folder)/sound-e00000000001.mp3")
+        let item: [String: Any] = ["id": "e00000000001", "page": s.pages[0], "box": [300, 500, 200, 40]]
+        try JSONSerialization.data(withJSONObject: ["items": [item]]).write(to: URL(fileURLWithPath: "\(folder)/sounds.json"), options: .atomic)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        let play = el(web, "Play sound 1"), stop = el(web, "Stop sound 1")
+        XCTAssertTrue(play.waitForExistence(timeout: 30), "no speaker on the page")
+        // a spot on the screen: the button changes its name while it plays
+        let (at, origin) = (play.frame, web.frame.origin)
+        let spot = web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX - origin.x, dy: at.midY - origin.y))
+        spot.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5), "a finger tap did not start the sound")
+        sleep(3)
+        XCTAssertTrue(stop.exists, "the sound did not keep playing: iOS refused it")
+        spot.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5), "a second tap did not stop the sound")
+        spot.tap() // the slow play, left to end by itself: only a clip that really runs ends
+        XCTAssertTrue(stop.waitForExistence(timeout: 5), "the second play did not start")
+        sleep(12)
+        XCTAssertTrue(stop.exists, "12 s at 0.65 speed ended too early")
+        XCTAssertTrue(play.waitForExistence(timeout: 20), "the clip never ended: it was not playing")
+        XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a tap on a sound drew a stroke")
+    }
+
     // MARK: 7: audio
 
     /// The recorder works in the shell (#118): the first Record press asks iOS for the microphone once (the shell grants
@@ -419,7 +450,7 @@ final class InkPadUITests: XCTestCase {
         let (_, web) = launch("#/sheet/\(audioSheet)")
         let play = el(web, "Play audio")
         XCTAssertTrue(play.waitForExistence(timeout: 30), "no audio bar")
-        let time = web.staticTexts.matching(NSPredicate(format: "label MATCHES '\\\\d+:\\\\d\\\\d / \\\\d+:\\\\d\\\\d'")).firstMatch
+        let time = web.staticTexts.matching(NSPredicate(format: "label MATCHES '\\\\d+:\\\\d\\\\d'")).firstMatch // the position, over the length
         XCTAssertTrue(time.waitForExistence(timeout: 10))
         let before = time.label
         play.tap()
@@ -428,6 +459,20 @@ final class InkPadUITests: XCTestCase {
         XCTAssertNotEqual(time.label, before, "the time did not move")
         el(web, "Pause audio").tap()
         XCTAssertTrue(el(web, "Play audio").waitForExistence(timeout: 10), "Pause did not pause")
+    }
+
+    func testAFingerTapOpensTheSpeedMenuAndPicksOne() throws {
+        try XCTSkipIf(audioSheet.isEmpty, "no audio sheet (run ios/sim-test.sh)")
+        let (app, web) = launch("#/sheet/\(audioSheet)")
+        let speed = el(web, "Playback speed")
+        XCTAssertTrue(speed.waitForExistence(timeout: 30), "no speed control")
+        speed.tap()
+        let half = app.buttons["0.5×"].firstMatch
+        XCTAssertTrue(half.waitForExistence(timeout: 10), "the speed menu did not open")
+        half.tap()
+        let picked = NSPredicate(format: "value CONTAINS '0.5'")
+        expectation(for: picked, evaluatedWith: speed)
+        waitForExpectations(timeout: 10)
     }
 
     // MARK: 9: pages and confirm dialogs

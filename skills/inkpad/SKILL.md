@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), let a word or sentence be heard at a tap (sounds), write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
 ---
 
 # Ink Pad (operating it as an agent)
@@ -77,7 +77,7 @@ Folders nest up to 10 levels (agent ADR 0053). Folder names are unique within th
 
 Done when it answers 200 (a create 201) with the changed folder or sheet; `PUT /api/order` answers `{"ok": true}`.
 
-Public sheets (agent ADRs 0034 and 0056): members see them read-only (backgrounds and audio, never the admin's ink or marks) and make their own copies with Copy. A copy keeps `instructions.md` with its page ids mapped, and carries the original's notebook guide as `guide.md` in its sheet folder (a snapshot that wins over the member's own notebook guide), so checking it works like any sheet in that member's space, and it stays when the original goes private. A public folder makes everything below it public; a subfolder can be public alone (members see it at the top of their Public section, never its private parent). A folder copy copies the whole tree as a new top-level folder, called "Name (2)", "(3)" and so on when the name is taken.
+Public sheets (agent ADRs 0034 and 0056): members see them read-only (backgrounds, audio, hints and sounds, never the admin's ink or marks), so a hint that holds an answer is open to every member, and make their own copies with Copy. A copy keeps `instructions.md` with its page ids mapped, and carries the original's notebook guide as `guide.md` in its sheet folder (a snapshot that wins over the member's own notebook guide), so checking it works like any sheet in that member's space, and it stays when the original goes private. A public folder makes everything below it public; a subfolder can be public alone (members see it at the top of their Public section, never its private parent). A folder copy copies the whole tree as a new top-level folder, called "Name (2)", "(3)" and so on when the name is taken.
 
 ## Set up a sheet for Ask Claude
 
@@ -148,7 +148,7 @@ Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages.
 
 ## Add audio to a page (listening practice)
 
-Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 wide and one 44 px row high, plus a label row when labelled) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
+Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 wide and one 44 px row high, plus a label row when labelled; the writer can slow it down to 0.5×, so never make slower copies of a file) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
 
 1. Pick an item id: 12 lowercase hex (`openssl rand -hex 6`).
 2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
@@ -194,16 +194,31 @@ A hint is text hidden behind words of the page: a dotted line under them, opened
 
 Ask Claude writes hints itself on a make or update (agent ADR 0071), unasked, and devices see those at once. For a sheet that must have none, say "no hints" in its `instructions.md` or the notebook's guide. A run that changes hints rewrites `hints.json`: the old file is in `$SPACE/trash/<stamp>-<sheetId>-hints/`.
 
-When the page tests the very thing a hint would tell, write a clue, not the answer, unless the user asked for the answer. A replaced page has a new id and loses its hints: place them again.
+When the page tests the very thing a hint would tell, write a clue, not the answer, unless the user asked for the answer.
+
+## Add sounds to a page (hear a word or a sentence)
+
+A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, the next play is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
+
+1. Measure the words as for a hint, as one box `[x, y, w, h]`; for a sentence that wraps, only its part on the last line. The speaker takes about 25 units beside the box, at its top: right of it, or left of it with `"side": "left"` when print follows right behind the words.
+2. Pick a sound id: 12 lowercase hex (`openssl rand -hex 6`).
+3. Copy the recording (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/sound-<soundId>.mp3` (or `.m4a`). Without a recording, on a server with speech on (`INKPAD_SPEECH`, off by default), skip this step: the server makes it from `say` when the sheet's owner next opens the sheet (reading it as below counts), a second or two each. The words then go to Microsoft, so for anything private use a recording.
+4. Write the whole `$SPACE/sheets/<sheetId>/sounds.json` (carry over the existing items from the file itself: the reply leaves out `say`, `lang` and every sound without a recording), as a `.tmp-` file renamed over `sounds.json`:
+   `{ "items": [ { "id": "<soundId>", "page": "<pageId>", "box": [138, 372, 145, 28], "say": "der Nachbar", "lang": "de", "side": "right" } ] }` (`say` what is spoken, 1 to 300 characters on one line; `lang` `de` or `en`, default `de`; `side` default `right`).
+5. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `sounds` with its `file`. Invalid items and those without a recording are missing there, so compare counts, and with speech on read it again after a few seconds; still missing then, look for `speech` in the server log. Devices see your edit on their next sheet open or reconnect, and clips the server makes at once.
+
+With speech on, Ask Claude writes sounds itself on a make or update (agent ADR 0074), unasked, and devices see those at once. For a sheet that must have none, say "no sounds" in its `instructions.md` or the notebook's guide. A run that replaces a page's background or sounds can drop own recordings: the old `sounds.json` and the dropped recordings are in `$SPACE/trash/<stamp>-<sheetId>-sounds/`; move the recordings back and put their items back into `sounds.json`.
+
+To replace a recording, or change `say`, give the sound a new id; an `.m4a` beside an old `.mp3` is never heard. No sound where hearing the words gives away what the page tests.
 
 ## Update a sheet in place (add, replace, delete pages)
 
 To change some pages of a sheet without losing its id, folder, list place or position, drop an update folder into the inbox instead of re-importing. Full rules: the repo's `docs/data-layout.md` (inbox update folders) and agent ADR 0031.
 
 1. Make a folder `update-<sheetId>-<tag>` (tag: letters, digits, dashes; drops run in name order) holding `update.json` and the files it names (.pdf, .png, .jpg, .jpeg, plain file names, at most 50 MB each). Build it as a dot-folder in `$SPACE/inbox/`, then rename it into place.
-2. `update.json` is `{ "ops": [ ... ] }`, at most 50 ops, applied in order: `{ "op": "add", "after"?: "<pageId>", "file": "n.png", "pdfPage"?: 2 }` (new page with that picture or PDF page, `pdfPage` 1-based and 1 by default, after that page or at the end), `{ "op": "replace", "page": "<pageId>", "file": "n.pdf", "pdfPage"?: 2 }` (new background, new page id; the old page's ink, marks and audio go to the trash), `{ "op": "delete", "page": "<pageId>" }` (the last page stays).
+2. `update.json` is `{ "ops": [ ... ] }`, at most 50 ops, applied in order: `{ "op": "add", "after"?: "<pageId>", "file": "n.png", "pdfPage"?: 2 }` (new page with that picture or PDF page, `pdfPage` 1-based and 1 by default, after that page or at the end), `{ "op": "replace", "page": "<pageId>", "file": "n.pdf", "pdfPage"?: 2 }` (new background, new page id; the old page's ink, marks, audio, recordings, photos and sound clips go to the trash), `{ "op": "delete", "page": "<pageId>" }` (the last page stays).
 3. Within 2 s plus a few seconds the server applies it by itself (no list load needed) and open devices swap only the touched pages. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` shows the new page list. A bad drop changes nothing and lands in `$SPACE/inbox/failed/` as a folder with `reason.txt`.
-4. After a replace, page ids change: a later drop must use the new ids (read them back first), the replaced page's marks vanish until the next check, and `instructions.md` may name old pages, so update it in the same session. An add or delete shifts page numbers too, so update an `instructions.md` that names pages by number after any drop that adds or deletes pages.
+4. After a replace, page ids change: a later drop must use the new ids (read them back first), the replaced page's marks vanish until the next check, its audio, recorders, cameras, hints and sounds are gone until you place them again under the new page id (boxes measured on the new background), and `instructions.md` may name old pages, so update it in the same session. An add or delete shifts page numbers too, so update an `instructions.md` that names pages by number after any drop that adds or deletes pages.
 
 ## Change sheets and pages
 

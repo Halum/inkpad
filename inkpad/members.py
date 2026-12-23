@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from inkpad import transcribe
+from inkpad import speak, transcribe
 from inkpad.agent import Agent, LimitError
 from inkpad.store import (
     MB,
@@ -419,6 +419,9 @@ class Spaces:
         transcribe_command: list[str] | None = None,
         transcribe_model: Path = transcribe.MODEL,
         transcribe_timeout: float = 900.0,
+        speech_command: list[str] | None = None,
+        speech_timeout: float = speak.TIMEOUT,
+        speech_pause: float = speak.PAUSE,
     ) -> None:
         self.root = root.resolve()
         self.limits = limits  # the caps on every space but the admin's (agent ADR 0039)
@@ -426,18 +429,22 @@ class Spaces:
         self.clock = clock  # Ask Claude's Berlin day and the stats; tests move it
         self._asking = threading.Lock()  # one limit check and start at a time
         self._camera_news = threading.Lock()  # one camera message read and sent at a time
+        self._sound_news = threading.Lock()  # and one sounds message
         self.command = command
         self.timeout = timeout
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
-        # (member id, sheet id, recorder, camera or hints message), called with no lock held but
-        # _camera_news (a camera message), so it must only queue; the socket sets it
+        # (member id, sheet id, recorder, camera, hints or sounds message), called with no lock
+        # held but _camera_news or _sound_news, so it must only queue; the socket sets it
         self.recorder_listener: Callable[[str, str, Json], None] | None = None
         self.transcriber = transcribe.Transcriber(
             transcribe_command, model=transcribe_model, timeout=transcribe_timeout
         )
         self.transcriber.listener = self._recorder_changed
+        # None: speech is off, no clip is made and no words leave the server (agent ADR 0073)
+        self.speaker = speak.Speaker(speech_command, timeout=speech_timeout, pause=speech_pause)
+        self.speaker.listener = self._sounds_changed
         self._lock = threading.Lock()
         self._open: dict[str, tuple[Store, Agent]] = {}
         self._members: dict[str, Json] = {}
@@ -545,6 +552,19 @@ class Spaces:
             hints = store.get_sheet(sheet_id)["hints"]
             self._recorder_changed(member_id, sheet_id, {"type": "hints", "hints": hints})
 
+    def _sounds_changed(self, member_id: str, store: Store, sheet_id: str) -> None:
+        """Send the sheet's whole list of sounds that can play. Read and sent under one lock, so
+        an older list never arrives last (spec #207, review B4)."""
+        with self._sound_news, contextlib.suppress(StoreError):  # gone or damaged: no news
+            sounds = store.get_sheet(sheet_id)["sounds"]
+            self._recorder_changed(member_id, sheet_id, {"type": "sounds", "sounds": sounds})
+
+    def _sounds_written(self, member_id: str, store: Store, sheet_id: str) -> None:
+        """After an Ask AI run changed the sheet's sounds: tell its devices, then have the voice
+        make the clips that are missing."""
+        self._sounds_changed(member_id, store, sheet_id)
+        self.speaker.add(member_id, store, sheet_id)
+
     def _resume(self, member_id: str, store: Store) -> None:
         """At start, a transcription a restart cut off runs again once; cut off again, it fails."""
         for sheet_id, recorder_id, recorded, retried in store.transcribing():
@@ -584,16 +604,21 @@ class Spaces:
         return {"sheets": sheets, "order": order, "public": public, "notebook": answered}
 
     def sheet(self, member_id: str, sheet_id: str) -> Json:
-        """The member's own sheet, else the admin's public sheet read-only, else not found."""
+        """The member's own sheet, else the admin's public sheet read-only, else not found. Only
+        the owner's own read queues the sheet for the clips its sounds miss."""
+        store = self.store(member_id)
         try:
-            return dict(self.store(member_id).get_sheet(sheet_id))
+            sheet = dict(store.get_sheet(sheet_id))
         except NotFoundError:
             if (source := self._public_source(member_id)) is None:
                 raise
             return _hidden(lambda: source.public_view(sheet_id))
+        self.speaker.add(member_id, store, sheet_id)
+        return sheet
 
     def file(self, member_id: str, sheet_id: str, name: str) -> Path:
-        """A background or audio file of the member's own sheet, else of a public sheet."""
+        """A background, audio file or sound clip of the member's own sheet, else of a public
+        one."""
         try:
             return self.store(member_id).media_path(sheet_id, name)
         except NotFoundError:
@@ -670,6 +695,7 @@ class Spaces:
         self._stop.set()
         self._watcher.join(timeout=10)
         self.transcriber.close()
+        self.speaker.close()
         with self._lock:
             opened, self._open = list(self._open.values()), {}
         for store, _ in opened:
@@ -705,10 +731,16 @@ class Spaces:
         config.mkdir(mode=0o700, parents=True, exist_ok=True)
         _move_transcripts(store.sheets, config)
         agent = Agent(
-            store, self.command, config=config, timeout=self.timeout, env_file=self.env_file
+            store,
+            self.command,
+            config=config,
+            timeout=self.timeout,
+            env_file=self.env_file,
+            speech=self.speaker.command is not None,
         )
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
         store.hints_listener = lambda sheet: self._hints_changed(member_id, store, sheet)
+        store.sounds_listener = lambda sheet: self._sounds_written(member_id, store, sheet)
         self._open[member_id] = (store, agent)
 
     def _announce(self, member_id: str, sheet: str, state: str, reply: Json | None) -> None:

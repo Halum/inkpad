@@ -37,10 +37,10 @@ The wall's only way out to the network: a proxy the server opens for each Ask Cl
 The small program a walled Ask Claude run starts first: inside the wall it listens on the run's own loopback, hands each connection to the gate and starts Claude pointed at itself. _Avoid_: Tunnel, forwarder
 
 **Public**:
-A sheet or folder of the admin's that every member may open read-only (its backgrounds, audio and hints, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
+A sheet or folder of the admin's that every member may open read-only (its backgrounds, audio, hints and sounds, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
-A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio, hints and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio, hints, sounds and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
 
 ### Writing
 
@@ -95,7 +95,10 @@ A file beside a source in the inbox, named after it, that becomes the new sheet'
 The PDF or image file a sheet's backgrounds were made from. _Avoid_: Worksheet, original, upload
 
 **Audio**:
-A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: sound
+A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: sound (a term of its own)
+
+**Sound**:
+A word or a sentence of a page to hear: an item in the sheet's `sounds.json` (id, page, box around the words, what is said, language, side), placed by the sheet maker or by an Ask AI make or update, with its recording `sound-<id>.mp3` or `.m4a`, recorded by the sheet maker or made once by the server's text-to-speech voice when speech is on, shown as a small speaker at the upper corner of the words once the recording is there. A finger tap or mouse click plays it, another stops it, and the next play is slow; what was played is recorded nowhere. _Avoid_: audio item, clip, pronunciation
 
 **Recorder**:
 A control panel placed on a page for one spoken answer: an item in the sheet's `recorders.json` (id, page, x, y, optional label, default language `de` or `en`), placed by the sheet maker next to its question. A page can hold several. _Avoid_: voice note, dictation

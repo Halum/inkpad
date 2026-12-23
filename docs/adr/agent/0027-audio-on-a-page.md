@@ -1,6 +1,6 @@
 # Audio on a page: files on disk, placed by audio.json, served with ranges
 
-Status: agent decision, awaiting review. Spec: GitHub issues 59 and 61 (61 replaces the footer player and the one-file-per-page rule of 59).
+Status: agent decision, awaiting review. Spec: GitHub issues 59 and 61 (61 replaces the footer player and the one-file-per-page rule of 59). Amended by issue 212: the playback speed, below.
 
 Sajjad lays out study pages around listening tasks, so a page can carry several audio items, each at a spot chosen by whoever sets the sheet up. `data/sheets/<sheetId>/audio.json` is `{ "items": [ { "id": "<12 hex>", "page": "<pageId>", "x", "y", "label"? } ] }`; the item's file is `audio-<id>.mp3` or `.m4a` (lowercase extension, `.mp3` winning) in the sheet folder. `x`, `y` are the top-left of the player in page units (0..1240, 0..1754), `label` is 1 to 60 characters on one line. The setup script writes audio.json as a `.tmp-` file and renames it into place, and drops each audio file in as a dotfile first, then a rename, like marks.json; there is no upload UI and no new write endpoint.
 
@@ -17,3 +17,9 @@ Sajjad lays out study pages around listening tasks, so a page can carry several 
 **Footer player dropped.** A footer row can only sit under a page, not next to the exercise it belongs to, and allows one file per page. Placed bars fix both, and the footer and toolbar stay untouched by audio.
 
 **Input (0005).** The bar is a control: pointerdown, pointermove, pointerup and pointercancel on it stop at the bar, so a Pencil or mouse stroke that starts on it draws nothing, no eraser or scratch-out hit and no Text tap happens, and the page's finger-scroll script ignores it; its buttons take finger taps, and the palm guard skips it like other controls. A Pencil press on the bar is not writing: it sets no pen-down state, opens no palm window and does not commit an open typed answer, and the page's stylus touch blocker skips it so a Pencil tap clicks Play (the footer player of 59 sat outside the page element). Ink drawn elsewhere is untouched. The bar is opaque, so whoever writes audio.json places items in empty space.
+
+## Amendment: playback speed (issue 212)
+
+The bar has a speed control, so a writer can slow a listening track down, as in a video player: 1×, 0.9×, 0.8×, 0.7×, 0.6× and 0.5×, slower only. It is a native `select`, so the device's own menu opens and nothing has to be drawn over the page. The bar keeps its width and height, so it covers nothing new on existing sheets; the room comes from the time, now on two lines, position over length, instead of `m:ss / m:ss`.
+
+The speed belongs to the open sheet, not to a bar: every audio bar shows and uses the same one, leaving the sheet returns to 1×, and nothing is saved. Loading a file resets `playbackRate` to `defaultPlaybackRate`, so both are set. The pitch is kept. Recorder replays and sounds (0072) have their own players and are not affected.

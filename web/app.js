@@ -66,7 +66,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
  * @property {Hint[]} hints this page's hints in file order
  * @property {Hint[]} openHints the open ones, the last opened last (it is on top)
- * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} hintLayer what shows them, null when the page has none
+ * @property {Sound[]} sounds this page's sounds in file order
+ * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} layer what shows the hints and sounds, null when the page has none
  * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
  * @property {(() => void)[]} recorders what lets go of this page's recorder and camera panels (a recording, the microphone, uploads)
  */
@@ -76,12 +77,15 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
  * @property {AudioItem[]} audio the sheet's placed audio items from the sheet reply (agent ADR 0027)
+ * @property {number} speed the playback speed of every audio bar on the sheet, 1 whenever it is opened
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
- * @property {number} news how many camera and hints messages came, so a sheet reply read meanwhile is not taken for newer
+ * @property {number} news how many camera, hints and sounds messages (and rereads) came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
  * @property {HintItem[]} hints the sheet's hints (spec #200)
+ * @property {SoundItem[]} sounds the sheet's sounds that can play (spec #207)
+ * @property {{ id: string, slow: boolean } | null} heard the sound played last: played again, it changes its speed
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -104,7 +108,9 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, page: string, boxes: [number, number, number, number][], text: string }} HintItem */
 /** A hint as its page shows it (spec #200): the label is in the page only while the hint is open. */
 /** @typedef {{ item: HintItem, button: HTMLButtonElement, label: HTMLElement }} Hint */
-/** A finger or mouse press on a page with hints; `hold`: a mouse pen press on a hint, no ink until it has `moved`; `barred`: never a tap. */
+/** @typedef {{ id: string, page: string, box: [number, number, number, number], side: "left" | "right", file: string }} SoundItem */
+/** @typedef {{ item: SoundItem, button: HTMLButtonElement }} Sound */
+/** A finger or mouse press on a page; `hold`: a mouse pen press on a hint or a sound, no ink until it has `moved`; `barred`: never a tap. */
 /** @typedef {{ x: number, y: number, t: number, moved: boolean, hold: boolean, barred: boolean }} Press */
 /** @typedef {{ page: string, y: number }} Position */
 /** @typedef {"de" | "en"} RecorderLang */
@@ -113,7 +119,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, state: RecorderItem["state"], recorded?: string, text?: string, error?: string, seconds?: number }} RecorderMsg */
 /** @typedef {{ id: string, file: string, uploaded: string, w: number, h: number }} PhotoItem */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, photos: PhotoItem[] }} CameraItem */
-/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], cameras?: CameraItem[], hints?: HintItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
+/** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], cameras?: CameraItem[], hints?: HintItem[], sounds?: SoundItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string, public?: boolean, parent?: string }} FolderRow */
 /** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
@@ -501,6 +507,8 @@ const ICONS = {
   stop: ["M7 7h10v10H7z"],
   back: ["M11 7l-5 5 5 5M18 7l-5 5 5 5"],
   forward: ["M13 7l5 5-5 5M6 7l5 5-5 5"],
+  speaker: ["M3 9v6h4l5 5V4L7 9H3z", "M15 8.5a4.5 4.5 0 0 1 0 7M17.5 5.5a8.5 8.5 0 0 1 0 13"],
+  sounding: ["M12 1a11 11 0 1 0 0 22a11 11 0 1 0 0-22z", "M8 8h8v8H8z"],
   record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
   discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
   eraser: ["M8 20l-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20", "M8 20h12", "M9 8.2l6.8 6.8"],
@@ -889,6 +897,7 @@ function icon(name) {
 // ------------------------------------------------------------------ audio player (agent ADR 0027)
 
 const SKIP_SECONDS = 5;
+const SPEEDS = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
 /** @type {HTMLAudioElement | null} the audio element that is playing, so another page's play can pause it */
 let playingAudio = null;
 
@@ -898,14 +907,24 @@ function clock(seconds) {
   return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
 }
 
+/** Show and use the sheet's speed in one audio bar. @param {Session} s @param {Element} bar */
+function useSpeed(s, bar) {
+  const audio = bar.querySelector("audio");
+  const select = bar.querySelector("select");
+  if (!audio || !select) return;
+  select.value = String(s.speed);
+  audio.defaultPlaybackRate = audio.playbackRate = s.speed; // loading resets the one to the other
+}
+
 /**
- * One audio item's bar, placed over its page at (x, y) in page units (agent ADR 0027): an optional label, five small
- * controls and the time. The bar is a control: the page's pointer handlers never see a press that starts on it.
- * @param {PageState} p @param {AudioItem} item
+ * One audio item's bar, placed over its page at (x, y) in page units (agent ADR 0027): an optional label, four small
+ * buttons, the speed and the time. The bar is a control: the page's pointer handlers never see a press that starts on it.
+ * @param {Session} s @param {PageState} p @param {AudioItem} item
  */
-function buildPlayer(p, item) {
+function buildPlayer(s, p, item) {
   const audio = new Audio();
   audio.preload = "metadata";
+  audio.preservesPitch = true;
   audio.src = "/files/" + p.sheetId + "/" + item.file;
   p.audio.push(audio);
   const what = item.label ?? "audio";
@@ -916,13 +935,20 @@ function buildPlayer(p, item) {
   const back = ctl("Back 5 seconds", "back");
   const forward = ctl("Forward 5 seconds", "forward");
   const stop = ctl("Stop", "stop");
-  const time = h("span", { class: "time" }, "0:00 / 0:00");
+  const speed = h("select", { class: "speed", "aria-label": "Playback speed", title: "Playback speed" }, ...SPEEDS.map((n) => h("option", { value: String(n) }, n + "×")));
+  speed.addEventListener("change", () => {
+    s.speed = Number(speed.value);
+    for (const other of s.list.querySelectorAll(".player")) useSpeed(s, other);
+  });
+  const position = h("span", {}, "0:00");
+  const length = h("span", {}, "0:00");
   const refresh = () => {
     const playing = !audio.paused && !audio.ended;
     toggle.setAttribute("aria-label", (playing ? "Pause " : "Play ") + what);
     toggle.title = toggle.getAttribute("aria-label") ?? "";
     toggle.replaceChildren(icon(playing ? "pause" : "play"));
-    time.textContent = clock(audio.currentTime) + " / " + clock(audio.duration);
+    position.textContent = clock(audio.currentTime);
+    length.textContent = clock(audio.duration);
   };
   for (const type of ["timeupdate", "loadedmetadata", "durationchange", "pause", "ended", "emptied"]) audio.addEventListener(type, refresh);
   audio.addEventListener("play", () => {
@@ -946,9 +972,10 @@ function buildPlayer(p, item) {
     audio.currentTime = 0;
     refresh();
   });
-  const bar = h("div", { class: "audio-bar" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Audio", style: "--x:" + item.x + ";--y:" + item.y });
+  const bar = h("div", { class: "audio-bar player" + (item.label ? " labelled" : ""), role: "group", "aria-label": item.label ?? "Audio", style: "--x:" + item.x + ";--y:" + item.y });
   if (item.label) bar.append(h("span", { class: "label" }, item.label)); // textContent, never markup
-  bar.append(h("div", { class: "row" }, toggle, back, forward, stop, time), audio);
+  bar.append(h("div", { class: "row" }, toggle, back, forward, stop, speed, h("span", { class: "time" }, position, length)), audio);
+  useSpeed(s, bar);
   // A press on the bar is for the bar: no stroke, no eraser hit, no text tap, no finger scroll by script.
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) bar.addEventListener(type, (e) => e.stopPropagation());
   return bar;
@@ -956,6 +983,11 @@ function buildPlayer(p, item) {
 
 /** Pause a page's audio and let go of the files (the page is removed, or the sheet is left). @param {PageState} p */
 function dropAudio(p) {
+  if (sounding?.p === p) {
+    stopSound();
+    soundPlayer.removeAttribute("src");
+    soundPlayer.load();
+  }
   for (const audio of p.audio) {
     audio.pause();
     audio.removeAttribute("src");
@@ -966,6 +998,71 @@ function dropAudio(p) {
   for (const drop of p.recorders) drop(); // stops a recording and lets go of the microphone
   p.recorders = [];
 }
+
+// ------------------------------------------------------------------ sounds (spec #207, agent ADR 0072)
+
+const SLOW = 0.65; // the speed of every second play of the same sound, its pitch kept
+/** One element for all sounds, without a file until one is tapped: a page may hold 60. */
+const soundPlayer = new Audio();
+soundPlayer.preservesPitch = true;
+/** @type {{ s: Session, p: PageState, id: string } | null} the sound playing now; a new object for each tap, so what an earlier one still reports is known as old */
+let sounding = null;
+/** Recorder panels using the microphone, from the press on Record until the take is there: no sound plays meanwhile. @type {Set<object>} */
+const microphones = new Set();
+
+/** Show a sound's button at rest or playing. @param {PageState} p @param {string} id */
+function showSound(p, id) {
+  const n = p.sounds.findIndex((sound) => sound.item.id === id);
+  const button = p.sounds[n]?.button;
+  if (!button) return;
+  const playing = sounding?.p === p && sounding.id === id;
+  button.classList.toggle("on", playing);
+  button.setAttribute("aria-label", (playing ? "Stop" : "Play") + " sound " + (n + 1)); // never the words: they may be the answer
+  button.replaceChildren(icon(playing ? "sounding" : "speaker"));
+}
+
+/** @param {boolean} [failed] it was never heard: its next play is at normal speed */
+function stopSound(failed = false) {
+  const was = sounding;
+  if (!was) return;
+  sounding = null;
+  if (failed) was.s.heard = null;
+  soundPlayer.pause();
+  showSound(was.p, was.id);
+}
+
+/**
+ * Play a sound from its start, or stop it while it plays. Nothing may be awaited before play(): iOS lets only the
+ * tap itself start audio.
+ * @param {Session} s @param {PageState} p @param {Sound} sound
+ */
+function toggleSound(s, p, { item }) {
+  if (sounding?.p === p && sounding.id === item.id) {
+    stopSound();
+    return;
+  }
+  if (microphones.size) return;
+  stopSound();
+  if (playingAudio !== soundPlayer) playingAudio?.pause();
+  playingAudio = soundPlayer;
+  const slow = s.heard?.id === item.id && !s.heard.slow;
+  s.heard = { id: item.id, slow };
+  const mine = { s, p, id: item.id };
+  sounding = mine;
+  soundPlayer.src = "/files/" + p.sheetId + "/" + item.file;
+  soundPlayer.defaultPlaybackRate = soundPlayer.playbackRate = slow ? SLOW : 1; // loading resets the one to the other
+  showSound(p, item.id);
+  dlog(`sound ${item.id} ${slow ? "slow" : "normal"}`);
+  soundPlayer.play().catch((err) => {
+    if (sounding !== mine) return; // stopped, or another one plays
+    dlog("sound refused: " + String(err instanceof Error ? err.name : err));
+    stopSound(true);
+  });
+}
+// The end, or a pause from outside (an audio bar, iOS). An event of an earlier clip finds the player running again.
+for (const type of ["pause", "ended", "error"]) soundPlayer.addEventListener(type, () => {
+  if (soundPlayer.paused || soundPlayer.ended || soundPlayer.error) stopSound(soundPlayer.error !== null);
+});
 
 // ------------------------------------------------------------------ recorder panel (spec #113, ticket #117)
 
@@ -1101,19 +1198,26 @@ function buildRecorder(s, p, item) {
     for (const t of stream?.getTracks() ?? []) t.stop();
     stream = null;
   };
+  /** The microphone was refused, or the recorder on it failed. @param {unknown} err */
+  const refused = (err) => {
+    microphones.delete(panel);
+    problem = "The microphone is not available (" + String(err instanceof Error ? err.name : err) + ").";
+    if (!dropped) mode = "idle";
+    render();
+  };
   async function start() {
     if (mode !== "idle") return; // a second press while the microphone is asked
     problem = null;
     mode = "starting";
+    stopSound(); // before the microphone hears it
+    microphones.add(panel);
     render();
     /** @type {MediaStream} */
     let got;
     try {
       got = await navigator.mediaDevices.getUserMedia({ audio: true }); // the browser asks for the microphone here, at the first press
     } catch (err) {
-      problem = "The microphone is not available (" + String(err instanceof Error ? err.name : err) + ").";
-      if (!dropped) mode = "idle";
-      render();
+      refused(err);
       return;
     }
     if (dropped || mode !== "starting") {
@@ -1122,7 +1226,16 @@ function buildRecorder(s, p, item) {
     }
     stream = got;
     const type = recordFormat();
-    const r = new MediaRecorder(got, type ? { mimeType: type } : undefined);
+    /** @type {MediaRecorder} */
+    let r;
+    try {
+      r = new MediaRecorder(got, type ? { mimeType: type } : undefined);
+      r.start(); // its events come later, after the listeners below are there
+    } catch (err) {
+      release();
+      refused(err);
+      return;
+    }
     /** @type {Blob[]} */
     const chunks = [];
     r.addEventListener("dataavailable", (e) => {
@@ -1130,6 +1243,7 @@ function buildRecorder(s, p, item) {
     });
     r.addEventListener("stop", () => {
       release();
+      microphones.delete(panel);
       if (dropped) return;
       take = new Blob(chunks, { type: r.mimeType || type });
       takeUrl = URL.createObjectURL(take);
@@ -1137,7 +1251,6 @@ function buildRecorder(s, p, item) {
       render();
     });
     rec = r;
-    r.start();
     base = 0;
     startedAt = performance.now();
     mode = "recording";
@@ -1226,6 +1339,7 @@ function buildRecorder(s, p, item) {
   s.panels.set(id, render);
   p.recorders.push(() => {
     dropped = true;
+    microphones.delete(panel);
     clearInterval(ticker);
     if (rec && rec.state !== "inactive") rec.stop();
     rec = null;
@@ -1497,10 +1611,17 @@ function onCamera(s, msg) {
 function onHints(s, hints) {
   s.news++;
   s.hints = hints;
-  for (const p of s.pages) renderHints(s, p);
+  for (const p of s.pages) renderLayer(s, p);
 }
 
-/** Read the cameras' photos and the hints again after a socket open: messages sent while this device was away are lost. @param {Session} s */
+/** The sheet's sounds changed, or the server made clips (the socket's sounds message, the full list): as for hints, a page not here yet shows its own when it comes. @param {Session} s @param {SoundItem[]} sounds */
+function onSounds(s, sounds) {
+  s.news++;
+  s.sounds = sounds;
+  for (const p of s.pages) renderLayer(s, p);
+}
+
+/** Read the cameras' photos, the hints and the sounds again after a socket open: messages sent while this device was away are lost. @param {Session} s */
 async function rereadPlaced(s) {
   const before = s.news;
   const reply = /** @type {SheetReply | null} */ (await api("GET", "/api/sheets/" + s.id).catch(() => null)); // the next open tries again
@@ -1508,6 +1629,7 @@ async function rereadPlaced(s) {
   if (s.news !== before) return rereadPlaced(s); // a message came meanwhile: this reply may be the older one
   for (const cam of reply.cameras ?? []) onCamera(s, cam);
   onHints(s, reply.hints ?? []);
+  onSounds(s, reply.sounds ?? []);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2403,12 +2525,12 @@ function textAt(p, pt) {
   return p.strokes.filter(isText).findLast((it) => inTextBox(it, pt));
 }
 
-// ---------------------------------------------------------------------- hints
+// ---------------------------------------------------------------------- hints and sounds on the page
 
-const HINT_REACH = 22; // CSS px: how far beside a hint's words a finger still counts, outside Text mode
+const REACH = 22; // CSS px: how far beside a hint's words or a sound's icon a finger still counts, outside Text mode
 const GLIDE_STOP_MS = 100; // a finger landing this soon after the page scrolled only stops the glide
 
-/** More than one finger was on the screen at some time since the first of them landed: none of them taps a hint. */
+/** More than one finger was on the screen at some time since the first of them landed: none of them taps a hint or a sound. */
 let fingersTogether = false;
 document.addEventListener("touchstart", (e) => {
   const fingers = Array.from(e.touches ?? []).filter((t) => !("touchType" in t) || t.touchType !== "stylus").length;
@@ -2420,14 +2542,14 @@ for (const target of [window, window.visualViewport]) target?.addEventListener("
 
 /** Open a closed hint or close an open one. @param {PageState} p @param {Hint} hint */
 function toggleHint(p, hint) {
-  if (!p.hintLayer) return;
-  const { el, sizes } = p.hintLayer;
+  if (!p.layer) return;
+  const { el, sizes } = p.layer;
   const { item, button, label } = hint;
   const open = !p.openHints.includes(hint);
   if (open) {
     p.openHints.push(hint);
     el.append(label); // last, so on top
-    placeLabel(hint, el);
+    placeLabel(p, hint, el);
     sizes.observe(label);
     button.setAttribute("aria-describedby", label.id);
   } else {
@@ -2441,28 +2563,34 @@ function toggleHint(p, hint) {
 }
 
 /**
- * Put the page's hints from `s.hints` between its background and its ink (agent ADR 0070), closed but for those that
- * were open under the same id. The layer takes no pointer: attachHintTaps reads the taps from the page's own events.
+ * Put the page's hints and sounds from the session between its background and its ink (agent ADRs 0070 and 0072): the
+ * hints closed but for those that were open under the same id, a sound still playing if it is still there. The layer takes no pointer: attachTaps reads the taps from the page's own events.
  * @param {Session} s @param {PageState} p
  */
-function renderHints(s, p) {
+function renderLayer(s, p) {
   const items = s.hints.filter((item) => item.page === p.id);
-  if (!p.el || JSON.stringify(items) === JSON.stringify(p.hints.map((hint) => hint.item))) return;
+  const sounds = s.sounds.filter((item) => item.page === p.id);
+  const shown = [p.hints.map((hint) => hint.item), p.sounds.map((sound) => sound.item)];
+  if (!p.el || JSON.stringify([items, sounds]) === JSON.stringify(shown)) return;
   const open = p.openHints.map((hint) => hint.item.id);
-  const focused = p.hints.find((hint) => hint.button === document.activeElement)?.item.id;
-  p.hintLayer?.sizes.disconnect();
-  p.hintLayer?.el.remove();
-  p.hintLayer = null;
+  const focused = document.activeElement?.id; // a hint and a sound may share an item id, never an element id
+  p.layer?.sizes.disconnect();
+  const old = p.layer?.el;
+  p.layer = null;
   p.hints = [];
   p.openHints = [];
-  if (!items.length) return;
+  p.sounds = [];
+  if (sounding?.p === p && !sounds.some((item) => item.id === sounding?.id)) stopSound();
+  const inside = old?.contains(document.activeElement);
+  old?.remove();
+  if (!items.length && !sounds.length) return;
   const layer = h("div", { class: "hints" });
   // The label's own size follows the page's width and its fonts.
-  const sizes = new ResizeObserver(() => p.openHints.forEach((hint) => placeLabel(hint, layer)));
+  const sizes = new ResizeObserver(() => p.openHints.forEach((hint) => placeLabel(p, hint, layer)));
   sizes.observe(layer);
-  p.hintLayer = { el: layer, sizes };
+  p.layer = { el: layer, sizes };
   p.hints = items.map((item, i) => {
-    const button = h("button", { type: "button", class: "hint", "aria-label": "Hint " + (i + 1), "aria-expanded": "false" });
+    const button = h("button", { type: "button", class: "hint", id: "hint-button-" + item.id, "aria-label": "Hint " + (i + 1), "aria-expanded": "false" });
     const label = h("div", { class: "hint-text", id: "hint-" + item.id });
     label.textContent = item.text;
     const hint = { item, button, label };
@@ -2475,17 +2603,31 @@ function renderHints(s, p) {
     });
     return hint;
   });
+  p.sounds = sounds.map((item) => {
+    const [x, y, w] = item.box;
+    // Its inner edge is 1 unit beside the words and it grows outward, its middle 1 unit under their top edge (app.css).
+    const at = item.side === "left" ? x - 1 : x + w + 1;
+    const button = h("button", { type: "button", class: "sound " + item.side, id: "sound-button-" + item.id, style: `--x:${(at * 100) / W}%;--y:${((y + 1) * 100) / H}%` });
+    const sound = { item, button };
+    button.addEventListener("click", () => toggleSound(s, p, sound)); // only ever the keyboard or a screen reader
+    layer.append(button);
+    return sound;
+  });
+  for (const { item } of p.sounds) showSound(p, item.id);
   if (p.img) p.img.after(layer); // over the background, under the canvas and every panel
   else p.el.prepend(layer);
   for (const id of open) {
     const hint = p.hints.find((other) => other.item.id === id);
     if (hint) toggleHint(p, hint);
   }
-  p.hints.find((hint) => hint.item.id === focused)?.button.focus({ preventScroll: true });
+  if (inside && focused) document.getElementById(focused)?.focus({ preventScroll: true });
 }
 
-/** Just above the hint's first box, else just below its last, always inside the page. @param {Hint} hint @param {HTMLElement} layer */
-function placeLabel({ item: { boxes }, label }, layer) {
+/**
+ * Just above the hint's first box, else just below its last, always inside the page; from there up until it covers no
+ * sound's icon, when the page has such a place off the hint's own words. @param {PageState} p @param {Hint} hint @param {HTMLElement} layer
+ */
+function placeLabel(p, { item: { boxes }, label }, layer) {
   const k = layer.clientWidth / W;
   const [x, y] = boxes[0] ?? [0, 0];
   const [, lastY, , lastH] = boxes[boxes.length - 1] ?? [0, 0, 0, 0];
@@ -2493,16 +2635,31 @@ function placeLabel({ item: { boxes }, label }, layer) {
   const below = (lastY + lastH + 4) * k + 1;
   const lowest = layer.clientHeight - label.offsetHeight;
   const top = above >= 0 ? above : below <= lowest ? below : 0;
-  label.style.left = Math.max(0, Math.min(x * k, layer.clientWidth - label.offsetWidth)) + "px";
-  label.style.top = Math.max(0, Math.min(top, lowest)) + "px";
+  const left = Math.max(0, Math.min(x * k, layer.clientWidth - label.offsetWidth));
+  const start = Math.max(0, Math.min(top, lowest));
+  let clear = start;
+  const icons = p.sounds.map(({ button: b }) => b).filter((b) => b.offsetLeft < left + label.offsetWidth && b.offsetLeft + b.offsetWidth > left);
+  for (const b of icons.sort((one, two) => two.offsetTop - one.offsetTop)) { // from the lowest up
+    if (b.offsetTop < clear + label.offsetHeight && b.offsetTop + b.offsetHeight > clear) clear = b.offsetTop - label.offsetHeight - 1;
+  }
+  label.style.left = left + "px";
+  const onWords = boxes.some(([bx, by, bw, bh]) => bx * k < left + label.offsetWidth && (bx + bw) * k > left && by * k < clear + label.offsetHeight && (by + bh) * k > clear);
+  label.style.top = (clear < 0 || onWords ? start : clear) + "px";
 }
 
 /**
- * The hint a tap at a client position is for: an open label first, then (unless a typed answer lies there in Text
- * mode) the smallest box around it, then, for a finger outside Text mode, the nearest box within reach.
- * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {number} x @param {number} y @param {boolean} finger @returns {Hint | null}
+ * What a tap at a client position is for: a sound's icon first, then an open label, then (unless a typed answer lies
+ * there in Text mode) the smallest hint box around it, then, for a finger outside Text mode, the nearest icon or box
+ * within reach.
+ * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {number} x @param {number} y @param {boolean} finger @returns {Hint | Sound | null}
  */
-function hintAt(s, p, el, x, y, finger) {
+function targetAt(s, p, el, x, y, finger) {
+  const icons = p.sounds.map((sound) => {
+    const r = sound.button.getBoundingClientRect();
+    return { sound, away: Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)), middle: Math.hypot((r.left + r.right) / 2 - x, (r.top + r.bottom) / 2 - y) };
+  }).sort((a, b) => a.away - b.away || a.middle - b.middle);
+  const icon = icons[0];
+  if (icon?.away === 0) return icon.sound;
   const onLabel = p.openHints.findLast(({ label }) => {
     const r = label.getBoundingClientRect();
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -2513,7 +2670,7 @@ function hintAt(s, p, el, x, y, finger) {
   const k = el.getBoundingClientRect().width / W;
   /** @type {Hint | null} */
   let best = null;
-  let bestAway = finger && s.tool !== "text" ? HINT_REACH : 0;
+  let bestAway = finger && s.tool !== "text" ? REACH : 0;
   let bestArea = Infinity;
   for (const hint of p.hints) {
     for (const [bx, by, w, hh] of hint.item.boxes) {
@@ -2525,15 +2682,16 @@ function hintAt(s, p, el, x, y, finger) {
       bestArea = area;
     }
   }
+  if (icon && (best ? icon.away < bestAway : icon.away <= bestAway)) return icon.sound;
   return best;
 }
 
 /**
- * A finger tap or a mouse click toggles a hint; the Pencil never does. A mouse press on a hint with a pen is only
+ * A finger tap or a mouse click toggles a hint or a sound; the Pencil never does. A mouse press on one with a pen is only
  * told apart from a stroke here (`hold` and `moved`): attachDrawing draws it.
  * @param {Session} s @param {PageState} p @param {HTMLElement} el
  */
-function attachHintTaps(s, p, el) {
+function attachTaps(s, p, el) {
   const far = (/** @type {Press} */ press, /** @type {PointerEvent} */ e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX;
   el.addEventListener("pointerdown", (e) => {
     p.presses.delete(e.pointerId); // one whose end never came
@@ -2541,7 +2699,7 @@ function attachHintTaps(s, p, el) {
     const finger = e.pointerType === "touch";
     p.presses.set(e.pointerId, {
       x: e.clientX, y: e.clientY, t: e.timeStamp, moved: false,
-      hold: !finger && s.tool !== "eraser" && s.tool !== "text" && hintAt(s, p, el, e.clientX, e.clientY, false) !== null,
+      hold: !finger && s.tool !== "eraser" && s.tool !== "text" && targetAt(s, p, el, e.clientX, e.clientY, false) !== null,
       barred: finger && (penBusy() || performance.now() - scrolledAt < GLIDE_STOP_MS),
     });
   });
@@ -2559,15 +2717,16 @@ function attachHintTaps(s, p, el) {
     if (far(press, e)) press.moved = true;
     const finger = e.pointerType === "touch";
     if (!finger && s.tool === "eraser") return;
-    // A mouse press on a hint was judged where it began; a finger, like the Text tool's, where it lifts.
-    const hint = finger ? hintAt(s, p, el, e.clientX, e.clientY, true) : hintAt(s, p, el, press.x, press.y, false);
-    if (!hint) return;
-    prevent(e, "pointerup (hint)"); // also when it is refused as a tap: the Text tool never types on a hint's words
+    // A mouse press was judged where it began; a finger, like the Text tool's, where it lifts.
+    const target = finger ? targetAt(s, p, el, e.clientX, e.clientY, true) : targetAt(s, p, el, press.x, press.y, false);
+    if (!target) return;
+    prevent(e, "pointerup (hint or sound)"); // also when it is refused as a tap: the Text tool never types there
     if (press.moved || (finger && (e.timeStamp - press.t > TAP_MS || press.barred || penBusy() || fingersTogether))) {
-      dlog("hint tap rejected");
+      dlog("hint or sound tap rejected");
       return;
     }
-    toggleHint(p, hint);
+    if ("label" in target) toggleHint(p, target);
+    else toggleSound(s, p, target);
   });
 }
 
@@ -2586,7 +2745,7 @@ function attachDrawing(s, p, el) {
   el.addEventListener("pointerup", (e) => {
     const t = tap;
     tap = null;
-    if (!t || t.id !== e.pointerId || s.tool !== "text" || e.defaultPrevented) return; // prevented: it was on a hint
+    if (!t || t.id !== e.pointerId || s.tool !== "text" || e.defaultPrevented) return; // prevented: it was on a hint or a sound
     if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_PX || (e.pointerType === "touch" && e.timeStamp - t.t > TAP_MS)) {
       dlog("text tap rejected: moved too far or took too long");
       return;
@@ -2603,7 +2762,7 @@ function attachDrawing(s, p, el) {
   });
 
   /**
-   * held: a mouse press on a hint, a click so far. Its stroke collects points but is on no list, canvas or socket
+   * held: a mouse press on a hint or a sound, a click so far. Its stroke collects points but is on no list, canvas or socket
    * until the press has moved (agent ADR 0070).
    * @type {{ id: number, stroke: Stroke | null, held: Press | null } | null}
    */
@@ -2813,7 +2972,7 @@ function attachDrawing(s, p, el) {
     release();
     const { stroke, held } = active;
     if (held) {
-      active = null; // a click on the hint: nothing was drawn or sent
+      active = null; // a click: nothing was drawn or sent
       return;
     }
     dlog(`${stroke ? "stroke" : "erase"} end id=${stroke?.id ?? "-"} moves=${moves} ignoredMoves=${ignoredMoves} coalesced=${coalesced}`);
@@ -2926,9 +3085,9 @@ function addPageEl(s, p, list, prev) {
   if (p.loaded) el.dataset.ink = "loaded";
   if (s.readOnly) {
     p.el = el;
-    renderHints(s, p);
-    attachHintTaps(s, p, el);
-    for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
+    renderLayer(s, p);
+    attachTaps(s, p, el);
+    for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(s, p, item));
     for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
     for (const item of s.cameras) if (item.page === p.id) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
     list.append(h("div", { class: "slot" }, el));
@@ -2944,9 +3103,9 @@ function addPageEl(s, p, list, prev) {
   actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
-  renderHints(s, p);
-  attachHintTaps(s, p, el); // also without hints, they may come live; before attachDrawing: its listeners decide first whether a press is a tap on a hint
-  for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
+  renderLayer(s, p);
+  attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
+  for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(s, p, item));
   for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
   for (const item of s.cameras) if (item.page === p.id) el.append(buildCamera(s, p, item));
   p.caption = caption;
@@ -3056,7 +3215,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [], hints: [], openHints: [], hintLayer: null, presses: new Map(),
+    audio: [], recorders: [], hints: [], openHints: [], sounds: [], layer: null, presses: new Map(),
   };
 }
 
@@ -3261,7 +3420,7 @@ function liveSocket(s) {
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown, sounds?: unknown }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -3310,6 +3469,8 @@ function liveSocket(s) {
       onCamera(s, /** @type {{ id: string, photos: PhotoItem[] }} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "hints" && Array.isArray(msg.hints)) {
       onHints(s, /** @type {HintItem[]} */ (msg.hints));
+    } else if (msg.type === "sounds" && Array.isArray(msg.sounds)) {
+      onSounds(s, /** @type {SoundItem[]} */ (msg.sounds));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
@@ -3381,7 +3542,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], news: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], speed: 1, recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], sounds: data.sounds ?? [], heard: null, news: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };
