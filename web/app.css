@@ -129,6 +129,8 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 .hidden { display: none !important; }
 /* Debug log (agent ADR 0026): a corner panel that never takes pointer events except on its buttons. */
 button.icon { width: var(--touch); padding: 0; }
+/* A press lands on the button, never on its icon: an icon swapped between down and up would take the click with it. */
+button svg { pointer-events: none; }
 button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #debug, #debug-bar { position: fixed; left: calc(var(--s2) + var(--sal)); bottom: calc(var(--s2) + var(--sab) + var(--reply-h, 0px)); z-index: 20; max-width: min(92vw, 640px); padding: var(--s2); border-radius: var(--radius); background: rgba(236, 239, 243, .86); color: var(--text); pointer-events: none; }
 #debug pre { margin: 0 0 var(--s2); min-height: calc(15 * 1.35em); font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: hidden; }

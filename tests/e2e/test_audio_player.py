@@ -338,6 +338,26 @@ def test_a_pencil_press_on_the_bar_keeps_the_typed_answer_open(
     expect(typed).to_be_visible()
 
 
+def test_a_press_held_while_the_time_moves_on_still_counts(page: Page, app: App, ink: Ink) -> None:
+    _open(page, app, ink, [(A, 0, 100, 200, None)])
+    toggle = _bar(page).get_by_role("button", name="Play audio")
+    toggle.click()
+    page.wait_for_function(f"() => {AUDIO}[0].currentTime > 0")
+    box = _bar(page).get_by_role("button", name="Pause audio").bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.evaluate(  # the bar is refreshed while the button is held
+        f"""() => new Promise((done) => {{
+          let left = 2;
+          {AUDIO}[0].addEventListener('timeupdate', () => {{ if (--left === 0) done(); }});
+        }})"""
+    )
+    page.mouse.up()
+    expect(toggle).to_be_visible()
+    assert _paused(page)
+
+
 # -- playback speed (#212) ----------------------------------------------------------------------
 
 
