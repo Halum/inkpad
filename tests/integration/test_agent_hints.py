@@ -66,6 +66,8 @@ def assert_around(box: Box, word: tuple[int, int, int, int]) -> None:
         ("rund und rund", "rund", 0),  # the first occurrence counts
         ("das ist টেবিল hier", "টেবিল", 2),
         ("টেবিল ist der Tisch", "Tisch", 3),
+        ("das ist কি hier", "ক", 2),  # half of a joined letter counts as the whole
+        ("das ist কি hier", "\N{BENGALI VOWEL SIGN I}", 2),
     ],
 )
 def test_a_hint_on_a_text_item_is_boxed_where_the_words_are_drawn(
