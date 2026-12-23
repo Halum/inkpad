@@ -49,7 +49,7 @@ CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
 FILE_RE = re.compile(
-    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|audio-{ID}\.(?:mp3|m4a)"
+    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|(?:audio|sound)-{ID}\.(?:mp3|m4a)"
     rf"|recording-{ID}\.(?:m4a|webm|ogg)|photo-{ID}-{ID}\.jpg)"
 )
 # The two mutating routes that are not JSON (agent ADRs 0041 and 0058): matched before the JSON
@@ -760,7 +760,7 @@ def make_handler(
                 if match is None:
                     raise NotFoundError("not found")
                 target = spaces.file(ctx.member, match["sheet"], match["name"])
-                if target.name.startswith(("audio-", "recording-")):
+                if target.name.startswith(("audio-", "sound-", "recording-")):
                     self._audio(target)
                     return
                 with open_regular(target) as handle:  # never a link, FIFO or socket (ADR 0038)
