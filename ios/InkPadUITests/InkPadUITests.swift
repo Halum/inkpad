@@ -450,7 +450,7 @@ final class InkPadUITests: XCTestCase {
         let (_, web) = launch("#/sheet/\(audioSheet)")
         let play = el(web, "Play audio")
         XCTAssertTrue(play.waitForExistence(timeout: 30), "no audio bar")
-        let time = web.staticTexts.matching(NSPredicate(format: "label MATCHES '\\\\d+:\\\\d\\\\d / \\\\d+:\\\\d\\\\d'")).firstMatch
+        let time = web.staticTexts.matching(NSPredicate(format: "label MATCHES '\\\\d+:\\\\d\\\\d'")).firstMatch // the position, over the length
         XCTAssertTrue(time.waitForExistence(timeout: 10))
         let before = time.label
         play.tap()
@@ -459,6 +459,20 @@ final class InkPadUITests: XCTestCase {
         XCTAssertNotEqual(time.label, before, "the time did not move")
         el(web, "Pause audio").tap()
         XCTAssertTrue(el(web, "Play audio").waitForExistence(timeout: 10), "Pause did not pause")
+    }
+
+    func testAFingerTapOpensTheSpeedMenuAndPicksOne() throws {
+        try XCTSkipIf(audioSheet.isEmpty, "no audio sheet (run ios/sim-test.sh)")
+        let (app, web) = launch("#/sheet/\(audioSheet)")
+        let speed = el(web, "Playback speed")
+        XCTAssertTrue(speed.waitForExistence(timeout: 30), "no speed control")
+        speed.tap()
+        let half = app.buttons["0.5×"].firstMatch
+        XCTAssertTrue(half.waitForExistence(timeout: 10), "the speed menu did not open")
+        half.tap()
+        let picked = NSPredicate(format: "value CONTAINS '0.5'")
+        expectation(for: picked, evaluatedWith: speed)
+        waitForExpectations(timeout: 10)
     }
 
     // MARK: 9: pages and confirm dialogs

@@ -388,6 +388,20 @@ def test_an_open_label_moves_up_off_the_speakers_and_stays_where_no_place_is_fre
     assert stuck["y"] + stuck["height"] == pytest.approx(click_at(page, 0, 200)[1], abs=2)
 
 
+def test_a_label_never_moves_over_its_own_words(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, {"box": [200, 75, 40, 30]})  # its icon lies where the label opens
+    place_hints(app, sheet, ([[200, 20, 200, 30]], "the cup"))  # no room above: below its words
+    ink.open_sheet(sheet)
+    steps(page, *press("touch", [300, 35]))
+    box = label(page).bounding_box()
+    icon = page.locator("button.sound").bounding_box()
+    assert box
+    assert icon
+    assert box["y"] < icon["y"] + icon["height"]  # it covers the icon, moving up would clear it
+    assert box["y"] >= click_at(page, 0, 50)[1]
+
+
 # -- one thing at a time ------------------------------------------------------------------------
 
 
@@ -473,6 +487,31 @@ def test_a_refused_microphone_and_a_sheet_left_while_it_is_asked_free_the_sounds
     ink.open_sheet(mic_sheet)
     tap(page, *ICON)
     expect(on(page)).to_be_visible()
+
+
+@pytest.mark.parametrize("fails", ["constructor", "start"])
+def test_a_media_recorder_that_throws_is_like_a_refused_microphone(
+    page: Page, mic_sheet: dict[str, Any], fails: str
+) -> None:
+    page.evaluate(
+        """(fails) => {
+          const fail = () => { throw new DOMException('no', 'NotSupportedError'); };
+          if (fails === 'start') MediaRecorder.prototype.start = fail;
+          else window.MediaRecorder = class { static isTypeSupported() { return true; }
+            constructor() { fail(); } };
+        }""",
+        fails,
+    )
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Record").click()
+    expect(panel.locator(".transcript")).to_have_text(
+        "The microphone is not available (NotSupportedError)."
+    )
+    expect(panel.get_by_role("button", name="Record")).to_be_visible()
+    live = "window.streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live')"
+    assert page.evaluate(live + ".length") == 0
+    steps(page, *press("touch", ICON))
+    wait_playing(page)  # the sounds are free again
 
 
 def test_leaving_the_sheet_stops_the_sound_and_forgets_the_slow_turn(
