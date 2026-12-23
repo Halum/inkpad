@@ -207,6 +207,8 @@ A sound is a small speaker at the upper corner of words of the page; a finger ta
    `{ "items": [ { "id": "<soundId>", "page": "<pageId>", "box": [138, 372, 145, 28], "say": "der Nachbar", "lang": "de", "side": "right" } ] }` (`say` what is spoken, 1 to 300 characters on one line; `lang` `de` or `en`, default `de`; `side` default `right`).
 5. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `sounds` with its `file`. Invalid items and those without a recording are missing there, so compare counts, and with speech on read it again after a few seconds; still missing then, look for `speech` in the server log. Devices see your edit on their next sheet open or reconnect, and clips the server makes at once.
 
+With speech on, Ask Claude writes sounds itself on a make or update (agent ADR 0074), unasked, and devices see those at once. For a sheet that must have none, say "no sounds" in its `instructions.md` or the notebook's guide. A run that replaces a page's background or sounds can drop own recordings: the old `sounds.json` and the dropped recordings are in `$SPACE/trash/<stamp>-<sheetId>-sounds/`; move the recordings back and put their items back into `sounds.json`.
+
 To replace a recording, or change `say`, give the sound a new id; an `.m4a` beside an old `.mp3` is never heard. A replaced page has a new id and loses its sounds: place them again. No sound where hearing the words gives away what the page tests.
 
 ## Update a sheet in place (add, replace, delete pages)
