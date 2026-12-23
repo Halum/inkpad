@@ -76,6 +76,7 @@ def test_a_hint_at_each_limit_is_kept(app: App, fields: dict[str, Any]) -> None:
         {"boxes": [[True, 2, 30, 40]]},
         {"text": None},
         {"text": " \n "},
+        {"text": "\N{ZERO WIDTH JOINER} \n\N{ZERO WIDTH NON-JOINER}"},
         {"text": "x" * 301},
         {"text": "1\n2\n3\n4\n5\n6\n7\n8"},
         {"text": "a\tb"},
