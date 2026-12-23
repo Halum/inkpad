@@ -5,6 +5,7 @@ Same colours and pressure widths as the page app's canvas; close to the screen, 
 
 import itertools
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -40,12 +41,61 @@ MARKS_RED_NEAR = 60  # a layout colour this close (RGB distance) to the marks re
 HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
 RECOLOR_MIN_BLEND = 0.1  # a pixel this faint (0 white, 1 the from colour) is left alone
 RECOLOR_MAX_OFF = 48  # RGB distance a pixel may lie from the white to from line
+JOINERS = "\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}"
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 
 
 @lru_cache(maxsize=64)
 def _font(size: int, path: Path = FONT) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(path), size)
+
+
+def _runs(text: str) -> list[tuple[str, Path]]:
+    """A line's runs in drawing order, each with the font that draws it (see _text)."""
+    parts = BENGALI_RUN.split(text)  # odd parts are the Bengali runs
+    runs = [(run, BENGALI_FONT if i % 2 else FONT) for i, run in enumerate(parts) if run]
+    if len(runs) > MAX_RUNS:
+        return [(text, FONT)]  # ponytail: DejaVu is the cheapest layout; the text stays in ink.json
+    return runs
+
+
+def _joined(text: str, at: int) -> bool:
+    """Whether the characters around an index are drawn as one letter: a combining mark, a joiner
+    or a Bengali conjunct."""
+    if not 0 < at < len(text):
+        return False
+    before, after = text[at - 1], text[at]
+    return (
+        unicodedata.category(after).startswith("M")
+        or after in JOINERS
+        or before in JOINERS + "\N{BENGALI SIGN VIRAMA}"
+    )
+
+
+def text_extent(
+    text: str, start: int, end: int, xy: tuple[float, float], size: int
+) -> tuple[float, float, float, float]:
+    """Where _text draws text[start:end] (whole letters): left, top (the font's ascent), right,
+    bottom (its descent)."""
+    while _joined(text, start):
+        start -= 1
+    while _joined(text, end):
+        end += 1
+    x, y = xy
+    at = 0
+    spans: list[tuple[float, float, float, float]] = []
+    for run, path in _runs(text):
+        font, a, b = _font(size, path), max(start - at, 0), min(end - at, len(run))
+        width = font.getlength(run)
+        if a < b:
+            # Counted back from the run's end, so kerning with the letter before is in it
+            left = x + width - font.getlength(run[a:])
+            ascent, descent = font.getmetrics()
+            spans.append((left, y - ascent, left + font.getlength(run[a:b]), y + descent))
+        x += width
+        at += len(run)
+    lefts, tops, rights, bottoms = zip(*spans, strict=True)
+    return min(lefts), min(tops), max(rights), max(bottoms)
 
 
 def _text(
@@ -62,12 +112,8 @@ def _text(
     reaches, is drawn whole in DejaVu Sans (its Bengali as boxes in the PNG): one layout, not
     hundreds, on the shared render worker.
     """
-    parts = BENGALI_RUN.split(text)  # odd parts are the Bengali runs
-    runs = [(run, BENGALI_FONT if i % 2 else FONT) for i, run in enumerate(parts) if run]
-    if len(runs) > MAX_RUNS:
-        runs = [(text, FONT)]  # ponytail: DejaVu is the cheapest layout; the text stays in ink.json
     x, y = xy
-    for run, path in runs:
+    for run, path in _runs(text):
         font = _font(size, path)
         pen.text((x, y), run, fill=fill, font=font, anchor="ls")
         x += font.getlength(run)

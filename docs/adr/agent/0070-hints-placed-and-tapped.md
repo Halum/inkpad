@@ -1,6 +1,6 @@
 # Hints: how they are placed, shown and tapped
 
-Status: agent decision, awaiting review. Spec: GitHub issue #200 (its "Review decisions"), ticket #201. Builds on 0005 (the Pencil draws, fingers scroll), 0024 (the Text tool's tap) and 0034 (public sheets and Copy).
+Status: agent decision, awaiting review. Spec: GitHub issue #200 (its "Review decisions"), ticket #201. Amended by 0071: Ask AI writes hints too, and they change live. Builds on 0005 (the Pencil draws, fingers scroll), 0024 (the Text tool's tap) and 0034 (public sheets and Copy).
 
 **A placement file like the others.** `hints.json` sits beside `audio.json`, `recorders.json` and `cameras.json` and goes through the same loader, which now takes the item check and the cap per page as parameters: 60 for hints, 20 for the rest. A hint has boxes instead of a point and a label, so it has its own check. A line break in `text` is `\n` only: a carriage return is a control character and drops the item.
 

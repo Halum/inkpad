@@ -186,11 +186,13 @@ Photos (`photo-<cameraId>-<photoId>.jpg`, upright JPEGs of at most 2400 px with 
 
 A hint is text hidden behind words of the page: a dotted line under them, opened by a finger tap in a small label above. Use it for what the writer should see only when stuck. It covers no print while closed, the Pencil writes over it, and it is not in the page PNG. At most 60 per page.
 
-1. Measure the words on the page's background, scaled to 1240 x 1754: one box `[x, y, w, h]` per line they stand on (1 to 6, each inside the page, `w` and `h` at least 8), from the top of the letters to just under them. The dotted line runs along the bottom edge. Keep the box to the words, not the answer line beside them.
+1. Measure the words on the page's background, scaled to 1240 x 1754: one box `[x, y, w, h]` per line they stand on (1 to 6, each inside the page, `w` and `h` at least 8), from the top of the letters to just under them. The dotted line is drawn 4 units below the box. Keep the box to the words, not the answer line beside them.
 2. Pick a hint id: 12 lowercase hex (`openssl rand -hex 6`).
 3. Write the whole `$SPACE/sheets/<sheetId>/hints.json` (carry over existing hints: the current ones come back from `GET $API/api/sheets/<id>` as `hints`), as a `.tmp-` file renamed over `hints.json`:
    `{ "items": [ { "id": "<hintId>", "page": "<pageId>", "boxes": [[139, 374, 108, 30]], "text": "cup" } ] }` (`text` 1 to 300 characters, at most 6 line breaks, no tabs).
-4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `hints`. Invalid items are dropped one by one (bad id, unknown page, box off the page or too small, bad text, duplicate id), so compare counts. Devices see it on their next sheet open, not live.
+4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `hints`. Invalid items are dropped one by one (bad id, unknown page, box off the page or too small, bad text, duplicate id), so compare counts. Devices see it on their next sheet open or reconnect, not live.
+
+Ask Claude writes hints itself on a make or update (agent ADR 0071), unasked, and devices see those at once. For a sheet that must have none, say "no hints" in its `instructions.md` or the notebook's guide. A run that changes hints rewrites `hints.json`: the old file is in `$SPACE/trash/<stamp>-<sheetId>-hints/`.
 
 When the page tests the very thing a hint would tell, write a clue, not the answer, unless the user asked for the answer. A replaced page has a new id and loses its hints: place them again.
 

@@ -83,7 +83,8 @@ def test_page_deleted_before_its_ink_loads_is_removed(page: Page, app: App, ink:
         app.client.delete(f"/api/sheets/{sheet['id']}/pages/{first}")
         route.fulfill(response=reply)
 
-    page.route(f"**/api/sheets/{sheet['id']}", handler)
+    # Only the first read: the page reads the sheet again when its socket opens (agent ADR 0071).
+    page.route(f"**/api/sheets/{sheet['id']}", handler, times=1)
     page.goto(f"/#/sheet/{sheet['id']}")
     # The pages list sent on join removes it, or its ink GET answering 404; either way it goes.
     expect(page.locator(".page")).to_have_count(1)

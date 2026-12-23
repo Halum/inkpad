@@ -87,7 +87,7 @@ def test_a_refused_changes_file_adds_its_reason_as_the_last_paragraph(
     sheet = agent_app.new_sheet()
     assert _refuse(agent_app, sheet["id"]) == "failed"
     reply = _result(agent_app, sheet["id"])["reply"]
-    why = "changes.json: page is not a page of this sheet"
+    why = "changes.json: op 1: page is not a page of this sheet"
     assert reply == f"I changed the colours.\n\nChanges refused: {why}"
 
 
@@ -95,7 +95,8 @@ def test_a_refusal_is_the_whole_reply_when_the_agent_printed_nothing(agent_app: 
     sheet = agent_app.new_sheet()
     assert _refuse(agent_app, sheet["id"]) == "failed"
     result = _result(agent_app, sheet["id"])
-    assert result["reply"] == "Changes refused: changes.json: page is not a page of this sheet"
+    why = "changes.json: op 1: page is not a page of this sheet"
+    assert result["reply"] == f"Changes refused: {why}"
     assert agent_app.agent
     state, reply = agent_app.agent.status(sheet["id"])
     assert state == "failed"

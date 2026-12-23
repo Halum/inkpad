@@ -66,6 +66,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
  * @property {Hint[]} hints this page's hints in file order
  * @property {Hint[]} openHints the open ones, the last opened last (it is on top)
+ * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} hintLayer what shows them, null when the page has none
  * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
  * @property {(() => void)[]} recorders what lets go of this page's recorder and camera panels (a recording, the microphone, uploads)
  */
@@ -78,7 +79,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
- * @property {number} cameraNews how many camera messages came, so a sheet reply read meanwhile is not taken for newer
+ * @property {number} news how many camera and hints messages came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
  * @property {HintItem[]} hints the sheet's hints (spec #200)
  * @property {PenColor | "eraser" | "text"} tool
@@ -1487,19 +1488,26 @@ function readOnlyRecorder(item) {
 function onCamera(s, msg) {
   const item = s.cameras.find((c) => c.id === msg.id);
   if (!item) return;
-  s.cameraNews++;
+  s.news++;
   item.photos = msg.photos;
   s.cameraPanels.get(msg.id)?.();
 }
 
-/** Read the cameras' photos again after a socket open: messages sent while this device was away are lost. @param {Session} s */
-async function rereadCameras(s) {
-  if (!s.cameras.length) return;
-  const before = s.cameraNews;
+/** Ask AI changed the sheet's hints (the socket's hints message, the full list): a page not here yet shows its own when it comes. @param {Session} s @param {HintItem[]} hints */
+function onHints(s, hints) {
+  s.news++;
+  s.hints = hints;
+  for (const p of s.pages) renderHints(s, p);
+}
+
+/** Read the cameras' photos and the hints again after a socket open: messages sent while this device was away are lost. @param {Session} s */
+async function rereadPlaced(s) {
+  const before = s.news;
   const reply = /** @type {SheetReply | null} */ (await api("GET", "/api/sheets/" + s.id).catch(() => null)); // the next open tries again
   if (!reply || current !== s) return;
-  if (s.cameraNews !== before) return rereadCameras(s); // a message came meanwhile: this reply may be the older one
+  if (s.news !== before) return rereadPlaced(s); // a message came meanwhile: this reply may be the older one
   for (const cam of reply.cameras ?? []) onCamera(s, cam);
+  onHints(s, reply.hints ?? []);
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2410,42 +2418,55 @@ document.addEventListener("touchstart", (e) => {
 let scrolledAt = -Infinity;
 for (const target of [window, window.visualViewport]) target?.addEventListener("scroll", () => { scrolledAt = performance.now(); }, { passive: true });
 
+/** Open a closed hint or close an open one. @param {PageState} p @param {Hint} hint */
+function toggleHint(p, hint) {
+  if (!p.hintLayer) return;
+  const { el, sizes } = p.hintLayer;
+  const { item, button, label } = hint;
+  const open = !p.openHints.includes(hint);
+  if (open) {
+    p.openHints.push(hint);
+    el.append(label); // last, so on top
+    placeLabel(hint, el);
+    sizes.observe(label);
+    button.setAttribute("aria-describedby", label.id);
+  } else {
+    p.openHints = p.openHints.filter((other) => other !== hint);
+    sizes.unobserve(label);
+    label.remove();
+    button.removeAttribute("aria-describedby");
+  }
+  button.setAttribute("aria-expanded", String(open));
+  dlog(`hint ${item.id} ${open ? "opened" : "closed"}`);
+}
+
 /**
- * Put a page's hints between its background and its ink, all closed, and let fingers and the mouse open them
- * (agent ADR 0070). The layer takes no pointer: the taps are read from the page's own events.
- * @param {Session} s @param {PageState} p @param {HTMLElement} el
+ * Put the page's hints from `s.hints` between its background and its ink (agent ADR 0070), closed but for those that
+ * were open under the same id. The layer takes no pointer: attachHintTaps reads the taps from the page's own events.
+ * @param {Session} s @param {PageState} p
  */
-function showHints(s, p, el) {
+function renderHints(s, p) {
   const items = s.hints.filter((item) => item.page === p.id);
+  if (!p.el || JSON.stringify(items) === JSON.stringify(p.hints.map((hint) => hint.item))) return;
+  const open = p.openHints.map((hint) => hint.item.id);
+  const focused = p.hints.find((hint) => hint.button === document.activeElement)?.item.id;
+  p.hintLayer?.sizes.disconnect();
+  p.hintLayer?.el.remove();
+  p.hintLayer = null;
+  p.hints = [];
+  p.openHints = [];
   if (!items.length) return;
   const layer = h("div", { class: "hints" });
   // The label's own size follows the page's width and its fonts.
   const sizes = new ResizeObserver(() => p.openHints.forEach((hint) => placeLabel(hint, layer)));
   sizes.observe(layer);
-  const toggle = (/** @type {Hint} */ hint) => {
-    const { item, button, label } = hint;
-    const open = !p.openHints.includes(hint);
-    if (open) {
-      p.openHints.push(hint);
-      layer.append(label); // last, so on top
-      placeLabel(hint, layer);
-      sizes.observe(label);
-      button.setAttribute("aria-describedby", label.id);
-    } else {
-      p.openHints = p.openHints.filter((other) => other !== hint);
-      sizes.unobserve(label);
-      label.remove();
-      button.removeAttribute("aria-describedby");
-    }
-    button.setAttribute("aria-expanded", String(open));
-    dlog(`hint ${item.id} ${open ? "opened" : "closed"}`);
-  };
+  p.hintLayer = { el: layer, sizes };
   p.hints = items.map((item, i) => {
     const button = h("button", { type: "button", class: "hint", "aria-label": "Hint " + (i + 1), "aria-expanded": "false" });
     const label = h("div", { class: "hint-text", id: "hint-" + item.id });
     label.textContent = item.text;
     const hint = { item, button, label };
-    button.addEventListener("click", () => toggle(hint)); // only ever the keyboard or a screen reader
+    button.addEventListener("click", () => toggleHint(p, hint)); // only ever the keyboard or a screen reader
     item.boxes.forEach(([x, y, w, hh], n) => {
       const line = n ? h("span", { class: "hint" }) : button;
       const bottom = Math.min(H, y + hh + 4); // the dotted line runs just under the words
@@ -2454,8 +2475,13 @@ function showHints(s, p, el) {
     });
     return hint;
   });
-  el.prepend(layer);
-  attachHintTaps(s, p, el, toggle);
+  if (p.img) p.img.after(layer); // over the background, under the canvas and every panel
+  else p.el.prepend(layer);
+  for (const id of open) {
+    const hint = p.hints.find((other) => other.item.id === id);
+    if (hint) toggleHint(p, hint);
+  }
+  p.hints.find((hint) => hint.item.id === focused)?.button.focus({ preventScroll: true });
 }
 
 /** Just above the hint's first box, else just below its last, always inside the page. @param {Hint} hint @param {HTMLElement} layer */
@@ -2505,9 +2531,9 @@ function hintAt(s, p, el, x, y, finger) {
 /**
  * A finger tap or a mouse click toggles a hint; the Pencil never does. A mouse press on a hint with a pen is only
  * told apart from a stroke here (`hold` and `moved`): attachDrawing draws it.
- * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {(hint: Hint) => void} toggle
+ * @param {Session} s @param {PageState} p @param {HTMLElement} el
  */
-function attachHintTaps(s, p, el, toggle) {
+function attachHintTaps(s, p, el) {
   const far = (/** @type {Press} */ press, /** @type {PointerEvent} */ e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX;
   el.addEventListener("pointerdown", (e) => {
     p.presses.delete(e.pointerId); // one whose end never came
@@ -2541,7 +2567,7 @@ function attachHintTaps(s, p, el, toggle) {
       dlog("hint tap rejected");
       return;
     }
-    toggle(hint);
+    toggleHint(p, hint);
   });
 }
 
@@ -2900,7 +2926,8 @@ function addPageEl(s, p, list, prev) {
   if (p.loaded) el.dataset.ink = "loaded";
   if (s.readOnly) {
     p.el = el;
-    showHints(s, p, el);
+    renderHints(s, p);
+    attachHintTaps(s, p, el);
     for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
     for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
     for (const item of s.cameras) if (item.page === p.id) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
@@ -2917,7 +2944,8 @@ function addPageEl(s, p, list, prev) {
   actions.append(ask);
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
-  showHints(s, p, el); // before attachDrawing: its listeners decide first whether a press is a tap on a hint
+  renderHints(s, p);
+  attachHintTaps(s, p, el); // also without hints, they may come live; before attachDrawing: its listeners decide first whether a press is a tap on a hint
   for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(p, item));
   for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
   for (const item of s.cameras) if (item.page === p.id) el.append(buildCamera(s, p, item));
@@ -3028,7 +3056,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [], hints: [], openHints: [], presses: new Map(),
+    audio: [], recorders: [], hints: [], openHints: [], hintLayer: null, presses: new Map(),
   };
 }
 
@@ -3228,12 +3256,12 @@ function liveSocket(s) {
       if (p.canvas) fetchInk(s, p);
       else p.loaded = false; // read again when it is next shown
     }
-    void rereadCameras(s);
+    void rereadPlaced(s);
     const waiting = queueOf(s.id).size;
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -3280,6 +3308,8 @@ function liveSocket(s) {
       onRecorder(s, /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "camera" && typeof msg.id === "string" && Array.isArray(msg.photos)) {
       onCamera(s, /** @type {{ id: string, photos: PhotoItem[] }} */ (/** @type {unknown} */ (msg)));
+    } else if (msg.type === "hints" && Array.isArray(msg.hints)) {
+      onHints(s, /** @type {HintItem[]} */ (msg.hints));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
@@ -3351,7 +3381,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], cameraNews: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], news: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
   };

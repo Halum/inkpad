@@ -261,7 +261,8 @@ class LiveServer:
         self._broadcast(Room(member, sheet_id), self._agent_message(state, reply))
 
     def _recorder_changed(self, member: str, sheet_id: str, message: Json) -> None:
-        """Tell every device of the member on the sheet a recorder's transcript state."""
+        """Tell every device of the member on the sheet a recorder's transcript state, a camera's
+        photos or the sheet's hints."""
         self._broadcast(Room(member, sheet_id), json.dumps(message))
 
     def _broadcast(self, room: Room, text: str) -> None:
