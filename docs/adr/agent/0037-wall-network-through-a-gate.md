@@ -1,6 +1,6 @@
 # A walled run reaches only the Anthropic API, through a gate
 
-Status: agent decision, awaiting review. Amends 0036 (the wall's network).
+Status: agent decision, awaiting review. Amends 0036 (the wall's network). Amended by 0073: with speech on, the server itself sends the words of sounds to Microsoft.
 
 The review of ticket #92 found that the wall of 0036 shared the server's network, so a run that ever gained code execution could reach services on the host and the local networks: the Ink Pad server's own ports, local mail, an IDE server, an abstract X11 socket, the tailnet. Ticket #101 asks that host-local services be kept out of a walled run's reach and names two options: network through pasta or slirp4netns without host loopback, or an HTTPS proxy on a bound unix socket that allows only the Anthropic API. This builds the second. What it keeps out, as the agent's own target: loopback v4 and v6, the tailnet 100.64.0.0/10, the private ranges, link-local and the container's host; the run still reaches Anthropic's API. It needs no root and no new package on the server.
 
