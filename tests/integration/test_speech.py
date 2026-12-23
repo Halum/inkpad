@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -19,6 +20,8 @@ from inkpad import members, speak, speak_run
 from inkpad.store import Limits
 from tests.conftest import FIXTURES, App, Client
 from tests.integration.test_live import _connect
+from tests.integration.test_recorders import REC
+from tests.integration.test_recordings import MP4, sheet_with_recorder
 from tests.integration.test_sounds import SOUND, put_clip, shown, sound, write_sounds
 from tests.integration.test_spaces import _add, _login, _sheet, _space
 
@@ -156,7 +159,9 @@ def test_the_voice_gets_the_words_on_stdin_and_a_bare_environment(
     assert set(call["env"]) - added == {"PATH", "HOME", "LANG"}
 
 
-@pytest.mark.parametrize("say", ["fail geheim", "empty geheim", "garbage geheim", "huge geheim"])
+@pytest.mark.parametrize(
+    "say", ["fail geheim", "silent geheim", "empty geheim", "garbage geheim", "huge geheim"]
+)
 def test_a_failed_clip_is_not_kept_and_the_log_never_holds_the_words(
     start: Callable[..., App], voice: Voice, caplog: pytest.LogCaptureFixture, say: str
 ) -> None:
@@ -198,6 +203,36 @@ def test_a_voice_that_hangs_is_killed_after_the_timeout(
     (call,) = voice.calls(1)
     assert gone(call["pid"])
     wait_for_log(caplog, "timed out")
+
+
+def test_a_wrappers_own_child_is_killed_with_it(
+    start: Callable[..., App], voice: Voice, caplog: pytest.LogCaptureFixture
+) -> None:
+    wrapper = ["sh", "-c", '"$@"; exit $?', "sh", *voice.command]
+    app = start(speech_command=wrapper, speech_timeout=0.5)
+    sid, _ = speaking(app, "hang")
+    open_sheet(app.client, sid)
+    (call,) = voice.calls(1)
+    assert gone(call["pid"])
+    wait_for_log(caplog, "timed out")
+
+
+def test_a_clip_the_disk_does_not_take_is_logged(
+    start: Callable[..., App], voice: Voice, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = start(speech_command=voice.command)
+    sid, _ = speaking(app, "geheim")
+    folder = app.data / "sheets" / sid
+    voice.hold()
+    open_sheet(app.client, sid)
+    voice.calls(1)
+    folder.chmod(0o500)
+    try:
+        voice.release()
+        wait_for_log(caplog, "could not be kept")
+    finally:
+        folder.chmod(0o755)
+    assert "geheim" not in caplog.text
 
 
 def test_the_servers_stop_kills_the_voice(start: Callable[..., App], voice: Voice) -> None:
@@ -271,7 +306,59 @@ def test_three_failures_in_a_row_empty_the_queue_and_the_next_open_fills_it(
     assert len(made(app, sheets[3], 1)) == 1
 
 
-def test_words_the_voice_refuses_hold_no_other_sound_back_and_never_loop(
+@pytest.mark.parametrize("say", ["silent", "empty", "garbage", "huge"])
+def test_words_that_give_no_audio_fail_alone(
+    start: Callable[..., App], voice: Voice, say: str
+) -> None:
+    app = start(speech_command=voice.command)  # a pause would last 60 s
+    voice.hold()
+    sheets = [speaking(app, f"{say} {n}", "gut")[0] for n in range(4)]
+    for sid in sheets:
+        open_sheet(app.client, sid)
+    voice.calls(1)
+    voice.release()
+    for sid in sheets:
+        assert made(app, sid, 1) == [f"sound-{1:012x}.mp3"]
+    time.sleep(ALIVE)
+    assert sorted(voice.said()) == sorted([*(["gut"] * 4), *(f"{say} {n}" for n in range(4))])
+
+
+def test_a_connection_closed_before_any_audio_is_an_outage(
+    start: Callable[..., App], voice: Voice
+) -> None:
+    app = start(speech_command=voice.command)
+    sid, _ = speaking(app, "closed", "gut")
+    open_sheet(app.client, sid)
+    voice.calls(1)
+    time.sleep(ALIVE)
+    assert voice.said() == ["closed"]
+
+
+def test_a_stalled_upload_in_one_space_holds_no_clip_back(
+    start: Callable[..., App], voice: Voice, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = start(speech_command=voice.command)
+    ann = _login(app, _add(app, capsys, "Ann"))
+    hers, page = sheet_with_recorder(app, ann)
+    folder = _space(app, "Ann") / "sheets" / hers
+    (folder / "sounds.json").write_text(json.dumps({"items": [sound(page)]}))
+    sid, _ = speaking(app, "der Hund")
+    head = f"POST /api/sheets/{hers}/recorders/{REC}/recording?lang=de HTTP/1.0\r\n"
+    head += f"Content-Type: audio/mp4\r\nContent-Length: {len(MP4) + 100}\r\n"
+    with socket.create_connection(("127.0.0.1", app.port), timeout=30) as sock:
+        sock.sendall(f"{head}Cookie: {ann.cookie}\r\n\r\n".encode() + MP4)
+        end = time.monotonic() + 10
+        while not list(folder.glob(".tmp-*")):  # the server is reading the body
+            assert time.monotonic() < end
+            time.sleep(0.02)
+        open_sheet(ann, hers)
+        voice.calls(1)
+        open_sheet(app.client, sid)
+        assert len(made(app, sid, 1)) == 1
+        assert (folder / f"sound-{SOUND}.mp3").exists()
+
+
+def test_words_the_service_fails_on_hold_no_other_sound_back_and_never_loop(
     start: Callable[..., App], voice: Voice
 ) -> None:
     app = start(speech_command=voice.command, speech_pause=0.05)
@@ -283,8 +370,9 @@ def test_words_the_voice_refuses_hold_no_other_sound_back_and_never_loop(
     assert len(voice.calls()) == 5
 
 
+@pytest.mark.parametrize("filled", [1_100_000, 1024 * 1024 - 150_000], ids=["full", "nearly"])
 def test_a_full_space_makes_no_clip(
-    start: Callable[..., App], voice: Voice, capsys: pytest.CaptureFixture[str]
+    start: Callable[..., App], voice: Voice, capsys: pytest.CaptureFixture[str], filled: int
 ) -> None:
     app = start(speech_command=voice.command, limits=Limits(space_mb=1))
     ann = _login(app, _add(app, capsys, "Ann"))
@@ -293,7 +381,7 @@ def test_a_full_space_makes_no_clip(
     items = [sound(sheet["pages"][0]["id"])]
     (folder / "sounds.json").write_text(json.dumps({"items": items}))
     filler = folder / "filler"
-    filler.write_bytes(b"x" * 1_100_000)
+    filler.write_bytes(b"x" * filled)
     open_sheet(ann, sheet["id"])
     time.sleep(ALIVE)
     assert voice.calls() == []

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -28,10 +29,12 @@ from inkpad.transcribe import _read
 log = logging.getLogger("inkpad")
 
 CLIP_MAX = 2 * MB
+ROOM = MB // 4  # what a space must have free before a voice is asked: 300 characters take less
 TIMEOUT = 20.0  # seconds one clip may take
 PAUSE = 60.0  # seconds the worker leaves the service alone after a failure
 GIVE_UP = 3  # failures in a row that empty the queue; the next sheet open fills it again
-TRIES = 3  # of one sound while its sheet is queued: words the service refuses never loop
+TRIES = 3  # of one sound while its sheet is queued: words the service fails on never loop
+NO_AUDIO = "NoAudioReceived"  # the service answered, but has nothing to say for these words
 BUNDLE = 1.0  # seconds between two rounds of messages while clips are being made
 STDERR_KEPT = 4000
 KIND = re.compile(rf"^{speak_run.FAILED}([A-Za-z_]+)$", re.ASCII | re.MULTILINE)
@@ -59,6 +62,13 @@ def _is_mp3(data: bytes) -> bool:
     return data[:3] == b"ID3" or (
         len(data) > 1 and data[0] == 0xFF and data[1] >> 5 == 0b111 and data[1] & 0b110 != 0
     )
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the voice with whatever it started; it leads its own process group."""
+    if proc.poll() is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 @dataclass
@@ -106,7 +116,7 @@ class Speaker:
         self._stop.set()
         with self._cond:
             if self._proc:
-                self._proc.kill()
+                _kill(self._proc)
             self._cond.notify_all()
         for thread in self._threads if self.command else ():
             thread.join(timeout=10)
@@ -118,7 +128,10 @@ class Speaker:
             except QuotaError:
                 log.info("speech: no clip for sheet %s, its space is full", job.sheet)
                 again = False
-            except (StoreError, OSError):  # the sheet or its space is gone, or damaged
+            except StoreError:  # the sheet or its space is gone, or damaged
+                again = False
+            except OSError as exc:  # a full disk, say
+                log.error("speech: a clip for sheet %s could not be kept: %s", job.sheet, exc)  # noqa: TRY400
                 again = False
             except Exception:
                 log.exception("speech for sheet %s failed", job.sheet)
@@ -142,15 +155,18 @@ class Speaker:
         missing = [s for s in job.store.unspoken(job.sheet) if job.tries[s["id"]] < TRIES]
         if not missing:
             return False
-        job.store.check_room()
+        job.store.check_room(size=ROOM)
         sound = min(missing, key=lambda s: job.tries[s["id"]])
         job.tries[sound["id"]] += 1
-        clip, why = self._say(sound["say"], sound["lang"])
+        clip, why, outage = self._say(sound["say"], sound["lang"])
         if self._stop.is_set():
             return False
         if clip is None:
             log.error("speech: a clip for sheet %s failed: %s", job.sheet, why)
-            return self._failed()
+            if outage:
+                return self._failed()
+            job.tries[sound["id"]] = TRIES  # only these words: no other sound waits for them
+            return True
         self._failures = 0
         if job.store.save_clip(job.sheet, sound, clip):
             with self._cond:
@@ -169,8 +185,9 @@ class Speaker:
         self._failures = 0
         return False
 
-    def _say(self, words: str, lang: str) -> tuple[bytes | None, str]:
-        """The MP3 of the words, or None and why not, never quoting them."""
+    def _say(self, words: str, lang: str) -> tuple[bytes | None, str, bool]:
+        """The MP3 of the words, or None, why not (never quoting them) and whether the service
+        failed, not just these words."""
         assert self.command  # noqa: S101 - the worker runs only with one
         # Bare: the server's own environment may hold Ask Claude's login token.
         env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ} | {"LANG": "C.UTF-8"}
@@ -181,13 +198,14 @@ class Speaker:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                start_new_session=True,  # a group of its own, for _kill
             )
         except OSError as exc:
-            return None, f"it could not start ({type(exc).__name__})"
+            return None, f"it could not start ({type(exc).__name__})", True
         with self._cond:
             self._proc = proc
             if self._stop.is_set():
-                proc.kill()
+                _kill(proc)
         assert proc.stdin  # noqa: S101 - a pipe
         assert proc.stdout  # noqa: S101 - a pipe
         assert proc.stderr  # noqa: S101 - a pipe
@@ -207,21 +225,22 @@ class Speaker:
             proc.wait(timeout=self.timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            proc.kill()
+            _kill(proc)
             proc.wait()
         for reader in readers:
             reader.join()
         with self._cond:
             self._proc = None
         if timed_out:
-            return None, "timed out"
+            return None, "timed out", True
         if proc.returncode:
-            kind = KIND.search(b"".join(err).decode(errors="replace"))
-            return None, f"exit {proc.returncode}" + (f", {kind[1]}" if kind else "")
+            found = KIND.search(b"".join(err).decode(errors="replace"))
+            kind = found[1] if found else "no reason given"
+            return None, f"exit {proc.returncode}, {kind}", kind != NO_AUDIO
         clip = b"".join(out)
         if len(clip) > CLIP_MAX or not _is_mp3(clip):
-            return None, f"no usable MP3 ({len(clip)} bytes)"
-        return clip, ""
+            return None, f"no usable MP3 ({len(clip)} bytes)", False
+        return clip, "", False
 
     def _tell(self) -> None:
         """Announce sheets with new clips, at most once per BUNDLE seconds. A clip made after a

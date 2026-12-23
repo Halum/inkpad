@@ -72,7 +72,7 @@ The server listens on port 8000 (pages and API) and 8001 (WebSocket) and keeps e
 | `INKPAD_TRANSCRIBE_MODEL` | `models/faster-whisper-small` | the Whisper small model folder recordings are transcribed with (download once, see [docs/deploy.md](docs/deploy.md)) |
 | `INKPAD_TRANSCRIBE_TIMEOUT` | 900 | seconds before a transcription is stopped |
 | `INKPAD_TRANSCRIBE_COMMAND` | faster-whisper inside bubblewrap | the transcriber; the language and the recording's path are appended and it prints `{"text", "seconds"}`; a custom command is not walled |
-| `INKPAD_SPEECH` | empty (off) | `edge` makes the clips of sounds with Microsoft's online voices and sends their words there; needs the `edge-tts` package (see [docs/deploy.md](docs/deploy.md)) |
+| `INKPAD_SPEECH` | empty (off) | `edge` makes the missing recordings of sounds with Microsoft's online voices and sends their words there; needs the `edge-tts` package (see [docs/deploy.md](docs/deploy.md)) |
 | `INKPAD_SPEECH_COMMAND` | empty | another voice, which also switches speech on; the language is appended, the words come on stdin and it prints an MP3 |
 | `INKPAD_MEMBER_SPACE_MB` | 500 | most MB in a member's space, trash included (the admin has no caps) |
 

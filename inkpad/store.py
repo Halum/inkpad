@@ -845,7 +845,9 @@ class Store:
         def asked(s: Sound) -> tuple[str, str, str, str]:
             return s["id"], s["page"], s["say"], s["lang"]
 
-        with self.filling, self._lock:  # never beside a copy that has checked the same room
+        # Not `filling`: an upload holds it while it reads the client's body, and the one worker
+        # that calls this serves every member. Beside one the space may end one clip over its cap.
+        with self._lock:
             if asked(sound) not in map(asked, self._unspoken(sheet_id)):
                 return False
             self._room(size=len(clip))
