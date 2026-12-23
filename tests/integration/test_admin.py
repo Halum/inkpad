@@ -268,6 +268,31 @@ def test_devices_count_each_members_live_logins_the_admin_included(
     assert {row["name"]: row["devices"] for row in rows} == {"Admin": 0, "Ann": 0, "Ben": 0}
 
 
+def test_a_login_keeps_the_device_type_its_page_reports_until_it_ends(
+    start: Callable[..., App],
+) -> None:
+    clock = Clock("2026-06-01T10:00:00+00:00")
+    app = start(clock=clock)
+    ann = _add(app, "Ann")
+    tablet, phone, _silent = (_login(app, ann["key"]) for _ in range(3))
+    assert tablet.post("/api/device", {"device": "iPad"}).status == 200
+    assert phone.post("/api/device", {"device": "Android"}).status == 200
+    assert _stats(app)["Ann"]["deviceTypes"] == {"Android": 1, "iPad": 1, "unknown": 1}
+    sessions = app.root / "sessions.json"
+    before = sessions.stat().st_mtime_ns
+    assert tablet.post("/api/device", {"device": "iPad"}).status == 200
+    assert sessions.stat().st_mtime_ns == before  # the same type again writes nothing
+    refused: list[Any] = [{"device": "Mozilla/5.0"}, {"device": ["iPad"]}, {"device": None}, {}, []]
+    for bad in refused:
+        assert tablet.post("/api/device", bad).status == 400, bad
+    assert app.anon.post("/api/device", {"device": "iPad"}).status == 401
+    clock.set("2026-06-01T12:00:00+00:00")
+    assert tablet.get("/api/sheets").status == 200  # the expiry moves on, the type stays
+    assert phone.post("/api/logout").status == 200
+    assert _stats(app)["Ann"]["deviceTypes"] == {"iPad": 1, "unknown": 1}
+    assert _stats(app)["Ann"]["devices"] == 2
+
+
 def test_the_registry_keeps_only_the_trace_stats(start: Callable[..., App]) -> None:
     clock = Clock("2026-06-01T10:00:00+00:00")
     app = start(agent_command=QUICK, clock=clock)

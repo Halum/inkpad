@@ -46,7 +46,7 @@ cd "$INK" && .venv/bin/python -m inkpad.members replace-key "<name>" # new key, 
 cd "$INK" && .venv/bin/python -m inkpad.members remove "<name>"    # ask first: logs them out, space and Claude folder to data/trash
 ```
 
-The admin can do the same from the Members page in the app, which also shows each member's activity and space size; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `PATCH /api/members/<id>` `{"name": ...}` (rename: only the name changes, agent ADR 0040), `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
+The admin can do the same from the Members page in the app, which also shows each member's activity, logged-in devices by type (iPad, Android, ...; `unknown` until that device next loads the page) and space size; the HTTP routes are `GET /api/members`, `POST /api/members` `{"name": ...}`, `PATCH /api/members/<id>` `{"name": ...}` (rename: only the name changes, agent ADR 0040), `POST /api/members/<id>/key` and `DELETE /api/members/<id>` (admin session only, agent ADR 0035).
 
 Cap on members' spaces (agent ADR 0039): every member but the admin has at most `INKPAD_MEMBER_SPACE_MB` (500) MB in their space, trash included; there is no cap on the number of sheets, folders or pages. Past it, new sheets, copies, folders, pages and Ask Claude answer 413 with the reason, and new ink waits on the device as Not saved. A member whose space is full gets room only when their trash is emptied or the setting is raised: ask the user before removing anything from their trash.
 
