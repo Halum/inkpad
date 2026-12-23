@@ -426,7 +426,7 @@ class Spaces:
         self.pdftoppm, self.pdf_timeout, self.update_scan = pdftoppm, pdf_timeout, update_scan
         # (member id, sheet id, state, reply), called with no lock held; the socket sets it
         self.listener: Callable[[str, str, str, Json | None], None] | None = None
-        # (member id, sheet id, recorder or camera message), called with no lock held but
+        # (member id, sheet id, recorder, camera or hints message), called with no lock held but
         # _camera_news (a camera message), so it must only queue; the socket sets it
         self.recorder_listener: Callable[[str, str, Json], None] | None = None
         self.transcriber = transcribe.Transcriber(
@@ -532,6 +532,13 @@ class Spaces:
             photos = self.store(member_id).camera_photos(sheet_id, camera_id)
             message: Json = {"type": "camera", "id": camera_id, "photos": photos}
             self._recorder_changed(member_id, sheet_id, message)
+
+    def _hints_changed(self, member_id: str, store: Store, sheet_id: str) -> None:
+        """Send the sheet's whole hint list after an Ask AI run changed it. Only a run writes it,
+        one at a time per sheet, so the last message carries the newest list."""
+        with contextlib.suppress(StoreError):  # deleted or damaged meanwhile: no news
+            hints = store.get_sheet(sheet_id)["hints"]
+            self._recorder_changed(member_id, sheet_id, {"type": "hints", "hints": hints})
 
     def _resume(self, member_id: str, store: Store) -> None:
         """At start, a transcription a restart cut off runs again once; cut off again, it fails."""
@@ -696,6 +703,7 @@ class Spaces:
             store, self.command, config=config, timeout=self.timeout, env_file=self.env_file
         )
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
+        store.hints_listener = lambda sheet: self._hints_changed(member_id, store, sheet)
         self._open[member_id] = (store, agent)
 
     def _announce(self, member_id: str, sheet: str, state: str, reply: Json | None) -> None:

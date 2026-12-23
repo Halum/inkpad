@@ -36,6 +36,7 @@ from inkpad.render import (
     fit_background,
     layout_color,
     recolor,
+    text_extent,
 )
 
 log = logging.getLogger("inkpad")
@@ -220,6 +221,7 @@ HINT_BOXES_MAX = 6  # per hint: one box per line of its words
 HINT_BOX_MIN = 8  # page units, the least width and height
 HINT_TEXT_MAX = 300
 HINT_BREAKS_MAX = 6  # line breaks in one hint's text
+HINT_GROUP_MAX = 20  # characters of the name that joins hints of one layout
 AUDIO_LABEL_MAX = 60
 RECORDER_DEFAULT_LANG = "de"
 RECORDING_EXTS = ("m4a", "webm", "ogg")  # one recording per recorder; m4a wins, then webm, ogg
@@ -625,6 +627,8 @@ class Store:
         for folder in (self.sheets, self.trash, self.failed, self.processing):
             folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        # (sheet id) after a changes file changed the sheet's hints, called with no lock held
+        self.hints_listener: Callable[[str], None] | None = None
         self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
         for tmp in list(self.data.rglob(".tmp-*")):
             if tmp.is_dir() and not tmp.is_symlink():
@@ -2161,6 +2165,7 @@ class Store:
 
         The whole file is checked first (shape, limits, page ids of this sheet, the last page
         staying); an invalid file raises InvalidError and changes nothing. Ink is never touched.
+        When the sheet's hints changed, hints_listener is told once the lock is free.
         """
         with self._lock:
             sheet = self._read_sheet(sheet_id)
@@ -2168,19 +2173,65 @@ class Store:
             self._room_for_changes()
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
+            hints = self._plan_hints(sheet, ops)
             drawn = self._draw_changes(sheet, ops)
-            for op, (image, photo) in zip(ops, drawn, strict=True):
+            added: dict[str, str] = {}  # an add_page op's stand-in page id -> the new page's
+            for n, (op, (image, photo)) in enumerate(zip(ops, drawn, strict=True)):
                 match op["op"]:
                     case "add_page":
                         page = self._insert_page(sheet, op.get("after"))
+                        added[_new_page(n)] = page["id"]
                         if image is not None:
                             self._set_background(sheet, page, image, photo=photo)
                     case "set_background" | "draw_on" | "recolor":
                         page = self._find_page(sheet, op["page"])[1]
                         self._set_background(sheet, page, image, photo=photo)
-                    case _:
+                    case "delete_page":
                         self._remove_page(sheet, op["page"])
-            return len(ops)
+            if hints is not None:
+                for hint in hints:
+                    hint["page"] = added.get(hint["page"], hint["page"])
+                self._write_hints(sheet, hints)
+        if hints is not None and self.hints_listener:
+            self.hints_listener(sheet_id)
+        return len(ops)
+
+    def _plan_hints(self, sheet: Sheet, ops: list[Json]) -> list[Hint] | None:
+        """The sheet's hints as the ops leave them, None when no op changes them (spec #200); a
+        breach fails the file. The hints of a page this file adds carry its stand-in id."""
+        shown = self._load_hints(sheet)
+        changed = False
+        for n, op in enumerate(ops):
+            kind, page = op["op"], op.get("page", _new_page(n))
+            if kind in ("recolor", "delete_page"):  # a deleted page's hints are dropped on read
+                continue
+            given = op["hints"] if kind == "set_hints" else _layout_hints(op, n + 1)
+            here = [h for h in shown if h["page"] == page]
+            after = list(here) if kind == "draw_on" else []
+            spare = list(here) if kind == "set_hints" else []  # an equal hint keeps its id
+            for boxes, text in given:
+                same = next((h for h in spare if h["boxes"] == boxes and h["text"] == text), None)
+                if same:
+                    spare.remove(same)
+                ident = same["id"] if same else _new_id()
+                after.append({"id": ident, "page": page, "boxes": boxes, "text": text})
+            if len(after) > HINTS_MAX_PER_PAGE:
+                raise _fail(f"op {n + 1}: at most {HINTS_MAX_PER_PAGE} hints per page")
+            if after != here:
+                shown = [h for h in shown if h["page"] != page] + after
+                changed = True
+        return shown if changed else None
+
+    def _write_hints(self, sheet: Sheet, hints: list[Hint]) -> None:
+        """Replace hints.json, without the hints of pages that are gone; the old file goes to the
+        trash as it is, so what a run dropped is never lost. The lock is held."""
+        path = self._sheet_dir(sheet["id"]) / "hints.json"
+        if os.path.lexists(path):
+            dest = self.trash / f"{_trash_stamp()}-{sheet['id']}-hints"
+            dest.mkdir()
+            path.replace(dest / path.name)
+        pages = {p["id"] for p in sheet["pages"]}
+        _atomic_write(path, _dump({"items": [h for h in hints if h["page"] in pages]}))
 
     def _room_for_changes(self) -> None:
         """A run's changes keep to the size cap too: past it the whole file is refused."""
@@ -3221,6 +3272,7 @@ def _image_background(src: Path, work: Path) -> Path:
 
 
 MAX_OPS = 50
+PAGE_OPS = ("set_background", "draw_on", "recolor", "set_hints", "delete_page")  # on one page
 MAX_LAYOUT_ITEMS = 200
 MAX_BOXES = 50
 MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
@@ -3267,7 +3319,10 @@ def _layout_item(item: object) -> Json:
             "text": text,
             "size": size,
             "color": color,
+            "hints": _item_hints(item.get("hints", []), text),
         }
+    if "hints" in item:
+        raise _fail("only a text item takes hints")
     if kind == "line":
         points = item.get("points")
         if not isinstance(points, list) or not 2 <= len(points) <= MAX_LINE_POINTS:
@@ -3296,6 +3351,105 @@ def _layout_item(item: object) -> Json:
     if kind == "image":
         return _image_item(item)
     raise _fail("a layout item is a text, line, rect or image")
+
+
+def _hint_text(value: object) -> str:
+    if not isinstance(value, str) or not _valid_hint_text(value):
+        raise _fail(
+            f"a hint's text must be 1 to {HINT_TEXT_MAX} characters with at most"
+            f" {HINT_BREAKS_MAX} line breaks and no other control characters"
+        )
+    return value.strip()
+
+
+def _item_hints(value: object, printed: str) -> list[Json]:
+    """The hints of a text item that prints `printed`: on, text (None when left out) and group."""
+    if not isinstance(value, list):
+        raise _fail("hints must be a list")
+    clean: list[Json] = []
+    for hint in value:
+        if not isinstance(hint, dict):
+            raise _fail("a hint must be an object")
+        on, group = hint.get("on"), hint.get("group")
+        if not isinstance(on, str) or not on.strip() or on not in printed:
+            raise _fail("a hint's on must be a part of its item's text")
+        if group is not None and not (isinstance(group, str) and 1 <= len(group) <= HINT_GROUP_MAX):
+            raise _fail(f"a hint's group must be 1 to {HINT_GROUP_MAX} characters")
+        text = _hint_text(hint["text"]) if "text" in hint else None
+        clean.append({"on": on, "text": text, "group": group})
+    return clean
+
+
+def _layout_hints(op: Json, n: int) -> list[tuple[list[list[float]], str]]:
+    """The hints on the n-th op's layout as (boxes, text), measured with the font that draws the
+    words (spec #200). Hints that share a group are one: their boxes, the first one's text."""
+    made: list[tuple[list[list[float]], str]] = []
+    groups: dict[str, list[list[float]]] = {}
+    for i, item in enumerate(op.get("layout", []), 1):
+        for hint in item.get("hints", []):
+            where = f"op {n}, layout item {i}"
+            boxes = groups.get(hint["group"]) if hint["group"] else None
+            if boxes is None:
+                if hint["text"] is None:
+                    raise _fail(f"{where}: a hint needs a text, or a group whose first hint has it")
+                boxes = []
+                made.append((boxes, hint["text"]))
+                if hint["group"]:
+                    groups[hint["group"]] = boxes
+            if len(boxes) == HINT_BOXES_MAX or len(made) > HINTS_MAX_PER_PAGE:
+                raise _fail(
+                    f"{where}: at most {HINT_BOXES_MAX} hints in a group"
+                    f" and {HINTS_MAX_PER_PAGE} on a page"
+                )
+            start = item["text"].index(hint["on"])
+            left, top, right, bottom = text_extent(
+                item["text"], start, start + len(hint["on"]), (item["x"], item["y"]), item["size"]
+            )
+            across, down = _on_page(left, right, PAGE_W), _on_page(top, bottom, PAGE_H)
+            if across is None or down is None:
+                raise _fail(f"{where}: a hint's words are drawn outside the page")
+            boxes.append([across[0], down[0], across[1], down[1]])
+    return made
+
+
+def _on_page(low: float, high: float, edge: int) -> tuple[int, int] | None:
+    """One side of a measured box as (start, length) in whole units: at least 8 long, widened
+    around its middle, and inside the page. None when all of it lies outside."""
+    if high <= 0 or low >= edge:
+        return None
+    start, end = math.floor(low), math.ceil(high)
+    if end - start < HINT_BOX_MIN:
+        start -= (HINT_BOX_MIN - (end - start)) // 2
+        end = start + HINT_BOX_MIN
+    start, end = max(0, start), min(edge, end)
+    start = min(start, edge - HINT_BOX_MIN)  # a sliver at the edge still gets its 8 units
+    return start, max(end, start + HINT_BOX_MIN) - start
+
+
+def _set_hints_op(op: Json) -> Json:
+    """A set_hints op from known fields: every hint a page has from now on (spec #200)."""
+    hints = op.get("hints")
+    if not isinstance(hints, list) or len(hints) > HINTS_MAX_PER_PAGE:
+        raise _fail(f"hints must be a list of at most {HINTS_MAX_PER_PAGE} hints")
+    clean = []
+    for hint in hints:
+        if not isinstance(hint, dict):
+            raise _fail("a hint must be an object")
+        boxes = hint.get("boxes")
+        if not isinstance(boxes, list) or not 1 <= len(boxes) <= HINT_BOXES_MAX:
+            raise _fail(f"a hint needs 1 to {HINT_BOXES_MAX} boxes")
+        if not all(map(_valid_box, boxes)):
+            raise _fail(
+                "a hint's box must be [x, y, w, h] inside the page,"
+                f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
+            )
+        clean.append((boxes, _hint_text(hint.get("text"))))
+    return {"op": "set_hints", "page": op["page"], "hints": clean}
+
+
+def _new_page(n: int) -> str:
+    """Stands for the page the n-th op adds until it has an id; no page id looks like it."""
+    return f"new page {n}"
 
 
 def _image_item(item: Json) -> Json:
@@ -3361,10 +3515,8 @@ def _source_key(item: Json) -> str:
     return json.dumps([item["source"], item["crop"]], sort_keys=True)
 
 
-def _recolor_op(op: Json, known: Callable[[object], bool]) -> Json:
+def _recolor_op(op: Json) -> Json:
     """A recolor op from known fields: 1 to 50 boxes inside the page, two #rrggbb colours."""
-    if not known(op.get("page")):
-        raise _fail("page is not a page of this sheet")
     boxes = op.get("boxes")
     if not isinstance(boxes, list) or not 1 <= len(boxes) <= MAX_BOXES:
         raise _fail(f"boxes must be a list of 1 to {MAX_BOXES} boxes")
@@ -3398,7 +3550,8 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
     { "op": "set_background", "page": id, "layout": [...] },
     { "op": "draw_on", "page": id, "layout": [...] },
     { "op": "recolor", "page": id, "boxes": [[x, y, w, h]], "from": "#rrggbb", "to": "#rrggbb" },
-    { "op": "delete_page", "page": id } ] }.
+    { "op": "set_hints", "page": id, "hints": [ { "boxes": [[x, y, w, h]], "text" } ] },
+    { "op": "delete_page", "page": id } ] }. A text item of a layout may carry hints.
     Page ids must be pages of this sheet; the sheet keeps at least one page. Raises InvalidError.
     """
     doc = parse_json(raw)
@@ -3417,6 +3570,8 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
         if not isinstance(op, dict):
             raise _fail("an op must be an object")
         kind, page = op.get("op"), op.get("page")
+        if kind in PAGE_OPS and not known(page):
+            raise _fail("page is not a page of this sheet")
         if kind == "add_page":
             after = op.get("after")
             if after is not None and not known(after):
@@ -3428,17 +3583,15 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
                 item["layout"] = _layout(op["layout"])
             ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
         elif kind in ("set_background", "draw_on"):
-            if not known(page):
-                raise _fail("page is not a page of this sheet")
             item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
         elif kind == "recolor":
-            item = _recolor_op(op, known)
+            item = _recolor_op(op)
             recolored += sum(w * h for _, _, w, h in item["boxes"])
             if recolored > MAX_RECOLOR_AREA:
                 raise _fail("recolor area too large: at most two page areas per file")
+        elif kind == "set_hints":
+            item = _set_hints_op(op)
         elif kind == "delete_page":
-            if not known(page):
-                raise _fail("page is not a page of this sheet")
             if len(ids) == 1:
                 raise _fail("a sheet needs at least one page")
             ids.remove(page)
@@ -3700,7 +3853,8 @@ def _valid_hint_text(text: str) -> bool:
     text = text.strip()
     plain = re.sub("[\n\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", text)
     return (
-        1 <= len(text) <= HINT_TEXT_MAX
+        len(text) <= HINT_TEXT_MAX
+        and plain.strip() != ""  # joiners alone show nothing
         and text.count("\n") <= HINT_BREAKS_MAX
         and not _has_control(plain)
     )

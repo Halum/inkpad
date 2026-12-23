@@ -10,6 +10,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from tests.conftest import App
 from tests.e2e.conftest import AXE, Ink
+from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
 
 WORD = [200, 400, 200, 30]
 FAR = [800, 1200]  # nowhere near a hint
@@ -476,3 +477,122 @@ def test_a_panel_over_a_hint_keeps_its_taps(page: Page, app: App, ink: Ink) -> N
     tap(page, 300, 415)
     page.wait_for_timeout(200)
     expect(label(page)).to_have_count(0)
+
+
+# -- live changes by Ask AI (#202) --------------------------------------------------------------
+
+
+def change(app: App, sheet: dict[str, Any], *ops: dict[str, Any]) -> None:
+    """What the server does with the changes file of an Ask AI update."""
+    assert app.live
+    store = app.live.spaces.store(app.data.name)
+    store.apply_changes(sheet["id"], json.dumps({"ops": ops}).encode())
+
+
+def set_hints(sheet: dict[str, Any], *hints: tuple[list[int], str]) -> dict[str, Any]:
+    given = [{"boxes": [box], "text": text} for box, text in hints]
+    return {"op": "set_hints", "page": sheet["pages"][0]["id"], "hints": given}
+
+
+LOW = [200, 700, 200, 30]
+
+
+def wait_live(page: Page) -> None:
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+
+
+def test_new_hints_show_on_an_open_device_and_an_unchanged_one_stays_open(
+    page: Page, app: App, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    wait_live(page)
+    tap(page, 300, 415)
+    expect(label(page)).to_be_visible()
+    change(app, sheet, set_hints(sheet, (LOW, "the saucer"), (WORD, "the cup")))
+    expect(page.locator("button.hint")).to_have_count(2)
+    expect(label(page)).to_be_visible()
+    expect(page.get_by_role("button", name="Hint 2")).to_have_attribute("aria-expanded", "true")
+    tap(page, 300, 715)
+    expect(label(page, "the saucer")).to_be_visible()
+    change(app, sheet, set_hints(sheet, (LOW, "the saucer")))
+    expect(label(page)).to_have_count(0)
+    expect(label(page, "the saucer")).to_be_visible()
+    change(app, sheet, set_hints(sheet))
+    expect(page.locator(".hints")).to_have_count(0)
+    assert ink.strokes(sheet) == []
+
+
+def test_a_sheet_without_hints_gets_them_live_on_a_new_background_and_a_new_page(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    wait_live(page)
+    words = {"kind": "text", "x": 200, "y": 430, "size": 40}
+    first = words | {"text": "die Tasse", "hints": [{"on": "Tasse", "text": "the cup"}]}
+    second = words | {"text": "der Teller", "hints": [{"on": "Teller", "text": "the plate"}]}
+    page_id = sheet["pages"][0]["id"]
+    change(
+        app,
+        sheet,
+        {"op": "set_background", "page": page_id, "layout": [first]},
+        {"op": "add_page", "layout": [second]},
+    )
+    expect(page.locator(".page")).to_have_count(2)
+    expect(page.locator(".page").nth(1).locator("button.hint")).to_have_count(1)
+    expect(page.locator(".page").first.locator("img")).to_have_count(1)
+    order = page.locator(".page").first.evaluate("(el) => [...el.children].map((c) => c.localName)")
+    assert order == ["img", "div", "canvas"]
+    tap(page, 340, 420)
+    expect(label(page)).to_be_visible()
+
+
+def test_a_device_that_was_away_shows_the_hints_as_they_are_now(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    wait_live(page)
+    page.evaluate(HIDE_JS)  # the tab sleeps and its socket closes
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    change(app, sheet, set_hints(sheet, (WORD, "the cup")))
+    page.evaluate(SHOW_JS)
+    expect(page.locator("button.hint")).to_have_count(1, timeout=15000)
+
+
+def test_a_hints_message_during_the_reread_wins_over_its_older_reply(
+    page: Page, app: App, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    wait_live(page)
+    page.evaluate(HIDE_JS)
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    page.evaluate(
+        """(id) => {
+          const real = window.fetch;
+          let first = true;
+          window.fetch = async (...args) => {
+            const reply = await real(...args);
+            if (first && String(args[0]) === '/api/sheets/' + id) {
+              first = false;
+              await new Promise((go) => { window.__go = go; });
+            }
+            return reply;
+          };
+        }""",
+        sheet["id"],
+    )
+    page.evaluate(SHOW_JS)
+    page.wait_for_function("() => window.__go")  # the older reply is here, held
+    change(app, sheet, set_hints(sheet, (LOW, "the saucer"), (WORD, "the cup")))
+    expect(page.locator("button.hint")).to_have_count(2)
+    page.evaluate("() => window.__go()")
+    page.wait_for_timeout(500)
+    expect(page.locator("button.hint")).to_have_count(2)
+
+
+def test_the_keyboard_stays_on_a_hint_when_the_list_changes(
+    page: Page, app: App, sheet: dict[str, Any]
+) -> None:
+    wait_live(page)
+    page.get_by_role("button", name="Hint 1").focus()
+    change(app, sheet, set_hints(sheet, (LOW, "the saucer"), (WORD, "the cup")))
+    expect(page.get_by_role("button", name="Hint 2")).to_be_focused()

@@ -113,7 +113,7 @@ A control placed on a page for one answer given as a photo of anything the sheet
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
 
 **Hint**:
-Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
+Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker or by an Ask AI make or update. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
 
 **Photo page**:
 A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
