@@ -148,7 +148,7 @@ Marks are per sheet: one `$SPACE/sheets/<sheetId>/marks.json` for all its pages.
 
 ## Add audio to a page (listening practice)
 
-Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 wide and one 44 px row high, plus a label row when labelled) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
+Each audio is an item placed at a spot of your choice on a page; a page can hold several (at most 20). The page shows a compact player bar (about 300 wide and one 44 px row high, plus a label row when labelled; the writer can slow it down to 0.5×, so never make slower copies of a file) with its top-left at `x`, `y` in page units (0..1240, 0..1754, same units as marks). Place it where the study flow needs it, for example right beside the exercise it belongs to, in empty space: the bar is opaque and covers what is under it, and the pen does not draw on it. It is not in the page PNG.
 
 1. Pick an item id: 12 lowercase hex (`openssl rand -hex 6`).
 2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).

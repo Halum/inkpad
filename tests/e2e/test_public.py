@@ -3,6 +3,7 @@ read-only view of a public sheet and Copy, on WebKit and Chromium."""
 
 import json
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
 
 from inkpad.members import add_member
-from tests.conftest import App, make_png
+from tests.conftest import FIXTURES, App, make_png
 from tests.e2e import test_sounds
 from tests.e2e.conftest import AXE, CANVAS_INK_JS
 from tests.e2e.test_hints import WORD, click_at, label, place, press, steps, tap
@@ -273,6 +274,22 @@ def test_a_member_plays_the_sounds_of_a_public_sheet_and_of_the_copy(
     expect(member).not_to_have_url(re.compile(sheet["id"]))
     tap(member, *test_sounds.ICON)
     expect(test_sounds.on(member)).to_be_visible()
+
+
+def test_a_member_slows_the_audio_of_a_public_sheet(member: Page, app: App) -> None:
+    sheet = app.new_sheet("Hören")
+    folder = app.data / "sheets" / sheet["id"]
+    item = {"id": "a" * 12, "page": sheet["pages"][0]["id"], "x": 100, "y": 200}
+    shutil.copy(FIXTURES / "silence.mp3", folder / f"audio-{item['id']}.mp3")
+    (folder / "audio.json").write_text(json.dumps({"items": [item]}))
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    member.goto(f"/#/sheet/{sheet['id']}")
+    member.get_by_role("combobox", name="Playback speed").select_option("0.5")
+    member.get_by_role("button", name="Play audio").click()
+    member.wait_for_function(
+        "() => { const a = document.querySelector('.audio-bar audio');"
+        " return !a.paused && a.currentTime > 0 && a.playbackRate === 0.5; }"
+    )
 
 
 def test_a_member_copies_a_public_folder_from_the_public_section(member: Page, app: App) -> None:

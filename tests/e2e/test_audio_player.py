@@ -7,7 +7,7 @@ from typing import Any
 from playwright.sync_api import FloatRect, Locator, Page, expect
 
 from tests.conftest import FIXTURES, App
-from tests.e2e.conftest import Ink
+from tests.e2e.conftest import AXE, Ink
 
 CLIP_SECONDS = 12  # tests/fixtures/silence.mp3
 A, B, C = "a00000000001", "a00000000002", "a00000000003"
@@ -124,7 +124,7 @@ def test_bar_has_labels_44px_buttons_and_about_300px(page: Page, app: App, ink: 
         bbox = bar.bounding_box()
         assert bbox is not None
         assert 280 <= bbox["width"] <= 320
-    expect(plain.locator(".time")).to_have_text(f"0:00 / 0:{CLIP_SECONDS:02d}")
+    expect(plain.locator(".time span")).to_have_text(["0:00", f"0:{CLIP_SECONDS:02d}"])
     assert page.locator("audio").first.get_attribute("preload") == "metadata"
 
 
@@ -163,7 +163,7 @@ def test_play_pause_forward_back_and_stop(page: Page, app: App, ink: Ink) -> Non
     # Play above can start while a seek is still pending (currentTime reads a seek's
     # target). WebKit then reads back an old position for a moment after Stop's seek and lands
     # near, not on, 0, so wait for the reset instead of reading it once (#127).
-    expect(bar.locator(".time")).to_have_text(f"0:00 / 0:{CLIP_SECONDS:02d}")
+    expect(bar.locator(".time span")).to_have_text(["0:00", f"0:{CLIP_SECONDS:02d}"])
     page.wait_for_function(f"() => {AUDIO}[0].currentTime < 0.1")
     assert _paused(page)
 
@@ -336,6 +336,124 @@ def test_a_pencil_press_on_the_bar_keeps_the_typed_answer_open(
     page.evaluate(PEN_DOWN, [".audio-bar button", 0])
     page.evaluate(PEN_UP, [".audio-bar button", 0])
     expect(typed).to_be_visible()
+
+
+# -- playback speed (#212) ----------------------------------------------------------------------
+
+
+def _speed(page: Page, nth: int = 0) -> Locator:
+    return _bar(page, nth).get_by_role("combobox", name="Playback speed")
+
+
+def _wait_rate(page: Page, rate: float, nth: int = 0) -> None:
+    """The track runs at this speed: read while it plays, since loading a file resets the rate."""
+    page.wait_for_function(
+        f"""([n, rate]) => {{
+          const a = {AUDIO}[n];
+          return !a.paused && a.currentTime > 0 && a.playbackRate === rate && a.preservesPitch;
+        }}""",
+        arg=[nth, rate],
+    )
+
+
+def test_the_speed_slows_a_playing_track_and_every_player_until_the_sheet_is_left(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = _open(
+        page, app, ink, [(A, 0, 100, 200, "One"), (B, 0, 100, 700, None), (C, 1, 100, 200, None)]
+    )
+    expect(_speed(page)).to_have_value("1")
+    names = [n + "\N{MULTIPLICATION SIGN}" for n in ("1", "0.9", "0.8", "0.7", "0.6", "0.5")]
+    expect(_speed(page).locator("option")).to_have_text(names)
+    _bar(page).get_by_role("button", name="Play One").click()
+    _wait_rate(page, 1)
+    page.evaluate(f"() => {{ {AUDIO}[0].currentTime = 4; }}")
+    page.wait_for_function(f"() => {AUDIO}[0].currentTime > 4")
+    _speed(page).select_option("0.6")
+    _wait_rate(page, 0.6)
+    assert 4 < _time(page) < 7  # it went on from its place
+    for nth in (1, 2):
+        expect(_speed(page, nth)).to_have_value("0.6")
+    _bar(page, 1).get_by_role("button", name="Play audio").click()
+    _wait_rate(page, 0.6, 1)
+
+    page.evaluate(f"() => {{ {AUDIO}[1].load(); }}")  # a load resets the rate
+    _bar(page, 1).get_by_role("button", name="Play audio").click()
+    _wait_rate(page, 0.6, 1)
+    _bar(page, 1).get_by_role("button", name="Pause audio").click()
+    page.evaluate(f"() => {{ {AUDIO}[1].currentTime = 0; }}")
+    _bar(page, 1).get_by_role("button", name="Forward 5 seconds").click()
+    page.wait_for_function(f"() => {AUDIO}[1].currentTime > 4.9")
+    assert _time(page, 1) < 5.2  # 5 seconds of the track, not of the clock
+
+    page.goto("/#/")
+    page.wait_for_selector("li.sheet")
+    ink.open_sheet(sheet)
+    expect(_speed(page)).to_have_value("1")
+    _bar(page).get_by_role("button", name="Play One").click()
+    _wait_rate(page, 1)
+
+
+def test_the_speed_and_a_long_time_fit_in_the_bar_of_before(page: Page, app: App, ink: Ink) -> None:
+    page.set_viewport_size({"width": 744, "height": 1133})  # the narrowest iPad
+    _open(page, app, ink, [(A, 0, 100, 200, "Hörtext 1"), (B, 0, 100, 600, None)])
+    page.evaluate(
+        f"""() => {{
+          for (const a of {AUDIO}) {{
+            Object.defineProperty(a, 'duration', {{ value: 6005 }});
+            Object.defineProperty(a, 'currentTime', {{ value: 754 }});
+            a.dispatchEvent(new Event('durationchange'));
+          }}
+        }}"""
+    )
+    for nth, height in ((0, 82), (1, 60)):
+        box = _bar(page, nth).bounding_box()
+        assert box is not None
+        assert (box["width"], box["height"]) == (300, height)
+        times = _bar(page, nth).locator(".time span")
+        expect(times).to_have_text(["12:34", "100:05"])
+        parts = [*_bar(page, nth).get_by_role("button").all(), _speed(page, nth), times.nth(1)]
+        end = box["x"]
+        for part in parts:  # in a row, none over the next, all inside the bar
+            inner = part.bounding_box()
+            assert inner is not None
+            assert inner["x"] >= end
+            assert inner["y"] >= box["y"]
+            assert inner["y"] + inner["height"] <= box["y"] + box["height"]
+            end = inner["x"] + inner["width"]
+        assert end <= box["x"] + box["width"]
+        fits = "e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight"
+        assert _bar(page, nth).locator(".time").evaluate(fits)
+        speed = _speed(page, nth).bounding_box()
+        assert speed is not None
+        assert speed["width"] >= 44
+        assert speed["height"] >= 44
+
+
+def test_the_keyboard_changes_the_speed_and_axe_finds_nothing(
+    page: Page, app: App, ink: Ink
+) -> None:
+    _open(page, app, ink, [(A, 0, 100, 200, None)])
+    _speed(page).focus()
+    page.keyboard.type("0.7")
+    expect(_speed(page)).to_have_value("0.7")
+    assert page.evaluate(f"() => {AUDIO}[0].playbackRate") == 0.7
+    page.add_script_tag(path=str(AXE))
+    result = page.evaluate("axe.run(document.querySelector('.audio-bar')).then(r => r.violations)")
+    assert [v["id"] for v in result if v["impact"] in ("serious", "critical")] == []
+
+
+def test_a_press_on_the_speed_draws_and_types_nothing(page: Page, app: App, ink: Ink) -> None:
+    sheet = _open(page, app, ink, [(A, 0, 100, 200, None)])
+    page.evaluate(PEN_DOWN, [".audio-bar select", 0])
+    assert page.evaluate(FINGER_TOUCH, [".page canvas", 0]) is False  # the Pencil is not writing
+    page.evaluate(PEN_UP, [".audio-bar select", 0])
+    page.get_by_role("button", name="Text").click()
+    page.evaluate(PEN_DOWN, [".audio-bar select", 0])
+    page.evaluate(PEN_UP, [".audio-bar select", 0])
+    page.wait_for_timeout(300)
+    expect(page.get_by_label("Typed answer")).to_have_count(0)
+    assert ink.strokes(sheet) == []
 
 
 def test_the_suite_plays_no_sound(page: Page) -> None:
