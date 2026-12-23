@@ -190,7 +190,7 @@ A hint is text hidden behind words of the page: a dotted line under them, opened
 2. Pick a hint id: 12 lowercase hex (`openssl rand -hex 6`).
 3. Write the whole `$SPACE/sheets/<sheetId>/hints.json` (carry over existing hints: the current ones come back from `GET $API/api/sheets/<id>` as `hints`), as a `.tmp-` file renamed over `hints.json`:
    `{ "items": [ { "id": "<hintId>", "page": "<pageId>", "boxes": [[139, 374, 108, 30]], "text": "cup" } ] }` (`text` 1 to 300 characters, at most 6 line breaks, no tabs).
-4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `hints`. Invalid items are dropped one by one (bad id, unknown page, box off the page or too small, bad text, duplicate id), so compare counts. Devices see it on their next sheet open, not live.
+4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `hints`. Invalid items are dropped one by one (bad id, unknown page, box off the page or too small, bad text, duplicate id), so compare counts. Devices see it on their next sheet open or reconnect, not live.
 
 Ask Claude writes hints itself on a make or update (agent ADR 0071), unasked, and devices see those at once. For a sheet that must have none, say "no hints" in its `instructions.md` or the notebook's guide. A run that changes hints rewrites `hints.json`: the old file is in `$SPACE/trash/<stamp>-<sheetId>-hints/`.
 

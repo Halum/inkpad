@@ -150,7 +150,8 @@ class Camera(AudioSpot):
 
 
 class Hint(Placed):
-    """Hidden text on words of a page, as the sheet maker placed it in hints.json (spec #200)."""
+    """Hidden text on words of a page, in hints.json: placed by the sheet maker or written by the
+    server for an Ask AI run (spec #200)."""
 
     boxes: list[list[float]]  # [x, y, w, h] in page units, one per line of the hinted words
     text: str
@@ -2205,7 +2206,8 @@ class Store:
             kind, page = op["op"], op.get("page", _new_page(n))
             if kind in ("recolor", "delete_page"):  # a deleted page's hints are dropped on read
                 continue
-            given = op["hints"] if kind == "set_hints" else _layout_hints(op, n + 1)
+            with _at(f"op {n + 1}"):
+                given = op["hints"] if kind == "set_hints" else _layout_hints(op)
             here = [h for h in shown if h["page"] == page]
             after = list(here) if kind == "draw_on" else []
             spare = list(here) if kind == "set_hints" else []  # an equal hint keeps its id
@@ -2224,12 +2226,16 @@ class Store:
 
     def _write_hints(self, sheet: Sheet, hints: list[Hint]) -> None:
         """Replace hints.json, without the hints of pages that are gone; the old file goes to the
-        trash as it is, so what a run dropped is never lost. The lock is held."""
+        trash, so what a run dropped is never lost, and stays in place until the new one is on
+        disk. The lock is held."""
         path = self._sheet_dir(sheet["id"]) / "hints.json"
         if os.path.lexists(path):
             dest = self.trash / f"{_trash_stamp()}-{sheet['id']}-hints"
             dest.mkdir()
-            path.replace(dest / path.name)
+            if regular(path):
+                os.link(path, dest / path.name)
+            else:  # it never held a hint: it moves as itself, never followed (agent ADR 0038)
+                path.replace(dest / path.name)
         pages = {p["id"] for p in sheet["pages"]}
         _atomic_write(path, _dump({"items": [h for h in hints if h["page"] in pages]}))
 
@@ -3278,6 +3284,7 @@ MAX_BOXES = 50
 MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
+MAX_MEASURED_HINTS = 600  # hints on text items per changes file: each lays its line out again
 MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
 
 
@@ -3287,6 +3294,15 @@ def _is_int(value: object) -> TypeGuard[int]:
 
 def _fail(why: str) -> InvalidError:
     return InvalidError(f"changes.json: {why}")
+
+
+@contextlib.contextmanager
+def _at(where: str) -> Iterator[None]:
+    """Name the op or item a refusal inside is about, so the next run can find it."""
+    try:
+        yield
+    except InvalidError as exc:
+        raise _fail(f"{where}: {str(exc).removeprefix('changes.json: ')}") from exc
 
 
 def _coord(value: object, high: float) -> float:
@@ -3310,6 +3326,8 @@ def _layout_item(item: object) -> Json:
         text, size = item.get("text"), item.get("size")
         if not isinstance(text, str) or not 1 <= len(text) <= TEXT_MAX:
             raise _fail(f"text must be 1 to {TEXT_MAX} characters")
+        if text.splitlines() != [text]:
+            raise _fail("text must be one line, without line breaks")
         if not _is_int(size) or not 8 <= size <= 200:
             raise _fail("text size must be a whole number from 8 to 200")
         return {
@@ -3380,14 +3398,14 @@ def _item_hints(value: object, printed: str) -> list[Json]:
     return clean
 
 
-def _layout_hints(op: Json, n: int) -> list[tuple[list[list[float]], str]]:
-    """The hints on the n-th op's layout as (boxes, text), measured with the font that draws the
+def _layout_hints(op: Json) -> list[tuple[list[list[float]], str]]:
+    """The hints on an op's layout as (boxes, text), measured with the font that draws the
     words (spec #200). Hints that share a group are one: their boxes, the first one's text."""
     made: list[tuple[list[list[float]], str]] = []
     groups: dict[str, list[list[float]]] = {}
     for i, item in enumerate(op.get("layout", []), 1):
         for hint in item.get("hints", []):
-            where = f"op {n}, layout item {i}"
+            where = f"layout item {i}"
             boxes = groups.get(hint["group"]) if hint["group"] else None
             if boxes is None:
                 if hint["text"] is None:
@@ -3492,7 +3510,11 @@ def _image_item(item: Json) -> Json:
 def _layout(value: object) -> list[Json]:
     if not isinstance(value, list) or len(value) > MAX_LAYOUT_ITEMS:
         raise _fail(f"a layout is a list of at most {MAX_LAYOUT_ITEMS} items")
-    return [_layout_item(i) for i in value]
+    items = []
+    for n, item in enumerate(value, 1):
+        with _at(f"layout item {n}"):
+            items.append(_layout_item(item))
+    return items
 
 
 def _without_photo_pages(sheet: Sheet) -> Sheet:
@@ -3565,50 +3587,62 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
 
     checked: list[Json] = []
     recolored = 0.0
-    images = 0
-    for op in ops:
-        if not isinstance(op, dict):
-            raise _fail("an op must be an object")
-        kind, page = op.get("op"), op.get("page")
-        if kind in PAGE_OPS and not known(page):
-            raise _fail("page is not a page of this sheet")
-        if kind == "add_page":
-            after = op.get("after")
-            if after is not None and not known(after):
-                raise _fail("after is not a page of this sheet")
-            item: Json = {"op": "add_page"}
-            if after is not None:
-                item["after"] = after
-            if "layout" in op:
-                item["layout"] = _layout(op["layout"])
-            ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
-        elif kind in ("set_background", "draw_on"):
-            item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
-        elif kind == "recolor":
-            item = _recolor_op(op)
-            recolored += sum(w * h for _, _, w, h in item["boxes"])
-            if recolored > MAX_RECOLOR_AREA:
-                raise _fail("recolor area too large: at most two page areas per file")
-        elif kind == "set_hints":
-            item = _set_hints_op(op)
-        elif kind == "delete_page":
-            if len(ids) == 1:
-                raise _fail("a sheet needs at least one page")
-            ids.remove(page)
-            item = {"op": kind, "page": page}
-        else:
-            raise _fail("unknown op")
-        for layout_item in item.get("layout", []):
-            if layout_item["kind"] != "image":
-                continue
-            images += 1
-            if images > MAX_IMAGES:
-                raise _fail(f"at most {MAX_IMAGES} image items per file")
-            source_page = layout_item["source"].get("page")
-            if source_page is not None and source_page not in page_ids:  # as before this file
-                raise _fail("an image's page is not a page of this sheet")
-        checked.append(item)
+    for n, op in enumerate(ops, 1):
+        with _at(f"op {n}"):
+            if not isinstance(op, dict):
+                raise _fail("an op must be an object")
+            kind, page = op.get("op"), op.get("page")
+            if kind in PAGE_OPS and not known(page):
+                raise _fail("page is not a page of this sheet")
+            if kind == "add_page":
+                after = op.get("after")
+                if after is not None and not known(after):
+                    raise _fail("after is not a page of this sheet")
+                item: Json = {"op": "add_page"}
+                if after is not None:
+                    item["after"] = after
+                if "layout" in op:
+                    item["layout"] = _layout(op["layout"])
+                ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
+            elif kind in ("set_background", "draw_on"):
+                item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
+            elif kind == "recolor":
+                item = _recolor_op(op)
+                recolored += sum(w * h for _, _, w, h in item["boxes"])
+                if recolored > MAX_RECOLOR_AREA:
+                    raise _fail("recolor area too large: at most two page areas per file")
+            elif kind == "set_hints":
+                item = _set_hints_op(op)
+            elif kind == "delete_page":
+                if len(ids) == 1:
+                    raise _fail("a sheet needs at least one page")
+                ids.remove(page)
+                item = {"op": kind, "page": page}
+            else:
+                raise _fail("unknown op")
+            checked.append(item)
+    _check_layouts(checked, page_ids)
     return checked
+
+
+def _check_layouts(ops: list[Json], page_ids: list[str]) -> None:
+    """What the checked layouts of a file may hold in all: each picture is decoded and each hint
+    measured under the store lock."""
+    images = hints = 0
+    for n, op in enumerate(ops, 1):
+        for item in op.get("layout", []):
+            with _at(f"op {n}"):
+                hints += len(item.get("hints", []))
+                if hints > MAX_MEASURED_HINTS:
+                    raise _fail(f"at most {MAX_MEASURED_HINTS} hints on text items per file")
+                if item["kind"] != "image":
+                    continue
+                images += 1
+                if images > MAX_IMAGES:
+                    raise _fail(f"at most {MAX_IMAGES} image items per file")
+                source_page = item["source"].get("page")
+                if source_page is not None and source_page not in page_ids:  # as before this file
+                    raise _fail("an image's page is not a page of this sheet")
 
 
 def sniff_recording(head: bytes) -> str | None:

@@ -108,7 +108,8 @@ HINT_LINES = (
     " them, inside the page and at least 8 by 8. It replaces all hints of the page, so repeat the"
     " ones to keep unchanged; an empty list removes them. It changes neither the print nor the"
     " ink.",
-    "A page holds at most 60 hints. set_background drops the page's old hints with the old print;"
+    "A page holds at most 60 hints, and one file at most 600 hints on text items."
+    " set_background drops the page's old hints with the old print;"
     " draw_on keeps them and adds; recolor keeps them.",
     "Add hints where they help the writer (what a word or sentence means, a tip), also when nobody"
     " asked for them, in the language the sheet, its instructions or the guide explains things in."

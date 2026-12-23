@@ -1,12 +1,16 @@
 """Ask AI writes hints (#202, spec #200): the changes file, the live message and the prompts."""
 
+import errno
 import json
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
 
+from inkpad import store as store_module
 from tests.conftest import App
 from tests.integration.test_agent import FAKE, _ask, _wait_not_working
 from tests.integration.test_agent_make import _note, _pages, _run
@@ -211,6 +215,7 @@ def _layout_op(*hints: object, **fields: Any) -> dict[str, Any]:
         _layout_op({"on": "Tisch", "text": "a\tb"}),
         _layout_op({"on": "Tisch", "text": "\N{ZERO WIDTH JOINER}"}),
         _layout_op("Tisch"),
+        _layout_op({"on": "Tisch", "text": "x"}, text="Der\nTisch"),
         _layout_op({"on": "Tisch", "text": "x"}, x=1240),  # drawn wholly outside the page
         _layout_op(*[{"on": "Tisch", "text": "x", "group": "g"}] * 7),
         _layout_op(*[{"on": "Tisch", "text": "x"}] * 60),  # with the old one it is 61
@@ -247,7 +252,7 @@ def test_an_invalid_hint_fails_the_whole_file_with_a_reason(
     assert agent_app.client.get(f"/api/sheets/{sheet_id}").json == before
     folder = agent_app.data / "sheets" / sheet_id / "requests"
     refused = json.loads(next(folder.glob("*.result.json")).read_text())["refused"]
-    assert refused.startswith("changes.json: ")
+    assert refused.startswith(f"changes.json: op {len(ops)}: ")
 
 
 def test_a_check_writes_no_hints(agent_app: App) -> None:
@@ -328,3 +333,59 @@ def test_the_prompt_stays_small_whatever_hints_json_holds(agent_app: App) -> Non
 def test_a_check_prompt_says_nothing_about_hints(agent_app: App) -> None:
     sheet_id, _ = _sheet_with(agent_app, hint(""))
     assert "hint" not in _prompt(agent_app, sheet_id, "check").lower()
+
+
+def test_a_file_measures_at_most_600_hints(agent_app: App) -> None:
+    sheet_id, _ = _sheet_with(agent_app, hint(""))
+    page = {
+        "op": "add_page",
+        "layout": [text("a", *[{"on": "a", "text": "x"}] * 60)],
+    }
+    note = _note(agent_app, {"ops": [page] * 10 + [{"op": "add_page", "layout": [text("a")]}]})
+    assert _ask(agent_app, sheet_id, {"kind": "make", "note": note}).status == 202
+    assert _wait_not_working(agent_app, sheet_id) == "idle"
+    assert len(reply_hints(agent_app.client, sheet_id)) == 601
+    more = page | {"layout": [text("a", {"on": "a", "text": "x"})]}
+    note = _note(agent_app, {"ops": [page] * 10 + [more]})
+    assert _ask(agent_app, sheet_id, {"kind": "make", "note": note}).status == 202
+    assert _wait_not_working(agent_app, sheet_id) == "failed"
+    assert len(_pages(agent_app, sheet_id)) == 12
+    assert "at most 600 hints" in _prompt(agent_app, sheet_id, "update")
+
+
+def test_a_failed_write_keeps_the_hints_the_sheet_had(
+    agent_app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sheet_id, page = _sheet_with(agent_app, hint(""))
+    real = store_module._atomic_write
+
+    def full(path: Path, data: bytes, mode: int | None = None) -> None:
+        if path.name == "hints.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, data, mode)
+
+    monkeypatch.setattr(store_module, "_atomic_write", full)
+    note = _note(agent_app, {"ops": [{"op": "set_hints", "page": page, "hints": []}]})
+    assert _ask(agent_app, sheet_id, {"kind": "update", "note": note}).status == 202
+    assert _wait_not_working(agent_app, sheet_id) == "failed"
+    assert reply_hints(agent_app.client, sheet_id) == [hint(page)]
+
+
+@pytest.mark.parametrize("kind", ["link", "fifo"])
+def test_a_hints_file_that_is_no_regular_file_moves_to_the_trash_unfollowed(
+    agent_app: App, kind: str
+) -> None:
+    sheet = agent_app.new_sheet()
+    path = agent_app.data / "sheets" / sheet["id"] / "hints.json"
+    real = agent_app.data / "real.json"
+    real.write_text("kept")
+    if kind == "link":
+        path.symlink_to(real)
+    else:
+        os.mkfifo(path)
+    page = sheet["pages"][0]["id"]
+    _run(agent_app, sheet["id"], "update", [{"op": "set_hints", "page": page, "hints": [GOOD]}])
+    assert [h["text"] for h in reply_hints(agent_app.client, sheet["id"])] == ["ok"]
+    assert real.read_text() == "kept"
+    (trashed,) = (agent_app.data / "trash").glob(f"*-{sheet['id']}-hints/hints.json")
+    assert trashed.is_symlink() if kind == "link" else trashed.is_fifo()
