@@ -187,6 +187,12 @@ def make_handler(
         route("POST", "/api/logout", lambda m, b: (200, _logged_out())),
         route(
             "POST",
+            "/api/device",
+            lambda m, b: (200, {"ok": members.set_device(ctx.token, _obj(b).get("device"))}),
+            wants_body=True,
+        ),
+        route(
+            "POST",
             f"/api/sheets/(?P<sheet>{ID})/ask",
             lambda m, b: (202, {"state": spaces.ask(ctx.member, m["sheet"], b)}),
             wants_body=True,

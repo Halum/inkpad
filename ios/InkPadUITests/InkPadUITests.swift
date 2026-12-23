@@ -333,6 +333,56 @@ final class InkPadUITests: XCTestCase {
         XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a finger drew a stroke")
     }
 
+    // MARK: hints (spec #200)
+
+    /// A sheet with one hint on a word, written into the scratch server's space like a sheet maker does.
+    func sheetWithHint(_ name: String) throws -> (id: String, pages: [String]) {
+        try XCTSkipIf(space.isEmpty, "no space folder (run ios/sim-test.sh)")
+        let s = newSheet(name)
+        let item: [String: Any] = ["id": "d00000000001", "page": s.pages[0], "boxes": [[300, 500, 400, 40]], "text": "die Tasse"]
+        let json = try JSONSerialization.data(withJSONObject: ["items": [item]])
+        try json.write(to: URL(fileURLWithPath: "\(space)/sheets/\(s.id)/hints.json"), options: .atomic)
+        return s
+    }
+
+    func testAFingerTapOpensAndClosesAHint() throws {
+        let s = try sheetWithHint("Hint Tap")
+        let (_, web) = launch("#/sheet/\(s.id)")
+        let hint = el(web, "Hint 1")
+        XCTAssertTrue(hint.waitForExistence(timeout: 30), "no hint on the page")
+        let word = hint.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let label = web.staticTexts["die Tasse"]
+        XCTAssertFalse(label.exists, "the hint was open before any tap")
+        word.tap()
+        XCTAssertTrue(label.waitForExistence(timeout: 10), "a finger tap did not open the hint")
+        sleep(1)
+        word.tap()
+        XCTAssertTrue(label.waitForNonExistence(timeout: 10), "a second tap did not close the hint")
+        XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a tap on a hint drew a stroke")
+    }
+
+    /// The Pencil writes over a hint and never opens it; a followed finger stands in for the Pencil.
+    func testAFollowedDragWritesOverAHint() throws {
+        let s = try sheetWithHint("Hint Drag")
+        loggedInBeforeLaunch()
+        let app = XCUIApplication()
+        app.launchArguments = ["-InkPadURL", server + "/#/sheet/\(s.id)", "-InkPadBridgeFollowsFingers", "YES"]
+        app.launch()
+        let web = app.webViews.firstMatch
+        let hint = el(web, "Hint 1")
+        XCTAssertTrue(hint.waitForExistence(timeout: 30), "no hint on the page")
+        sleep(1)
+        let from = hint.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: hint.coordinate(withNormalizedOffset: CGVector(dx: 1.5, dy: 0.8)), withVelocity: 300, thenHoldForDuration: 0.1)
+        var saved: [[String: Any]] = []
+        for _ in 0..<20 where saved.isEmpty { sleep(1); saved = strokes(s.id, s.pages[0]) }
+        XCTAssertEqual(saved.count, 1, "the followed drag over a hint did not save one stroke")
+        let points = saved.first?["points"] as? [[Double]] ?? []
+        XCTAssertGreaterThan(points.count, 20, "the followed drag over a hint saved a stub of \(points.count) points")
+        XCTAssertLessThan(points.first?.first ?? 9999, 400, "the stroke lost its start on the hinted word")
+        XCTAssertFalse(web.staticTexts["die Tasse"].exists, "writing over the hint opened it")
+    }
+
     // MARK: 7: audio
 
     /// The recorder works in the shell (#118): the first Record press asks iOS for the microphone once (the shell grants

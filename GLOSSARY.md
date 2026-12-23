@@ -16,7 +16,7 @@ The one member who runs the server (Sajjad); the admin cannot be removed. _Avoid
 The secret, 24 characters from an alphabet without look-alike characters, that a member types once per device to log in; the server keeps only its hash. It also lets the device use Ask Claude (it replaced the agent key). _Avoid_: Password, agent key, token
 
 **Members page**:
-The admin's page listing every member with their trace stats (last visit, last Ask Claude, runs today, in the last 7 days and in all) where he adds a member, renames a member (himself too), replaces a key and removes a member. _Avoid_: Admin panel, dashboard
+The admin's page listing every member with their trace stats (last visit, logged-in devices and their types, last Ask Claude, runs today, in the last 7 days and in all) where he adds a member, renames a member (himself too), replaces a key and removes a member. _Avoid_: Admin panel, dashboard
 
 **Daily limit**:
 The 50 Ask Claude runs a member who is not the admin may start per Berlin day; it starts again at Berlin midnight. Separate from the server's limit of 10 runs at once. _Avoid_: Quota, credits
@@ -37,10 +37,10 @@ The wall's only way out to the network: a proxy the server opens for each Ask Cl
 The small program a walled Ask Claude run starts first: inside the wall it listens on the run's own loopback, hands each connection to the gate and starts Claude pointed at itself. _Avoid_: Tunnel, forwarder
 
 **Public**:
-A sheet or folder of the admin's that every member may open read-only (its backgrounds and audio, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
+A sheet or folder of the admin's that every member may open read-only (its backgrounds, audio and hints, its recorders and cameras as disabled controls, never the admin's ink, marks, recordings or photos) and copy; a sheet or folder is public when switched public itself or when any folder above it is public. Only the admin switches it. _Avoid_: Shared, published
 
 **Copy**:
-A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
+A snapshot of a public sheet (or of a public folder's whole tree, as a new top-level folder of the same name) made in a member's own space: new ids, the backgrounds, audio, hints and instructions and the original's notebook Ask AI guide, nothing written on the original. Later changes to the original never reach it. _Avoid_: Clone, fork, import
 
 ### Writing
 
@@ -111,6 +111,9 @@ A control placed on a page for one answer given as a photo of anything the sheet
 
 **Photo**:
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
+
+**Hint**:
+Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
 
 **Photo page**:
 A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
