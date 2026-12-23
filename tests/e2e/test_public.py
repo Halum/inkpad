@@ -12,6 +12,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from inkpad.members import add_member
 from tests.conftest import App, make_png
+from tests.e2e import test_sounds
 from tests.e2e.conftest import AXE, CANVAS_INK_JS
 from tests.e2e.test_hints import WORD, click_at, label, place, press, steps, tap
 
@@ -249,6 +250,29 @@ def test_a_member_opens_the_hints_of_a_public_sheet_and_of_the_copy(member: Page
     expect(member).not_to_have_url(re.compile(sheet["id"]))
     tap(member, 300, 415)
     expect(label(member)).to_be_visible()
+
+
+def test_a_member_plays_the_sounds_of_a_public_sheet_and_of_the_copy(
+    member: Page, app: App
+) -> None:
+    sheet = app.new_sheet("Hören")
+    test_sounds.place(app, sheet, {"box": WORD})
+    app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
+    member.goto(f"/#/sheet/{sheet['id']}")
+    member.wait_for_selector(".page canvas")
+    steps(member, *press("pen", test_sounds.ICON))
+    member.wait_for_timeout(650)  # the pen is no longer busy
+    expect(test_sounds.rest(member)).to_be_visible()
+    tap(member, *test_sounds.ICON)
+    expect(test_sounds.on(member)).to_be_visible()
+    member.mouse.click(*click_at(member, *test_sounds.ICON))
+    expect(test_sounds.rest(member)).to_be_visible()
+
+    member.get_by_role("button", name="Copy to my sheets").click()
+    member.wait_for_selector(".page[data-ink='loaded'] canvas")
+    expect(member).not_to_have_url(re.compile(sheet["id"]))
+    tap(member, *test_sounds.ICON)
+    expect(test_sounds.on(member)).to_be_visible()
 
 
 def test_a_member_copies_a_public_folder_from_the_public_section(member: Page, app: App) -> None:
