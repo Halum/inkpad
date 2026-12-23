@@ -13,7 +13,7 @@ from playwright.sync_api import Browser, Page, expect
 
 from inkpad.members import COOKIE, add_member, registry
 from tests.conftest import App, Client
-from tests.e2e.conftest import AXE
+from tests.e2e.conftest import AXE, log_in
 
 FAKE = [sys.executable, str(Path(__file__).parent.parent / "fixtures" / "fake_agent.py")]
 KEY_RE = re.compile(r"^[a-km-np-z2-9]{24}$")
@@ -135,7 +135,40 @@ def test_the_members_page_shows_how_many_devices_each_member_is_logged_in_on(
     headers = page.get_by_role("columnheader").all_inner_texts()
     assert headers[headers.index("Last visit") + 1] == "Devices"
     row = page.get_by_role("row", name=re.compile("^Ann"))
-    expect(row.get_by_role("cell").nth(1)).to_have_text("2")  # after Last visit
+    expect(row.get_by_role("cell").nth(1)).to_have_text(
+        "2 (unknown \N{MULTIPLICATION SIGN}2)"
+    )  # after Last visit
+
+
+MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15"
+
+
+@pytest.mark.parametrize(
+    ("ua", "touch_points", "shown"),
+    [
+        (MAC, 5, "iPad"),  # an iPad's Safari calls itself a Mac
+        (MAC, 0, "Mac"),
+        ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1", 5, "iPhone"),
+        ("Mozilla/5.0 (Linux; Android 10; K) Chrome/140.0.0.0 Mobile Safari/537.36", 5, "Android"),
+        ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0", 10, "Windows"),
+        ("Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0.0.0", 0, "Linux"),
+        ("Something else", 0, "Other"),
+    ],
+)
+def test_the_members_page_shows_the_type_of_a_device(
+    browser: Browser, app: App, ua: str, touch_points: int, shown: str
+) -> None:
+    context = browser.new_context(user_agent=ua, base_url=f"http://127.0.0.1:{app.port}")
+    context.add_init_script(
+        "Object.defineProperty(Navigator.prototype, 'maxTouchPoints',"
+        f" {{ get: () => {touch_points} }})"
+    )
+    log_in(context, app)
+    page = context.new_page()
+    page.goto("/#/members")  # opened directly: its own type is already in the first table
+    row = page.get_by_role("row", name=re.compile("^Admin"))
+    expect(row.get_by_role("cell").nth(1)).to_have_text(re.compile(rf"\b{shown}\b"))
+    context.close()
 
 
 def test_replacing_the_admins_own_key_shows_it_before_logging_out(page: Page, app: App) -> None:

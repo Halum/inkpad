@@ -4091,6 +4091,17 @@ const whoAmI = () =>
     throw err;
   }));
 
+/** This device's type, one of DEVICES in inkpad/members.py. An iPad's Safari calls itself a Mac, so touch points decide; a Mac with a touch screen may show as iPad. */
+function deviceType() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPod/.test(ua)) return "iPhone";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+  return ["Android", "Windows", "Macintosh", "Linux"].find((t) => ua.includes(t))?.replace("Macintosh", "Mac") ?? "Other";
+}
+
+/** Tells the server the type once per page load, for the Members page; a failure waits for the next load. */
+const deviceReported = api("POST", "/api/device", { device: deviceType() }).catch(() => {});
+
 /** Where each folder this device has listed last sat ("" for the main list), kept after it is gone. @type {Map<string, string>} */
 const lastParent = new Map();
 
@@ -4425,9 +4436,13 @@ function showKey(title, key) {
   });
 }
 
-/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, devices: number, space: number, spaceLimit: number | null }} MemberRow */
+/** @typedef {{ id: string, name: string, admin: boolean, lastVisit: string | null, lastAsk: string | null, today: number, week: number, lifetime: number, devices: number, deviceTypes: Record<string, number>, space: number, spaceLimit: number | null }} MemberRow */
 
 const MB = 1024 * 1024;
+/** "3 (Android, iPad ×2)", or "0". @param {MemberRow} m */
+const devicesText = (m) =>
+  m.devices + (m.devices ? " (" + Object.entries(m.deviceTypes).map(([type, n]) => type + (n > 1 ? " ×" + n : "")).join(", ") + ")" : "");
+
 /** A space's size, against its cap when it has one (agent ADR 0039). @param {MemberRow} m */
 const spaceText = (m) => (m.space / MB).toFixed(1) + " MB" + (m.spaceLimit === null ? "" : " of " + Math.round(m.spaceLimit / MB) + " MB");
 
@@ -4446,6 +4461,7 @@ async function showMembers(token) {
     location.hash = "#/"; // the server refuses the page's endpoints for everyone else
     return;
   }
+  await deviceReported; // so this device's own type is in the reply
   const { members } = /** @type {{ members: MemberRow[] }} */ (await api("GET", "/api/members"));
   if (token !== route) return;
   const back = h("a", { class: "btn glyph back", href: "#/", "aria-label": "Back to all sheets" }, "‹");
@@ -4489,7 +4505,7 @@ async function showMembers(token) {
       actions.append(remove);
     }
     const name = h("th", { scope: "row" }, m.name + (m.admin ? " (admin)" : ""));
-    return h("tr", {}, name, ...[shortWhen(m.lastVisit), String(m.devices), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime), spaceText(m)].map((t) => h("td", {}, t)), h("td", {}, actions));
+    return h("tr", {}, name, ...[shortWhen(m.lastVisit), devicesText(m), shortWhen(m.lastAsk), String(m.today), String(m.week), String(m.lifetime), spaceText(m)].map((t) => h("td", {}, t)), h("td", {}, actions));
   });
   view.replaceChildren(h("div", { class: "members-wrap" }, h("table", { class: "members" }, h("thead", {}, head), h("tbody", {}, ...rows))));
 }

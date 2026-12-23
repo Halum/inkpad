@@ -1,9 +1,9 @@
 """Members: the registry, member keys, login sessions and the first start (agent ADR 0032).
 
 The data root holds members.json (one entry per member: id, name, admin flag, key hash) and
-sessions.json (the hash of each login's token with its member and expiry). The server and the
-terminal command both write them, so every writer takes an exclusive lock on members.lock and
-rereads the file before changing it. Each member's data lives in spaces/<member id>, served by
+sessions.json (the hash of each login's token with its member, expiry and device type). The server
+and the terminal command both write them, so every writer takes an exclusive lock on members.lock
+and rereads the file before changing it. Each member's data lives in spaces/<member id>, served by
 that member's own Store and Agent (agent ADR 0033).
 """
 
@@ -22,7 +22,7 @@ import shutil
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +35,7 @@ from inkpad.store import (
     MB,
     UPDATE_SCAN_SECONDS,
     CorruptError,
+    InvalidError,
     Json,
     Limits,
     NotFoundError,
@@ -64,6 +65,8 @@ SPACES = "spaces"
 CLAUDE = "claude"  # claude/<member id>: each member's Claude folder, outside every space
 MOVED = ("sheets", "trash", "inbox", "folders.json", "order.json")  # into the admin space
 COOKIE = "inkpad_session"
+# What a page may say its device is (agent ADR 0035): the type only, no browser string or model.
+DEVICES = ("iPad", "iPhone", "Android", "Mac", "Windows", "Linux", "Other")
 NAME_MAX = 40
 ID_NAME = re.compile("[0-9a-f]{12}")
 DEBUG = "debug"  # debug logs: data/debug/<member id>/ and its flags/, pruned per member
@@ -155,13 +158,14 @@ def _stamp(root: Path, member_id: str, now: float, *, ask: bool = False) -> None
 
 
 def stats(root: Path, now: float) -> list[Json]:
-    """Every member with the trace stats the admin page shows (never the key hash), and devices:
-    how many live logins the member has now, counted from sessions.json, not stored."""
+    """Every member with the trace stats the admin page shows (never the key hash), and the
+    member's live logins in sessions.json: how many (devices) and of which type (deviceTypes)."""
     root = root.resolve()
     week = _week(now)
-    devices = Counter(
-        str(s.get("member")) for s in _sessions(root).values() if float(s.get("expires", 0)) > now
-    )
+    devices: dict[str, Counter[str]] = defaultdict(Counter)
+    for s in _sessions(root).values():
+        if float(s.get("expires", 0)) > now:
+            devices[str(s.get("member"))][str(s.get("device", "unknown"))] += 1
     found = []
     for m in _members(root):
         runs = dict(m.get("runs", {}))
@@ -175,7 +179,8 @@ def stats(root: Path, now: float) -> list[Json]:
                 "today": int(runs.get(week[0], 0)),
                 "week": sum(int(runs.get(day, 0)) for day in week),
                 "lifetime": int(m.get("lifetime", 0)),
-                "devices": devices[str(m["id"])],
+                "devices": devices[str(m["id"])].total(),
+                "deviceTypes": dict(sorted(devices[str(m["id"])].items())),
             }
         )
     return found
@@ -823,6 +828,19 @@ class Members:
         if entry is None or float(entry["expires"]) <= self.clock():
             return None
         return str(entry["member"])
+
+    def set_device(self, token: str | None, device: object) -> bool:
+        """Keep the device type the page reports with its login, written only when it changed;
+        False when the login ended meanwhile."""
+        if device not in DEVICES:
+            raise InvalidError("device must be one of " + ", ".join(DEVICES))
+        with _locked(self.root):
+            sessions = _sessions(self.root)
+            entry = sessions.get(_hash(token or ""))
+            if entry is not None and entry.get("device") != device:
+                entry["device"] = device
+                self._save(sessions)
+        return entry is not None
 
     def logout(self, token: str | None) -> None:
         if not token:
