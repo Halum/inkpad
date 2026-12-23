@@ -202,12 +202,12 @@ A sound is a small speaker at the upper corner of words of the page; a finger ta
 
 1. Measure the words as for a hint, as one box `[x, y, w, h]`; for a sentence that wraps, only its part on the last line. The speaker takes about 25 units beside the box, at its top: right of it, or left of it with `"side": "left"` when print follows right behind the words.
 2. Pick a sound id: 12 lowercase hex (`openssl rand -hex 6`).
-3. Copy the recording (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/sound-<soundId>.mp3` (or `.m4a`). The server makes no recordings itself.
+3. Copy the recording (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/sound-<soundId>.mp3` (or `.m4a`). Without a recording, on a server with speech on (`INKPAD_SPEECH`, off by default), skip this step: the server makes it from `say` when the sheet's owner next opens the sheet (reading it as below counts), a second or two each. The words then go to Microsoft, so for anything private use a recording.
 4. Write the whole `$SPACE/sheets/<sheetId>/sounds.json` (carry over the existing items from the file itself: the reply leaves out `say`, `lang` and every sound without a recording), as a `.tmp-` file renamed over `sounds.json`:
    `{ "items": [ { "id": "<soundId>", "page": "<pageId>", "box": [138, 372, 145, 28], "say": "der Nachbar", "lang": "de", "side": "right" } ] }` (`say` what is spoken, 1 to 300 characters on one line; `lang` `de` or `en`, default `de`; `side` default `right`).
-5. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `sounds` with its `file`. Invalid items and those without a recording are missing there, so compare counts. Devices see it on their next sheet open or reconnect, not live.
+5. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `sounds` with its `file`. Invalid items and those without a recording are missing there, so compare counts, and with speech on read it again after a few seconds; still missing then, look for `speech` in the server log. Devices see your edit on their next sheet open or reconnect, and clips the server makes at once.
 
-To replace a recording give the sound a new id; an `.m4a` beside an old `.mp3` is never heard. A replaced page has a new id and loses its sounds: place them again. No sound where hearing the words gives away what the page tests.
+To replace a recording, or change `say`, give the sound a new id; an `.m4a` beside an old `.mp3` is never heard. A replaced page has a new id and loses its sounds: place them again. No sound where hearing the words gives away what the page tests.
 
 ## Update a sheet in place (add, replace, delete pages)
 

@@ -10,6 +10,7 @@ from inkpad.agent import command_from_env
 from inkpad.live import LiveServer
 from inkpad.members import FIRST_KEY, Members, Spaces, limits_from_env, setup
 from inkpad.server import allowed_host_names, make_server
+from inkpad.speak import command_from_env as speech_from_env
 
 logging.basicConfig(level=logging.INFO)
 host = os.environ.get("INKPAD_HOST", "0.0.0.0")  # noqa: S104
@@ -30,6 +31,7 @@ spaces = Spaces(  # one store and one agent per member (agent ADR 0033)
     transcribe_command=shlex.split(os.environ.get("INKPAD_TRANSCRIBE_COMMAND", "")) or None,
     transcribe_model=Path(os.environ.get("INKPAD_TRANSCRIBE_MODEL", "models/faster-whisper-small")),
     transcribe_timeout=float(os.environ.get("INKPAD_TRANSCRIBE_TIMEOUT", "900")),
+    speech_command=speech_from_env(os.environ),  # the voice that makes clips (agent ADR 0073)
 )
 live = LiveServer(spaces, host, ws_port, allowed_host_names(extra), http_port=port, members=members)
 server = make_server(spaces, host, port, allowed_hosts=extra, ws_port=live.port, members=members)
@@ -42,3 +44,4 @@ except KeyboardInterrupt:
 finally:
     live.shutdown()
     server.server_close()
+    spaces.speaker.close()

@@ -824,6 +824,36 @@ class Store:
 
         return self._load_placed(sheet, "sounds.json", with_clip, SOUNDS_MAX_PER_PAGE)
 
+    def unspoken(self, sheet_id: str) -> list[Sound]:
+        """The sheet's sounds that have words but no clip yet, for the voice (spec #207)."""
+        with self._lock:
+            return self._unspoken(sheet_id)
+
+    def _unspoken(self, sheet_id: str) -> list[Sound]:
+        """unspoken with the lock held; a link or FIFO under a clip's name is left alone."""
+        folder = self._sheet_dir(sheet_id)
+        return [
+            s
+            for s in self._load_sounds(self._read_sheet(sheet_id))
+            if not any(os.path.lexists(folder / f"sound-{s['id']}.{ext}") for ext in AUDIO_EXTS)
+        ]
+
+    def save_clip(self, sheet_id: str, sound: Sound, clip: bytes) -> bool:
+        """Keep a clip the voice made, and say whether it was kept: only while its sound is still
+        there with the same page, words and language, and has no clip (spec #207, review B3)."""
+
+        def asked(s: Sound) -> tuple[str, str, str, str]:
+            return s["id"], s["page"], s["say"], s["lang"]
+
+        # Not `filling`: an upload holds it while it reads the client's body, and the one worker
+        # that calls this serves every member. Beside one the space may end one clip over its cap.
+        with self._lock:
+            if asked(sound) not in map(asked, self._unspoken(sheet_id)):
+                return False
+            self._room(size=len(clip))
+            _atomic_write(self._sheet_dir(sheet_id) / f"sound-{sound['id']}.mp3", clip)
+            return True
+
     def _camera(self, sheet_id: str, camera_id: str) -> Camera:
         """A camera still placed in the sheet's cameras.json, with its photos; the lock is held."""
         sheet = self._read_sheet(sheet_id)
