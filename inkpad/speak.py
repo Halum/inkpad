@@ -33,6 +33,7 @@ ROOM = MB // 4  # what a space must have free before a voice is asked: 300 chara
 TIMEOUT = 20.0  # seconds one clip may take
 PAUSE = 60.0  # seconds the worker leaves the service alone after a failure
 GIVE_UP = 3  # failures in a row that empty the queue; the next sheet open fills it again
+GRACE = 1.0  # seconds a finished voice's output may stay open, held by something it left behind
 TRIES = 3  # of one sound while its sheet is queued: words the service fails on never loop
 NO_AUDIO = "NoAudioReceived"  # the service answered, but has nothing to say for these words
 BUNDLE = 1.0  # seconds between two rounds of messages while clips are being made
@@ -67,8 +68,25 @@ def _is_mp3(data: bytes) -> bool:
 def _kill(proc: subprocess.Popen[bytes]) -> None:
     """Kill the voice with whatever it started; it leads its own process group."""
     if proc.poll() is None:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        _kill_group(proc.pid)
+
+
+def _kill_group(pid: int) -> None:
+    # PermissionError: macOS, for a process that has just ended and is not reaped yet.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def _drain(readers: list[threading.Thread], pid: int) -> None:
+    """Wait for the end of an ended voice's output; what it left behind holding it is killed, so
+    the one worker never waits for that."""
+    end = time.monotonic() + GRACE
+    for reader in readers:
+        reader.join(max(0, end - time.monotonic()))
+    if any(reader.is_alive() for reader in readers):
+        _kill_group(pid)
+        for reader in readers:
+            reader.join(GRACE)
 
 
 @dataclass
@@ -227,8 +245,7 @@ class Speaker:
             timed_out = True
             _kill(proc)
             proc.wait()
-        for reader in readers:
-            reader.join()
+        _drain(readers, proc.pid)
         with self._cond:
             self._proc = None
         if timed_out:

@@ -1,5 +1,6 @@
 """Sounds 2 (#209): the server makes missing clips with a text-to-speech voice, one at a time."""
 
+import errno
 import importlib.util
 import io
 import json
@@ -215,6 +216,39 @@ def test_a_wrappers_own_child_is_killed_with_it(
     (call,) = voice.calls(1)
     assert gone(call["pid"])
     wait_for_log(caplog, "timed out")
+
+
+def test_a_child_that_outlives_the_voice_holds_no_other_clip_back(
+    start: Callable[..., App], voice: Voice, tmp_path: Path
+) -> None:
+    left = tmp_path / "left"
+    wrapper = ["sh", "-c", f'sleep 60 & echo $! >> "{left}"; "$@"', "sh", *voice.command]
+    app = start(speech_command=wrapper)
+    sid, _ = speaking(app, "eins", "zwei")
+    open_sheet(app.client, sid)
+    assert len(made(app, sid, 2)) == 2
+    assert all(gone(int(pid)) for pid in left.read_text().split())
+
+
+def test_a_voice_that_ends_as_it_is_killed_stops_nothing(
+    start: Callable[..., App], voice: Voice, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = start(speech_command=voice.command)
+    voice.hold()
+    sid, _ = speaking(app, "eins")
+    open_sheet(app.client, sid)
+    voice.calls(1)
+    real = os.killpg
+
+    def ended(pid: int, sig: int) -> None:
+        real(pid, sig)
+        raise PermissionError(errno.EPERM, "Operation not permitted")  # macOS, not reaped yet
+
+    monkeypatch.setattr(os, "killpg", ended)
+    assert app.live
+    speaker = app.live.spaces.speaker
+    speaker.close()
+    assert not any(t.is_alive() for t in speaker._threads)
 
 
 def test_a_clip_the_disk_does_not_take_is_logged(
