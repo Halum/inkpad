@@ -81,7 +81,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
- * @property {number} news how many camera and hints messages (and rereads) came, so a sheet reply read meanwhile is not taken for newer
+ * @property {number} news how many camera, hints and sounds messages (and rereads) came, so a sheet reply read meanwhile is not taken for newer
  * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
  * @property {HintItem[]} hints the sheet's hints (spec #200)
  * @property {SoundItem[]} sounds the sheet's sounds that can play (spec #207)
@@ -1614,7 +1614,7 @@ function onHints(s, hints) {
   for (const p of s.pages) renderLayer(s, p);
 }
 
-/** The sheet's sounds changed (the full list): as for hints, a page not here yet shows its own when it comes. @param {Session} s @param {SoundItem[]} sounds */
+/** The sheet's sounds changed, or the server made clips (the socket's sounds message, the full list): as for hints, a page not here yet shows its own when it comes. @param {Session} s @param {SoundItem[]} sounds */
 function onSounds(s, sounds) {
   s.news++;
   s.sounds = sounds;
@@ -3420,7 +3420,7 @@ function liveSocket(s) {
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown, sounds?: unknown }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};
@@ -3469,6 +3469,8 @@ function liveSocket(s) {
       onCamera(s, /** @type {{ id: string, photos: PhotoItem[] }} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "hints" && Array.isArray(msg.hints)) {
       onHints(s, /** @type {HintItem[]} */ (msg.hints));
+    } else if (msg.type === "sounds" && Array.isArray(msg.sounds)) {
+      onSounds(s, /** @type {SoundItem[]} */ (msg.sounds));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
