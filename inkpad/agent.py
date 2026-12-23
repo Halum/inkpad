@@ -122,7 +122,7 @@ SOUND_LINES = (  # only with speech on: without it nothing makes the recordings 
     "Sounds: words of a page the writer can hear. A small speaker stands at their upper corner and"
     " a tap plays them; the server makes the recording, and a page PNG never shows sounds. A text"
     " item of a layout may carry them:",
-    '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch ist rund.", "size": 40, "sounds":'
+    '{"kind": "text", "x": 120, "y": 200, "text": "Hier ist ein Tisch", "size": 40, "sounds":'
     ' [{"on": "Tisch", "say": "der Tisch"}]} ("on" is an exact part of that item\'s text, the first'
     ' place it stands counts, and the server finds where it is drawn; "say" is what is spoken, "on"'
     " when left out, 1 to 300 characters on one line with a letter or digit; optional"

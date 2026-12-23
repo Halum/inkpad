@@ -3623,7 +3623,7 @@ def _spoken(sound: Json, say: object) -> Json:
     if not isinstance(say, str) or not _valid_say(say):
         raise _fail(
             f"a sound's say must be 1 to {SOUND_SAY_MAX} characters on one line, with a letter or"
-            " digit and no control characters"
+            " digit and no control or unassigned characters"
         )
     lang = sound.get("lang", "de")
     if lang not in ("de", "en"):
@@ -3710,7 +3710,8 @@ def _replaced_sounds(page: str, here: list[Sound], given: list[Json]) -> list[So
     and clip; one equal to a sound no id names keeps it too, each at most once."""
     old = {s["id"]: s for s in here}
     named = {entry.get("id") for entry in given}
-    spare = [s for s in here if s["id"] not in named]
+    # those with a recording first: of two equal ones, that is the one to keep
+    spare = sorted((s for s in here if s["id"] not in named), key=lambda s: "file" not in s)
     after: list[Sound] = []
     for n, entry in enumerate(given, 1):
         if "id" in entry:
@@ -4173,9 +4174,13 @@ def _valid_sound(item: object, pages: set[str]) -> Sound | None:
 
 def _valid_say(say: str) -> bool:
     """1 to 300 characters once trimmed, on one line, with a letter or digit to speak, and no
-    control or format character but the joiners."""
+    control or format character but the joiners. Code points that are no character (Cn) are out
+    too: the voice's request is XML, which forbids some, and the service's answer to a broken
+    one could count as an outage and pause the voice for everyone."""
     say = say.strip()
     plain = re.sub("[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", say)
+    if any(unicodedata.category(c) == "Cn" for c in plain):
+        return False
     return len(say) <= SOUND_SAY_MAX and any(map(str.isalnum, plain)) and not _has_control(plain)
 
 

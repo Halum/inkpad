@@ -139,6 +139,28 @@ def test_an_equal_entry_keeps_its_id_and_the_rest_goes_to_the_trash(agent_app: A
     assert made(agent_app, sheet_id, 1) == [f"sound-{SOUND}.mp3"]
 
 
+def test_an_equal_entry_keeps_the_twin_that_has_the_recording(agent_app: App) -> None:
+    sheet_id, page = sheet_with(agent_app, sound("", id=SOUND2), sound(""))
+    put_clip(agent_app, sheet_id)
+    _run(agent_app, sheet_id, "update", [set_sounds(page, {"box": BOX, "say": "der Hund"})])
+    assert reply_sounds(agent_app.client, sheet_id) == [shown(page)]
+
+
+def test_later_ops_see_the_sounds_earlier_ones_left(agent_app: App) -> None:
+    sheet_id, page = sheet_with(agent_app, sound(""), sound("", id=SOUND2, say="weg"))
+    put_clip(agent_app, sheet_id)
+    draw = {"op": "draw_on", "page": page, "layout": [says("eins", {"on": "eins"})]}
+    ops = [set_sounds(page, {"id": SOUND}), draw, set_sounds(page, NEW, {"id": SOUND}), draw]
+    _run(agent_app, sheet_id, "update", ops)
+    assert [s["say"] for s in saved(agent_app, sheet_id)] == ["neu", "der Hund", "eins"]
+    assert reply_sounds(agent_app.client, sheet_id) == [shown(page)]
+    background = {"op": "set_background", "page": page, "layout": []}
+    note = _note(agent_app, {"ops": [background, set_sounds(page, {"id": SOUND})]})
+    assert _ask(agent_app, sheet_id, {"kind": "update", "note": note}).status == 202
+    assert _wait_not_working(agent_app, sheet_id) == "failed"
+    assert reply_sounds(agent_app.client, sheet_id) == [shown(page)]
+
+
 def test_an_equal_entry_never_takes_the_sound_an_id_keeps(agent_app: App) -> None:
     sheet_id, page = sheet_with(agent_app, sound(""))
     same = {"box": BOX, "say": "der Hund"}
@@ -218,12 +240,13 @@ def on_text(*sounds: object, **fields: Any) -> dict[str, Any]:
         (on_text({"on": WORDS, "say": f"{WORDS}\n{WORDS}"}), "layout item 2: "),
         (on_text({"on": WORDS, "say": WORDS * 51}), "layout item 2: "),
         (on_text({"on": WORDS, "say": None}), "layout item 2: "),
+        (on_text({"on": WORDS, "say": WORDS + chr(0xFFFE)}), "layout item 2: a sound's say"),
         (on_text({"on": WORDS, "lang": "fr"}), "layout item 2: "),
         (on_text({"on": WORDS, "lang": ["de"]}), "layout item 2: "),
         (on_text({"on": WORDS, "side": "top"}), "layout item 2: "),
         (on_text(WORDS), "layout item 2: "),
         (on_text({"on": WORDS}, x=1240), "layout item 2: "),  # drawn outside the page
-        (on_text(*[{"on": WORDS}] * 60), ""),  # with the old one it is 61
+        (on_text(*[{"on": WORDS}] * 60), "at most 60 sounds per page"),  # with the old one it is 61
         (
             {
                 "op": "draw_on",
@@ -232,9 +255,9 @@ def on_text(*sounds: object, **fields: Any) -> dict[str, Any]:
             },
             "layout item 1: ",
         ),
-        ({"op": "set_sounds", "page": "0" * 12, "sounds": []}, ""),
-        ({"op": "set_sounds", "page": "PAGE"}, ""),
-        (set_sounds("PAGE", *[NEW] * 61), ""),
+        ({"op": "set_sounds", "page": "0" * 12, "sounds": []}, "page is not a page of this sheet"),
+        ({"op": "set_sounds", "page": "PAGE"}, "sounds must be a list of at most 60"),
+        (set_sounds("PAGE", *[NEW] * 61), "sounds must be a list of at most 60"),
         ({"op": "set_sounds", "page": "PAGE", "sounds": [NEW, WORDS]}, "sound 2: "),
         (set_sounds("PAGE", NEW, {"box": OTHER}), "sound 2: "),
         (set_sounds("PAGE", {"say": WORDS}), "sound 1: "),
