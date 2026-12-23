@@ -593,7 +593,8 @@ class Spaces:
             return _hidden(lambda: source.public_view(sheet_id))
 
     def file(self, member_id: str, sheet_id: str, name: str) -> Path:
-        """A background or audio file of the member's own sheet, else of a public sheet."""
+        """A background, audio file or sound clip of the member's own sheet, else of a public
+        one."""
         try:
             return self.store(member_id).media_path(sheet_id, name)
         except NotFoundError:

@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), let a word or sentence be heard at a tap (sounds), write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
 ---
 
 # Ink Pad (operating it as an agent)
@@ -195,6 +195,19 @@ A hint is text hidden behind words of the page: a dotted line under them, opened
 Ask Claude writes hints itself on a make or update (agent ADR 0071), unasked, and devices see those at once. For a sheet that must have none, say "no hints" in its `instructions.md` or the notebook's guide. A run that changes hints rewrites `hints.json`: the old file is in `$SPACE/trash/<stamp>-<sheetId>-hints/`.
 
 When the page tests the very thing a hint would tell, write a clue, not the answer, unless the user asked for the answer. A replaced page has a new id and loses its hints: place them again.
+
+## Add sounds to a page (hear a word or a sentence)
+
+A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, the next play is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
+
+1. Measure the words as for a hint, as one box `[x, y, w, h]`; for a sentence that wraps, only its part on the last line. The speaker takes about 25 units beside the box, at its top: right of it, or left of it with `"side": "left"` when print follows right behind the words.
+2. Pick a sound id: 12 lowercase hex (`openssl rand -hex 6`).
+3. Copy the recording (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/sound-<soundId>.mp3` (or `.m4a`). The server makes no recordings itself.
+4. Write the whole `$SPACE/sheets/<sheetId>/sounds.json` (carry over the existing items from the file itself: the reply leaves out `say`, `lang` and every sound without a recording), as a `.tmp-` file renamed over `sounds.json`:
+   `{ "items": [ { "id": "<soundId>", "page": "<pageId>", "box": [138, 372, 145, 28], "say": "der Nachbar", "lang": "de", "side": "right" } ] }` (`say` what is spoken, 1 to 300 characters on one line; `lang` `de` or `en`, default `de`; `side` default `right`).
+5. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists it under `sounds` with its `file`. Invalid items and those without a recording are missing there, so compare counts. Devices see it on their next sheet open or reconnect, not live.
+
+To replace a recording give the sound a new id; an `.m4a` beside an old `.mp3` is never heard. A replaced page has a new id and loses its sounds: place them again. No sound where hearing the words gives away what the page tests.
 
 ## Update a sheet in place (add, replace, delete pages)
 

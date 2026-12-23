@@ -188,6 +188,17 @@ body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cur
   position: absolute; width: max-content; max-width: 60%; padding: 1px 7px; border-radius: 5px; background: #fff3c9; color: #4a3a0a;
   font: 13px/1.35 "Ink Pad Bengali", "Avenir Next", "Segoe UI", system-ui, sans-serif; font-size: max(13px, 1.95cqw); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* Sounds (spec #207): a speaker like a raised exponent, 24 page units but never under 14 px, growing away from the words and kept inside the page. */
+.hints .sound {
+  --size: max(14px, calc(100cqw * 24 / 1240));
+  position: absolute; width: var(--size); height: var(--size); min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: #5b6f82;
+  left: clamp(0px, var(--x), calc(100% - var(--size))); top: clamp(0px, calc(var(--y) - var(--size) / 2), calc(100% - var(--size)));
+}
+.hints .sound.left { left: clamp(0px, calc(var(--x) - var(--size)), calc(100% - var(--size))); }
+.hints .sound.on { color: var(--accent); }
+.hints .sound svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+.hints .sound:not(.on) path + path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.hints .sound.on path + path { fill: #fff; }
 /* Text mode: the open field sits on the page with its baseline on the tapped spot. */
 body.text-mode .page canvas { cursor: text; }
 .page input.typed {

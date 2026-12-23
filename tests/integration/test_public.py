@@ -192,6 +192,7 @@ def test_a_member_reads_a_public_sheet_stripped_to_its_backgrounds_and_audio(
         ],
         "cameras": [{"id": CAM, "page": page["id"], "x": 90, "y": 100, "label": "Heft"}],
         "hints": [],
+        "sounds": [],
         "position": None,
     }
     photo = sheet["cameras"][0]["photos"][0]["file"]
