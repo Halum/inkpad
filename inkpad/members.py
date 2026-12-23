@@ -559,6 +559,12 @@ class Spaces:
             sounds = store.get_sheet(sheet_id)["sounds"]
             self._recorder_changed(member_id, sheet_id, {"type": "sounds", "sounds": sounds})
 
+    def _sounds_written(self, member_id: str, store: Store, sheet_id: str) -> None:
+        """After an Ask AI run changed the sheet's sounds: tell its devices, then have the voice
+        make the clips that are missing."""
+        self._sounds_changed(member_id, store, sheet_id)
+        self.speaker.add(member_id, store, sheet_id)
+
     def _resume(self, member_id: str, store: Store) -> None:
         """At start, a transcription a restart cut off runs again once; cut off again, it fails."""
         for sheet_id, recorder_id, recorded, retried in store.transcribing():
@@ -725,10 +731,16 @@ class Spaces:
         config.mkdir(mode=0o700, parents=True, exist_ok=True)
         _move_transcripts(store.sheets, config)
         agent = Agent(
-            store, self.command, config=config, timeout=self.timeout, env_file=self.env_file
+            store,
+            self.command,
+            config=config,
+            timeout=self.timeout,
+            env_file=self.env_file,
+            speech=self.speaker.command is not None,
         )
         agent.listener = lambda sheet, state, reply: self._announce(member_id, sheet, state, reply)
         store.hints_listener = lambda sheet: self._hints_changed(member_id, store, sheet)
+        store.sounds_listener = lambda sheet: self._sounds_written(member_id, store, sheet)
         self._open[member_id] = (store, agent)
 
     def _announce(self, member_id: str, sheet: str, state: str, reply: Json | None) -> None:

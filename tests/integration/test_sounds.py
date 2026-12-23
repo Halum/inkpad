@@ -108,6 +108,9 @@ def test_limits_and_joiners_are_accepted(app: App, fields: dict[str, Any]) -> No
         {"say": "a\tb"},
         {"say": "a\N{RIGHT-TO-LEFT OVERRIDE}b"},
         {"say": "a" + chr(0xD800) + "b"},
+        {"say": "a" + chr(0xFFFE)},  # no character: XML, which the voice's request is, forbids it
+        {"say": "a" + chr(0xFFFF)},
+        {"say": "a" + chr(0x1FFFE)},
         {"lang": "fr"},
         {"lang": None},
         {"lang": []},

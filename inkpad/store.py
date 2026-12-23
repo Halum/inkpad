@@ -651,8 +651,10 @@ class Store:
         for folder in (self.sheets, self.trash, self.failed, self.processing):
             folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        # (sheet id) after a changes file changed the sheet's hints, called with no lock held
+        # (sheet id) after a changes file changed the sheet's hints or sounds, called with no lock
+        # held
         self.hints_listener: Callable[[str], None] | None = None
+        self.sounds_listener: Callable[[str], None] | None = None
         self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
         for tmp in list(self.data.rglob(".tmp-*")):
             if tmp.is_dir() and not tmp.is_symlink():
@@ -824,6 +826,11 @@ class Store:
 
         return self._load_placed(sheet, "sounds.json", with_clip, SOUNDS_MAX_PER_PAGE)
 
+    def sounds(self, sheet_id: str) -> list[Sound]:
+        """Every valid sound of the sheet, those still without a clip too."""
+        with self._lock:
+            return self._load_sounds(self._read_sheet(sheet_id))
+
     def unspoken(self, sheet_id: str) -> list[Sound]:
         """The sheet's sounds that have words but no clip yet, for the voice (spec #207)."""
         with self._lock:
@@ -846,7 +853,8 @@ class Store:
             return s["id"], s["page"], s["say"], s["lang"]
 
         # Not `filling`: an upload holds it while it reads the client's body, and the one worker
-        # that calls this serves every member. Beside one the space may end one clip over its cap.
+        # that calls this serves every member. Clips kept beside one may take the space over its
+        # cap, by at most that upload's size.
         with self._lock:
             if asked(sound) not in map(asked, self._unspoken(sheet_id)):
                 return False
@@ -2244,7 +2252,7 @@ class Store:
 
         The whole file is checked first (shape, limits, page ids of this sheet, the last page
         staying); an invalid file raises InvalidError and changes nothing. Ink is never touched.
-        When the sheet's hints changed, hints_listener is told once the lock is free.
+        When the sheet's hints or sounds changed, their listener is told once the lock is free.
         """
         with self._lock:
             sheet = self._read_sheet(sheet_id)
@@ -2253,6 +2261,7 @@ class Store:
             # Every background is drawn first: a drawing that fails changes nothing. A page's
             # working image carries one op's result into the next op on that page.
             hints = self._plan_hints(sheet, ops)
+            sounds = self._plan_sounds(sheet, ops)
             drawn = self._draw_changes(sheet, ops)
             added: dict[str, str] = {}  # an add_page op's stand-in page id -> the new page's
             for n, (op, (image, photo)) in enumerate(zip(ops, drawn, strict=True)):
@@ -2270,9 +2279,15 @@ class Store:
             if hints is not None:
                 for hint in hints:
                     hint["page"] = added.get(hint["page"], hint["page"])
-                self._write_hints(sheet, hints)
+                self._replace_placed(sheet, "hints", hints)
+            if sounds is not None:
+                for sound in sounds:
+                    sound["page"] = added.get(sound["page"], sound["page"])
+                self._write_sounds(sheet, sounds)
         if hints is not None and self.hints_listener:
             self.hints_listener(sheet_id)
+        if sounds is not None and self.sounds_listener:
+            self.sounds_listener(sheet_id)
         return len(ops)
 
     def _plan_hints(self, sheet: Sheet, ops: list[Json]) -> list[Hint] | None:
@@ -2282,7 +2297,7 @@ class Store:
         changed = False
         for n, op in enumerate(ops):
             kind, page = op["op"], op.get("page", _new_page(n))
-            if kind in ("recolor", "delete_page"):  # a deleted page's hints are dropped on read
+            if kind not in (*LAYOUT_OPS, "set_hints"):  # a deleted page's are dropped on read
                 continue
             with _at(f"op {n + 1}"):
                 given = op["hints"] if kind == "set_hints" else _layout_hints(op)
@@ -2302,20 +2317,59 @@ class Store:
                 changed = True
         return shown if changed else None
 
-    def _write_hints(self, sheet: Sheet, hints: list[Hint]) -> None:
-        """Replace hints.json, without the hints of pages that are gone; the old file goes to the
-        trash, so what a run dropped is never lost, and stays in place until the new one is on
-        disk. The lock is held."""
-        path = self._sheet_dir(sheet["id"]) / "hints.json"
+    def _plan_sounds(self, sheet: Sheet, ops: list[Json]) -> list[Sound] | None:
+        """The sheet's sounds as the ops leave them, by the rules of _plan_hints (spec #207)."""
+        shown = self._load_sounds(sheet)
+        changed = False
+        for n, op in enumerate(ops):
+            kind, page = op["op"], op.get("page", _new_page(n))
+            if kind not in (*LAYOUT_OPS, "set_sounds"):
+                continue
+            here = [s for s in shown if s["page"] == page]
+            with _at(f"op {n + 1}"):
+                if kind == "set_sounds":
+                    after = _replaced_sounds(page, here, op["sounds"])
+                else:
+                    after = list(here) if kind == "draw_on" else []
+                    after += [_new_sound(page, given) for given in _layout_sounds(op)]
+                if len(after) > SOUNDS_MAX_PER_PAGE:
+                    raise _fail(f"at most {SOUNDS_MAX_PER_PAGE} sounds per page")
+            if after != here:
+                shown = [s for s in shown if s["page"] != page] + after
+                changed = True
+        return shown if changed else None
+
+    def _write_sounds(self, sheet: Sheet, sounds: list[Sound]) -> None:
+        """Replace sounds.json, then move the clips no sound uses any more beside the old file in
+        the trash; the clips of a page that is gone went with it. The lock is held."""
+        kept = {s["id"] for s in sounds}
+        dropped = [s["id"] for s in self._load_sounds(sheet) if s["id"] not in kept]
+        dest = self._replace_placed(sheet, "sounds", sounds)
+        folder = self._sheet_dir(sheet["id"])
+        for name in (f"sound-{ident}.{ext}" for ident in dropped for ext in AUDIO_EXTS):
+            if os.path.lexists(folder / name):  # a link moves as itself, never followed
+                (folder / name).replace(dest / name)
+
+    def _replace_placed(self, sheet: Sheet, kind: str, items: Sequence[Placed]) -> Path:
+        """Replace hints.json or sounds.json, without the items of pages that are gone; the old
+        file goes to the trash folder returned, so what a run dropped is never lost, and stays in
+        place until the new one is on disk. The lock is held."""
+        path = self._sheet_dir(sheet["id"]) / f"{kind}.json"
+        dest = self.trash / f"{_trash_stamp()}-{sheet['id']}-{kind}"
         if os.path.lexists(path):
-            dest = self.trash / f"{_trash_stamp()}-{sheet['id']}-hints"
             dest.mkdir()
             if regular(path):
                 os.link(path, dest / path.name)
-            else:  # it never held a hint: it moves as itself, never followed (agent ADR 0038)
+            else:  # it never held an item: it moves as itself, never followed (agent ADR 0038)
                 path.replace(dest / path.name)
         pages = {p["id"] for p in sheet["pages"]}
-        _atomic_write(path, _dump({"items": [h for h in hints if h["page"] in pages]}))
+        rows = [
+            {k: v for k, v in item.items() if k != "file"}
+            for item in items
+            if item["page"] in pages
+        ]
+        _atomic_write(path, _dump({"items": rows}))
+        return dest
 
     def _room_for_changes(self) -> None:
         """A run's changes keep to the size cap too: past it the whole file is refused."""
@@ -3357,13 +3411,16 @@ def _image_background(src: Path, work: Path) -> Path:
 
 
 MAX_OPS = 50
-PAGE_OPS = ("set_background", "draw_on", "recolor", "set_hints", "delete_page")  # on one page
+LAYOUT_OPS = ("add_page", "set_background", "draw_on")  # these may carry a layout
+# On one page there is:
+PAGE_OPS = ("set_background", "draw_on", "recolor", "set_hints", "set_sounds", "delete_page")
 MAX_LAYOUT_ITEMS = 200
 MAX_BOXES = 50
 MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
 MAX_MEASURED_HINTS = 600  # hints on text items per changes file: each lays its line out again
+MAX_SOUNDS = 600  # per changes file, set_sounds entries too: each may be a request to the voice
 MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
 
 
@@ -3417,9 +3474,10 @@ def _layout_item(item: object) -> Json:
             "size": size,
             "color": color,
             "hints": _item_hints(item.get("hints", []), text),
+            "sounds": _item_sounds(item.get("sounds", []), text),
         }
-    if "hints" in item:
-        raise _fail("only a text item takes hints")
+    if "hints" in item or "sounds" in item:
+        raise _fail("only a text item takes hints and sounds")
     if kind == "line":
         points = item.get("points")
         if not isinstance(points, list) or not 2 <= len(points) <= MAX_LINE_POINTS:
@@ -3498,15 +3556,24 @@ def _layout_hints(op: Json) -> list[tuple[list[list[float]], str]]:
                     f"{where}: at most {HINT_BOXES_MAX} hints in a group"
                     f" and {HINTS_MAX_PER_PAGE} on a page"
                 )
-            start = item["text"].index(hint["on"])
-            left, top, right, bottom = text_extent(
-                item["text"], start, start + len(hint["on"]), (item["x"], item["y"]), item["size"]
-            )
-            across, down = _on_page(left, right, PAGE_W), _on_page(top, bottom, PAGE_H)
-            if across is None or down is None:
+            box = _words_box(item, hint["on"])
+            if box is None:
                 raise _fail(f"{where}: a hint's words are drawn outside the page")
-            boxes.append([across[0], down[0], across[1], down[1]])
+            boxes.append(box)
     return made
+
+
+def _words_box(item: Json, on: str) -> list[float] | None:
+    """Where the first `on` of a text item is drawn, as a box inside the page, or None when all
+    of it lies outside."""
+    start = item["text"].index(on)
+    left, top, right, bottom = text_extent(
+        item["text"], start, start + len(on), (item["x"], item["y"]), item["size"]
+    )
+    across, down = _on_page(left, right, PAGE_W), _on_page(top, bottom, PAGE_H)
+    if across is None or down is None:
+        return None
+    return [across[0], down[0], across[1], down[1]]
 
 
 def _on_page(low: float, high: float, edge: int) -> tuple[int, int] | None:
@@ -3542,6 +3609,133 @@ def _set_hints_op(op: Json) -> Json:
             )
         clean.append((boxes, _hint_text(hint.get("text"))))
     return {"op": "set_hints", "page": op["page"], "hints": clean}
+
+
+def _sound_side(sound: Json) -> str:
+    side = sound.get("side", "right")
+    if side not in ("left", "right"):
+        raise _fail("a sound's side must be left or right")
+    return str(side)
+
+
+def _spoken(sound: Json, say: object) -> Json:
+    """What a new sound says, in which language and on which side its speaker stands."""
+    if not isinstance(say, str) or not _valid_say(say):
+        raise _fail(
+            f"a sound's say must be 1 to {SOUND_SAY_MAX} characters on one line, with a letter or"
+            " digit and no control or unassigned characters"
+        )
+    lang = sound.get("lang", "de")
+    if lang not in ("de", "en"):
+        raise _fail("a sound's lang must be de or en")
+    return {"say": say.strip(), "lang": lang, "side": _sound_side(sound)}
+
+
+def _item_sounds(value: object, printed: str) -> list[Json]:
+    """The sounds of a text item that prints `printed`; without a say they speak their `on`."""
+    if not isinstance(value, list):
+        raise _fail("sounds must be a list")
+    clean: list[Json] = []
+    for sound in value:
+        if not isinstance(sound, dict):
+            raise _fail("a sound must be an object")
+        on = sound.get("on")
+        if not isinstance(on, str) or not on.strip() or on not in printed:
+            raise _fail("a sound's on must be a part of its item's text")
+        clean.append({"on": on, **_spoken(sound, sound.get("say", on))})
+    return clean
+
+
+def _layout_sounds(op: Json) -> list[Json]:
+    """The sounds on an op's layout with their boxes, measured as for hints (spec #207)."""
+    made: list[Json] = []
+    for i, item in enumerate(op.get("layout", []), 1):
+        for sound in item.get("sounds", []):
+            box = _words_box(item, sound["on"])
+            if box is None:
+                raise _fail(f"layout item {i}: a sound's words are drawn outside the page")
+            made.append({**sound, "box": box})
+    return made
+
+
+def _set_sounds_op(op: Json) -> Json:
+    """A set_sounds op from known fields: every sound a page has from now on, each new or, by its
+    id, one the page has (spec #207, review B1)."""
+    sounds = op.get("sounds")
+    if not isinstance(sounds, list) or len(sounds) > SOUNDS_MAX_PER_PAGE:
+        raise _fail(f"sounds must be a list of at most {SOUNDS_MAX_PER_PAGE} sounds")
+    clean = []
+    for n, sound in enumerate(sounds, 1):
+        with _at(f"sound {n}"):
+            clean.append(_sound_entry(sound))
+    return {"op": "set_sounds", "page": op["page"], "sounds": clean}
+
+
+def _sound_entry(sound: object) -> Json:
+    if not isinstance(sound, dict):
+        raise _fail("a sound must be an object")
+    keeps = "id" in sound
+    if ("box" in sound or not keeps) and not _valid_box(sound.get("box")):
+        raise _fail(
+            "a sound's box must be [x, y, w, h] inside the page,"
+            f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
+        )
+    if not keeps:
+        return {"box": sound["box"], **_spoken(sound, sound.get("say"))}
+    if not _hex_id(sound["id"]):
+        raise _fail("a sound's id must be the id of a sound of this page")
+    if "say" in sound or "lang" in sound:
+        raise _fail("a sound kept by its id takes only box and side; other words need a new sound")
+    entry: Json = {"id": sound["id"]}
+    if "box" in sound:
+        entry["box"] = sound["box"]
+    if "side" in sound:
+        entry["side"] = _sound_side(sound)
+    return entry
+
+
+def _new_sound(page: str, given: Json) -> Sound:
+    return {
+        "id": _new_id(),
+        "page": page,
+        "box": given["box"],
+        "say": given["say"],
+        "lang": given["lang"],
+        "side": given["side"],
+    }
+
+
+def _replaced_sounds(page: str, here: list[Sound], given: list[Json]) -> list[Sound]:
+    """A page's sounds after a set_sounds. An entry with an id keeps that sound, with its words
+    and clip; one equal to a sound no id names keeps it too, each at most once."""
+    old = {s["id"]: s for s in here}
+    named = {entry.get("id") for entry in given}
+    # those with a recording first: of two equal ones, that is the one to keep
+    spare = sorted((s for s in here if s["id"] not in named), key=lambda s: "file" not in s)
+    after: list[Sound] = []
+    for n, entry in enumerate(given, 1):
+        if "id" in entry:
+            kept = old.pop(entry["id"], None)
+            if kept is None:
+                raise _fail(f"sound {n}: its id is not a sound of this page, or is used twice")
+            box, side = entry.get("box", kept["box"]), entry.get("side", kept["side"])
+            after.append({**kept, "box": box, "side": side})
+            continue
+        new = _new_sound(page, entry)
+        same = next((s for s in spare if _same_sound(s, new)), None)
+        if same:
+            spare.remove(same)
+        after.append(same or new)
+    return after
+
+
+def _same_sound(a: Sound, b: Sound) -> bool:
+    return (a["box"], a.get("say"), a["lang"], a["side"]) == (
+        b["box"],
+        b.get("say"),
+        b["lang"],
+        b["side"],
+    )
 
 
 def _new_page(n: int) -> str:
@@ -3652,7 +3846,9 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
     { "op": "draw_on", "page": id, "layout": [...] },
     { "op": "recolor", "page": id, "boxes": [[x, y, w, h]], "from": "#rrggbb", "to": "#rrggbb" },
     { "op": "set_hints", "page": id, "hints": [ { "boxes": [[x, y, w, h]], "text" } ] },
-    { "op": "delete_page", "page": id } ] }. A text item of a layout may carry hints.
+    { "op": "set_sounds", "page": id, "sounds": [ { "box": [x, y, w, h], "say", "lang"?,
+    "side"? } or { "id", "box"?, "side"? } ] },
+    { "op": "delete_page", "page": id } ] }. A text item of a layout may carry hints and sounds.
     Page ids must be pages of this sheet; the sheet keeps at least one page. Raises InvalidError.
     """
     doc = parse_json(raw)
@@ -3692,6 +3888,8 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
                     raise _fail("recolor area too large: at most two page areas per file")
             elif kind == "set_hints":
                 item = _set_hints_op(op)
+            elif kind == "set_sounds":
+                item = _set_sounds_op(op)
             elif kind == "delete_page":
                 if len(ids) == 1:
                     raise _fail("a sheet needs at least one page")
@@ -3705,11 +3903,15 @@ def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
 
 
 def _check_layouts(ops: list[Json], page_ids: list[str]) -> None:
-    """What the checked layouts of a file may hold in all: each picture is decoded and each hint
-    measured under the store lock."""
-    images = hints = 0
+    """What the checked ops of a file may hold in all: each picture is decoded and each hint and
+    sound on a text item measured under the store lock."""
+    images = hints = sounds = 0
     for n, op in enumerate(ops, 1):
-        for item in op.get("layout", []):
+        layout = op.get("layout", [])
+        sounds += len(op.get("sounds", [])) + sum(len(i.get("sounds", [])) for i in layout)
+        if sounds > MAX_SOUNDS:
+            raise _fail(f"op {n}: at most {MAX_SOUNDS} sounds per file")
+        for item in layout:
             with _at(f"op {n}"):
                 hints += len(item.get("hints", []))
                 if hints > MAX_MEASURED_HINTS:
@@ -3972,9 +4174,13 @@ def _valid_sound(item: object, pages: set[str]) -> Sound | None:
 
 def _valid_say(say: str) -> bool:
     """1 to 300 characters once trimmed, on one line, with a letter or digit to speak, and no
-    control or format character but the joiners."""
+    control or format character but the joiners. Code points that are no character (Cn) are out
+    too: the voice's request is XML, which forbids some, and the service's answer to a broken
+    one could count as an outage and pause the voice for everyone."""
     say = say.strip()
     plain = re.sub("[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", say)
+    if any(unicodedata.category(c) == "Cn" for c in plain):
+        return False
     return len(say) <= SOUND_SAY_MAX and any(map(str.isalnum, plain)) and not _has_control(plain)
 
 

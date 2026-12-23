@@ -10,7 +10,7 @@ from playwright.sync_api import Page, expect
 
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
-from tests.e2e.test_hints import tap
+from tests.e2e.test_hints import change, tap, wait_live
 from tests.e2e.test_sounds import LOW, LOW_ICON, PLAYERS, WORD, on, place, rest, wait_playing
 
 
@@ -52,3 +52,28 @@ def test_new_clips_show_by_themselves_and_disturb_neither_a_playing_sound_nor_th
     tap(page, *LOW_ICON)
     wait_playing(page)
     expect(on(page, 2)).to_be_visible()
+
+
+def test_the_sounds_of_an_ask_ai_update_show_and_play_by_themselves(
+    page: Page, app: App, ink: Ink, hold: Path
+) -> None:
+    page.add_init_script(PLAYERS)
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    wait_live(page)
+    words = {"kind": "text", "x": 200, "y": 430, "size": 40}
+    first = words | {"text": "die Tasse", "sounds": [{"on": "Tasse", "say": "clip 1"}]}
+    second = words | {"text": "der Teller", "sounds": [{"on": "Teller", "say": "clip 2"}]}
+    background = {"op": "set_background", "page": sheet["pages"][0]["id"], "layout": [first]}
+    change(app, sheet, background, {"op": "add_page", "layout": [second]})
+    expect(page.locator(".page")).to_have_count(2)
+    expect(page.locator("button.sound")).to_have_count(0)  # none can play yet
+    hold.unlink()
+    expect(page.locator(".page").nth(1).locator("button.sound")).to_have_count(1, timeout=15000)
+    expect(page.locator("button.sound")).to_have_count(2, timeout=15000)
+    page.locator("button.sound").first.focus()
+    page.keyboard.press("Enter")
+    wait_playing(page)
+    change(app, sheet, background | {"layout": []})  # its sound goes, so it stops
+    expect(page.locator("button.sound")).to_have_count(1)
+    page.wait_for_function("window.players.every((a) => a.paused)")
