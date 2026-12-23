@@ -195,6 +195,7 @@ A hint is text hidden behind words of the page: a dotted line under them, opened
 Ask Claude writes hints itself on a make or update (agent ADR 0071), unasked, and devices see those at once. For a sheet that must have none, say "no hints" in its `instructions.md` or the notebook's guide. A run that changes hints rewrites `hints.json`: the old file is in `$SPACE/trash/<stamp>-<sheetId>-hints/`.
 
 When the page tests the very thing a hint would tell, write a clue, not the answer, unless the user asked for the answer.
+
 ## Add sounds to a page (hear a word or a sentence)
 
 A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, the next play is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
