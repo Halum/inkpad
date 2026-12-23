@@ -3864,7 +3864,7 @@ const whoAmI = () =>
     throw err;
   }));
 
-/** This device's type, one of DEVICES in inkpad/members.py. An iPad's Safari calls itself a Mac; no Mac has a touch screen. */
+/** This device's type, one of DEVICES in inkpad/members.py. An iPad's Safari calls itself a Mac, so touch points decide; a Mac with a touch screen may show as iPad. */
 function deviceType() {
   const ua = navigator.userAgent;
   if (/iPhone|iPod/.test(ua)) return "iPhone";
