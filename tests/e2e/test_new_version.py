@@ -155,13 +155,18 @@ def test_the_notice_moves_nothing_and_stays_off_the_page(
         assert min(target["width"], target["height"]) >= 44
 
 
+@pytest.mark.parametrize("font", ["system", "wide"])
 @pytest.mark.parametrize("width", [500, 561, 600, 743, 744, 820])
 def test_in_the_list_the_notebook_button_keeps_its_place(
-    page: Page, app: App, web: Path, width: int
+    page: Page, app: App, web: Path, width: int, font: str
 ) -> None:
     page.set_viewport_size({"width": width, "height": 1000})
     page.goto("/")
     expect(page.get_by_role("button", name="New sheet")).to_be_visible()
+    if font == "wide":  # DejaVu Sans, what a Linux browser without the page's fonts uses
+        page.add_style_tag(content='body { font-family: "Ink Pad Text" !important; }')
+        page.evaluate("async () => { await document.fonts.load('15px \"Ink Pad Text\"'); }")
+        page.wait_for_timeout(100)
     title = page.locator("#bar h1")
     others = PLACES_JS.replace("#new-version", "#new-version, h1")
     before = page.evaluate(others)
@@ -283,6 +288,32 @@ def test_reload_asks_when_ink_is_only_in_memory(
     sock.allow = True
     wait_pill(ink, "Saved")
     ink.wait_strokes(sheet, 1)
+
+
+def test_a_second_tap_on_reload_starts_no_second_check(
+    page: Page, app: App, ink: Ink, web: Path
+) -> None:
+    ink.open_sheet(app.new_sheet())
+    release(web)
+    check(page)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    base = f"http://127.0.0.1:{app.port}/"
+    page.route(base, hold)
+    reload = notice(page).get_by_role("button", name="Reload")
+    reload.click()
+    reload.click()
+    ink.wait_for(lambda: len(held) > 0)
+    page.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].abort()
+    expect(page.locator("#notice")).to_have_text("No answer from the server. Try again later.")
+    reload.click()  # and it can be tried again
+    ink.wait_for(lambda: len(held) == 2)
+    held[1].abort()
 
 
 @pytest.mark.parametrize("answer", ["offline", "error"])

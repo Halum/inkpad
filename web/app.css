@@ -135,7 +135,7 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 #bar h1:has(button.notebook):has(+ #new-version:not(:empty)) { min-width: var(--touch); }
 @media (max-width: 743px) {
   #new-version { gap: 0; padding: 0; }
-  #new-version button { padding: 0 var(--s1); }
+  #new-version button:first-of-type { padding: 0 2px; font-size: var(--fs-small); } /* fits beside the notebook button at 600 px in a wide font too */
   #new-version span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .hidden { display: none !important; }

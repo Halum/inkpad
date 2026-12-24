@@ -235,9 +235,13 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void checkVersion();
 });
 
+let reloading = false; // a second tap while the server is asked starts nothing
 /** Reload once the server answers: an installed web app has no way back from the browser's error page. */
 async function reloadPage() {
+  if (reloading) return;
+  reloading = true;
   const reply = await fetch("/", { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch(() => null);
+  reloading = false;
   if (!reply?.ok) return notify("No answer from the server. Try again later.");
   closeText(true); // the answer being typed is queued like any ink
   const lost = [unpersisted.size ? "Some ink could not be stored on this device and will be lost. Reload anyway?" : "", leaveText()];
