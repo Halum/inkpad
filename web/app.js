@@ -65,7 +65,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {HTMLElement | null} caption
  * @property {HTMLAudioElement[]} audio the audio elements of the bars on this page while it is shown (agent ADR 0027)
  * @property {Hint[]} hints this page's hints in file order
- * @property {Hint[]} openHints the open ones, the last opened last (it is on top)
+ * @property {Hint | null} openHint the open one, at most one on the whole sheet (toggleHint)
  * @property {Sound[]} sounds this page's sounds in file order
  * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} layer what shows the hints and sounds, null when the page has none
  * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
@@ -2540,20 +2540,21 @@ document.addEventListener("touchstart", (e) => {
 let scrolledAt = -Infinity;
 for (const target of [window, window.visualViewport]) target?.addEventListener("scroll", () => { scrolledAt = performance.now(); }, { passive: true });
 
-/** Open a closed hint or close an open one. @param {PageState} p @param {Hint} hint */
-function toggleHint(p, hint) {
+/** Open a closed hint, closing the one open anywhere on the sheet, or close an open one. @param {Session} s @param {PageState} p @param {Hint} hint */
+function toggleHint(s, p, hint) {
   if (!p.layer) return;
   const { el, sizes } = p.layer;
   const { item, button, label } = hint;
-  const open = !p.openHints.includes(hint);
+  const open = p.openHint !== hint;
   if (open) {
-    p.openHints.push(hint);
+    for (const q of s.pages) if (q.openHint) toggleHint(s, q, q.openHint);
+    p.openHint = hint;
     el.append(label); // last, so on top
     placeLabel(p, hint, el);
     sizes.observe(label);
     button.setAttribute("aria-describedby", label.id);
   } else {
-    p.openHints = p.openHints.filter((other) => other !== hint);
+    p.openHint = null;
     sizes.unobserve(label);
     label.remove();
     button.removeAttribute("aria-describedby");
@@ -2564,7 +2565,7 @@ function toggleHint(p, hint) {
 
 /**
  * Put the page's hints and sounds from the session between its background and its ink (agent ADRs 0070 and 0072): the
- * hints closed but for those that were open under the same id, a sound still playing if it is still there. The layer takes no pointer: attachTaps reads the taps from the page's own events.
+ * hints closed but for one that was open under the same id, a sound still playing if it is still there. The layer takes no pointer: attachTaps reads the taps from the page's own events.
  * @param {Session} s @param {PageState} p
  */
 function renderLayer(s, p) {
@@ -2572,13 +2573,13 @@ function renderLayer(s, p) {
   const sounds = s.sounds.filter((item) => item.page === p.id);
   const shown = [p.hints.map((hint) => hint.item), p.sounds.map((sound) => sound.item)];
   if (!p.el || JSON.stringify([items, sounds]) === JSON.stringify(shown)) return;
-  const open = p.openHints.map((hint) => hint.item.id);
+  const open = p.openHint?.item.id;
   const focused = document.activeElement?.id; // a hint and a sound may share an item id, never an element id
   p.layer?.sizes.disconnect();
   const old = p.layer?.el;
   p.layer = null;
   p.hints = [];
-  p.openHints = [];
+  p.openHint = null;
   p.sounds = [];
   if (sounding?.p === p && !sounds.some((item) => item.id === sounding?.id)) stopSound();
   const inside = old?.contains(document.activeElement);
@@ -2586,7 +2587,7 @@ function renderLayer(s, p) {
   if (!items.length && !sounds.length) return;
   const layer = h("div", { class: "hints" });
   // The label's own size follows the page's width and its fonts.
-  const sizes = new ResizeObserver(() => p.openHints.forEach((hint) => placeLabel(p, hint, layer)));
+  const sizes = new ResizeObserver(() => p.openHint && placeLabel(p, p.openHint, layer));
   sizes.observe(layer);
   p.layer = { el: layer, sizes };
   p.hints = items.map((item, i) => {
@@ -2594,7 +2595,7 @@ function renderLayer(s, p) {
     const label = h("div", { class: "hint-text", id: "hint-" + item.id });
     label.textContent = item.text;
     const hint = { item, button, label };
-    button.addEventListener("click", () => toggleHint(p, hint)); // only ever the keyboard or a screen reader
+    button.addEventListener("click", () => toggleHint(s, p, hint)); // only ever the keyboard or a screen reader
     item.boxes.forEach(([x, y, w, hh], n) => {
       const line = n ? h("span", { class: "hint" }) : button;
       const bottom = Math.min(H, y + hh + 4); // the dotted line runs just under the words
@@ -2616,10 +2617,8 @@ function renderLayer(s, p) {
   for (const { item } of p.sounds) showSound(p, item.id);
   if (p.img) p.img.after(layer); // over the background, under the canvas and every panel
   else p.el.prepend(layer);
-  for (const id of open) {
-    const hint = p.hints.find((other) => other.item.id === id);
-    if (hint) toggleHint(p, hint);
-  }
+  const reopen = p.hints.find((hint) => hint.item.id === open);
+  if (reopen) toggleHint(s, p, reopen);
   if (inside && focused) document.getElementById(focused)?.focus({ preventScroll: true });
 }
 
@@ -2648,7 +2647,7 @@ function placeLabel(p, { item: { boxes }, label }, layer) {
 }
 
 /**
- * What a tap at a client position is for: a sound's icon first, then an open label, then (unless a typed answer lies
+ * What a tap at a client position is for: a sound's icon first, then the open label, then (unless a typed answer lies
  * there in Text mode) the smallest hint box around it, then, for a finger outside Text mode, the nearest icon or box
  * within reach.
  * @param {Session} s @param {PageState} p @param {HTMLElement} el @param {number} x @param {number} y @param {boolean} finger @returns {Hint | Sound | null}
@@ -2660,11 +2659,8 @@ function targetAt(s, p, el, x, y, finger) {
   }).sort((a, b) => a.away - b.away || a.middle - b.middle);
   const icon = icons[0];
   if (icon?.away === 0) return icon.sound;
-  const onLabel = p.openHints.findLast(({ label }) => {
-    const r = label.getBoundingClientRect();
-    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-  });
-  if (onLabel) return onLabel;
+  const r = p.openHint?.label.getBoundingClientRect();
+  if (r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return p.openHint;
   const [px, py] = pageXY(el, x, y);
   if (s.tool === "text" && textAt(p, [px, py])) return null;
   const k = el.getBoundingClientRect().width / W;
@@ -2725,7 +2721,7 @@ function attachTaps(s, p, el) {
       dlog("hint or sound tap rejected");
       return;
     }
-    if ("label" in target) toggleHint(p, target);
+    if ("label" in target) toggleHint(s, p, target);
     else toggleSound(s, p, target);
   });
 }
@@ -3215,7 +3211,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [], hints: [], openHints: [], sounds: [], layer: null, presses: new Map(),
+    audio: [], recorders: [], hints: [], openHint: null, sounds: [], layer: null, presses: new Map(),
   };
 }
 

@@ -184,7 +184,7 @@ Photos (`photo-<cameraId>-<photoId>.jpg`, upright JPEGs of at most 2400 px with 
 
 ## Add hints to a page (hidden meanings, tips, answers)
 
-A hint is text hidden behind words of the page: a dotted line under them, opened by a finger tap in a small label above. Use it for what the writer should see only when stuck. It covers no print while closed, the Pencil writes over it, and it is not in the page PNG. At most 60 per page.
+A hint is text hidden behind words of the page: a dotted line under them, opened by a finger tap in a small label above. Use it for what the writer should see only when stuck. Only one is open at a time on a sheet, so write each hint to make sense on its own. It covers no print while closed, the Pencil writes over it, and it is not in the page PNG. At most 60 per page.
 
 1. Measure the words on the page's background, scaled to 1240 x 1754: one box `[x, y, w, h]` per line they stand on (1 to 6, each inside the page, `w` and `h` at least 8), from the top of the letters to just under them. The dotted line is drawn 4 units below the box. Keep the box to the words, not the answer line beside them.
 2. Pick a hint id: 12 lowercase hex (`openssl rand -hex 6`).

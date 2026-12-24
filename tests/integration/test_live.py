@@ -22,6 +22,7 @@ def _connect(app: App, path: str, origin: str | None = None) -> ClientConnection
         origin=Origin(origin or f"http://127.0.0.1:{app.port}"),
         additional_headers={"Cookie": app.cookie},
         open_timeout=5,
+        max_queue=None,  # a full queue of unread messages holds up the close for 10 s
     )
 
 

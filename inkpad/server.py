@@ -20,21 +20,21 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from inkpad import members as registry
 from inkpad.agent import LimitError
-from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
-from inkpad.render import BENGALI_FONT, FONT
-from inkpad.store import (
+from inkpad.base import (
     ConflictError,
-    Folder,
     InvalidError,
     NotFoundError,
     QuotaError,
-    Store,
     StoreError,
     UnauthorizedError,
     UnsupportedError,
     open_regular,
     parse_json,
 )
+from inkpad.members import COOKIE, SESSION_SECONDS, Members, Spaces
+from inkpad.placed import FILES as PLACED_FILES
+from inkpad.render import BENGALI_FONT, FONT
+from inkpad.store import Folder, Store
 
 log = logging.getLogger("inkpad")
 
@@ -49,8 +49,7 @@ CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,10}")
 HOST_RE = re.compile(r"(?:\[(?P<v6>[^\]]+)\]|(?P<name>[^:\[\]]+))(?::[0-9]{1,5})?")
 ID = "[0-9a-f]{12}"
 FILE_RE = re.compile(
-    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|(?:audio|sound)-{ID}\.(?:mp3|m4a)"
-    rf"|recording-{ID}\.(?:m4a|webm|ogg)|photo-{ID}-{ID}\.jpg)"
+    rf"/files/(?P<sheet>{ID})/(?P<name>bg-{ID}\.(?:png|jpg)|{PLACED_FILES})"  # no other name
 )
 # The two mutating routes that are not JSON (agent ADRs 0041 and 0058): matched before the JSON
 # check.
@@ -760,16 +759,15 @@ def make_handler(
                 if match is None:
                     raise NotFoundError("not found")
                 target = spaces.file(ctx.member, match["sheet"], match["name"])
-                if target.name.startswith(("audio-", "sound-", "recording-")):
+                if target.suffix in AUDIO_TYPES:
                     self._audio(target)
                     return
                 with open_regular(target) as handle:  # never a link, FIFO or socket (ADR 0038)
                     body = handle.read()
                 ctype = "image/png" if target.suffix == ".png" else "image/jpeg"
-                photo = target.name.startswith("photo-")
-                self._head(
-                    200, ctype, len(body), {"X-Content-Type-Options": "nosniff"} if photo else None
-                )
+                background = target.name.startswith("bg-")
+                extra = None if background else {"X-Content-Type-Options": "nosniff"}
+                self._head(200, ctype, len(body), extra)
                 self.wfile.write(body)
             except (StoreError, OSError):
                 self._json(404, {"error": "not found"})

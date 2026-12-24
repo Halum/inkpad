@@ -94,6 +94,9 @@ A file beside a source in the inbox, named after it, that becomes the new sheet'
 **Source**:
 The PDF or image file a sheet's backgrounds were made from. _Avoid_: Worksheet, original, upload
 
+**Placed item**:
+Anything a sheet maker or an Ask AI run puts at a spot of a page from a list file of its own, not drawn into the page: an audio item, a recorder, a camera, a hint or a sound. Its **kind** says which. _Avoid_: widget, element, attachment
+
 **Audio**:
 A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: sound (a term of its own)
 
@@ -116,7 +119,7 @@ A control placed on a page for one answer given as a photo of anything the sheet
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
 
 **Hint**:
-Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker or by an Ask AI make or update. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
+Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker or by an Ask AI make or update. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. At most one hint is open on a sheet: opening one closes the other. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
 
 **Photo page**:
 A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page

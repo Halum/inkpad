@@ -21,7 +21,8 @@ from typing import IO, Any
 
 from inkpad import whisper_run
 from inkpad.agent import PYTHON, LimitError
-from inkpad.store import Json, Store
+from inkpad.base import Json
+from inkpad.store import Store
 
 log = logging.getLogger("inkpad")
 
