@@ -19,3 +19,5 @@ Status: agent decision, awaiting review. Spec: GitHub issue #113 (its "Review ro
 Tests: `tests/e2e/test_recorder_panel.py`.
 
 Amended by 0062: a read-only public sheet shows each recorder as a read-only panel (label, every button disabled, no recording or transcript).
+
+Amended by 0079: the read for a new recording's file name is now the shared reread, with its rule for which is newer, and a device that was away reads the transcripts after its socket opens.
