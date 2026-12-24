@@ -20,13 +20,12 @@ import tempfile
 import threading
 import time
 import unicodedata
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from inkpad.base import (
     ID_RE,
@@ -38,12 +37,15 @@ from inkpad.base import (
     Json,
     NotFoundError,
     NotRegularError,
+    Page,
     QuotaError,
     StoreError,
     UnsupportedError,
     _has_control,
     _hex_id,
+    _is_int,
     _is_number,
+    _new_id,
     open_regular,
     parse_json,
     read_regular,
@@ -81,6 +83,10 @@ from inkpad.placed import (
 )
 from inkpad.render import (
     HEX_RE,
+    MAX_PIXELS,
+    PHOTO_QUALITY,
+    PHOTO_SIDE,
+    decode_picture,
     draw_layout,
     draw_page,
     fit_background,
@@ -100,12 +106,6 @@ class PublicTree(NamedTuple):
     folders: list[tuple[str, str, str]]  # (folder id, parent id, name), top down
     sheets: list[tuple[str, str]]  # (sheet id, folder id), in tree order
     order: dict[str, list[str]]  # each level's saved order
-
-
-class Page(TypedDict):
-    id: str
-    background: str | None  # sheet.json from before the server PNG may also hold pngStale
-    photo: NotRequired[bool]  # its background holds a photo, the writer's own (agent ADR 0061)
 
 
 class Sheet(TypedDict):
@@ -189,8 +189,6 @@ BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 HINT_GROUP_MAX = 20  # characters of the name that joins hints of one layout
 RECORDING_CHUNK = 64 * 1024
 MAX_PHOTOS = 5  # per camera
-PHOTO_SIDE = 2400  # px: the long side of a stored photo, at most
-PHOTO_QUALITY = 85
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
 MAX_POINTS_PER_STROKE = 5000
@@ -203,10 +201,10 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 IMPORT_EXTS = (".pdf", ".png", ".jpg", ".jpeg")
 FRESH_SECONDS = 2
 MAX_PDF_PAGES = 200
-MAX_PIXELS = 25_000_000
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 UPDATE_DIR = re.compile(r"update-([0-9a-f]{12})-([A-Za-z0-9-]{1,40})")  # inbox update folder
 UPDATE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # a file an update names
+UPDATE_OPS_MAX = 50  # its own: update.json and a run's changes.json are two formats
 UPDATE_JSON_MAX = 256 * 1024
 UPDATE_FILE_MAX = 50 * 1024 * 1024
 UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
@@ -222,7 +220,6 @@ MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the olde
 OP_TYPES = ("add", "erase", "restore")
 DRAW_MAX_POINTS = 32  # new points in one draw message: a frame of coalesced pen samples
 REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
 class Limits(NamedTuple):
@@ -249,10 +246,6 @@ def _folder_bytes(folder: Path) -> int:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _new_id() -> str:
-    return secrets.token_hex(6)
 
 
 def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
@@ -2110,7 +2103,7 @@ class Store:
         if listed is None:
             raise _fail("an image's photo is not a photo of that camera")
         try:
-            return _decode_picture(self._sheet_dir(sheet["id"]) / listed["file"])
+            return decode_picture(self._sheet_dir(sheet["id"]) / listed["file"])
         except InvalidError as exc:
             raise _fail(f"photo {listed['id']}: {exc}") from exc
 
@@ -2699,8 +2692,8 @@ def _read_update(folder: Path) -> list[Json]:
         raise InvalidError("update.json is over 256 KiB")
     body = parse_json(path.read_bytes())
     raw = body.get("ops") if isinstance(body, dict) else None
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_OPS:
-        raise InvalidError(f"ops must be a list of 1 to {MAX_OPS}")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= UPDATE_OPS_MAX:
+        raise InvalidError(f"ops must be a list of 1 to {UPDATE_OPS_MAX}")
     return [_update_op(folder, op) for op in raw]
 
 
@@ -3003,10 +2996,6 @@ TEXT_MAX = 200
 MAX_MEASURED_HINTS = 600  # hints on text items per changes file: each lays its line out again
 MAX_SOUNDS = 600  # per changes file, set_sounds entries too: each may be a request to the voice
 MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
-
-
-def _is_int(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _fail(why: str) -> InvalidError:
@@ -3551,27 +3540,11 @@ def _receive(body: io.BufferedIOBase, length: int, tmp: Path, short: str) -> byt
     return head
 
 
-def _decode_picture(src: Path) -> Image.Image:
-    """A picture decoded safely, upright: its size is checked against MAX_PIXELS before a pixel
-    is decoded and a big JPEG decodes smaller (review S4). InvalidError when it cannot be read."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(src) as im:
-                if im.width * im.height > MAX_PIXELS:
-                    raise InvalidError(f"a photo can have at most {MAX_PIXELS} pixels")
-                if im.format == "JPEG":
-                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
-                return ImageOps.exif_transpose(im)
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
-        raise InvalidError("the photo could not be read") from exc
-
-
 def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
     """Decode an uploaded picture and write it upright, at most PHOTO_SIDE on its long side, as a
     JPEG with no EXIF, GPS, XMP or ICC data (review S4); its size."""
     unreadable = "the photo could not be read"
-    pic = _decode_picture(src)
+    pic = decode_picture(src)
     try:
         alpha = "A" in pic.mode or "transparency" in pic.info
         pic = pic.convert("RGBA" if alpha else "RGB")
