@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Full local check: lint, format, types, tests with coverage. Exits non-zero on any failure.
-# "./verify static" stops before the tests (CI runs those split over several jobs).
+# The local check: lint, format, types and the tests this branch's changes affect (tests/affected.py).
+# "./verify --all" runs every test, with coverage; "./verify static" none. Exits non-zero on any
+# failure. CI runs the whole suite, split over several jobs.
 set -euo pipefail
 cd "$(dirname "$0")"
+case "$*" in "" | static | --all) ;; *) echo "usage: ./verify [static | --all]" >&2; exit 2 ;; esac
 export TZ=UTC CI=true
 PY=.venv/bin/python
 
@@ -39,6 +41,5 @@ $PY -m mypy --strict
 echo "== tsc --noEmit"
 node_modules/.bin/tsc --noEmit
 [ "${1:-}" != static ] || { echo "VERIFY STATIC OK"; exit 0; }
-echo "== pytest (integration + e2e on WebKit and Chromium, coverage)"
-$PY -m pytest
-echo "VERIFY OK"
+echo "== pytest (integration + e2e on WebKit and Chromium)"
+$PY -m tests.affected "$@"
