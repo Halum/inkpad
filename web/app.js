@@ -79,7 +79,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {Record<string, Mark[]>} marks
  * @property {Placed} placed the audio items, recorders, cameras, hints and sounds on the pages, in step with the server (agent ADR 0079)
  * @property {number} speed the playback speed of every audio bar on the sheet, 1 whenever it is opened
- * @property {{ id: string, slow: boolean } | null} heard the sound played last: played again, it changes its speed
+ * @property {{ id: string, slow: boolean, until: number } | null} heard the sound played last and when it stopped (ms): played again soon, it changes its speed
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -1046,7 +1046,8 @@ function dropAudio(p) {
 
 // ------------------------------------------------------------------ sounds (spec #207, agent ADR 0072)
 
-const SLOW = 0.65; // the speed of every second play of the same sound, its pitch kept
+const SLOW = 0.65; // the speed of a sound repeated soon, its pitch kept; repeated again, it is back to normal
+const REPEAT_MS = 3000; // soon: this long after the sound ended or was stopped
 /** One element for all sounds, without a file until one is tapped: a page may hold 60. */
 const soundPlayer = new Audio();
 soundPlayer.preservesPitch = true;
@@ -1072,6 +1073,7 @@ function stopSound(failed = false) {
   if (!was) return;
   sounding = null;
   if (failed) was.s.heard = null;
+  else if (was.s.heard) was.s.heard.until = Date.now(); // not performance.now(), which may stand still while the device sleeps
   soundPlayer.pause();
   showSound(was.p, was.id);
 }
@@ -1090,8 +1092,8 @@ function toggleSound(s, p, { item }) {
   stopSound();
   if (playingAudio !== soundPlayer) playingAudio?.pause();
   playingAudio = soundPlayer;
-  const slow = s.heard?.id === item.id && !s.heard.slow;
-  s.heard = { id: item.id, slow };
+  const slow = s.heard?.id === item.id && !s.heard.slow && Date.now() - s.heard.until < REPEAT_MS;
+  s.heard = { id: item.id, slow, until: 0 };
   const mine = { s, p, id: item.id };
   sounding = mine;
   soundPlayer.src = "/files/" + p.sheetId + "/" + item.file;
