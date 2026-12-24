@@ -2,7 +2,7 @@
 
 ## Page actions (page app)
 
-Under each page are Add page below, Delete page and Ask Claude. Add page below asks first with the system dialog, "Add a blank page below page N?" (issue 144: stray touches made blank pages); Cancel makes nothing, OK inserts a blank page right after that page. Delete page asks "Delete page N? It moves to the trash folder." first. Pages added by agents (update drops, Ask Claude make and update) and by other devices arrive without asking.
+Under each page are Add page below, Delete page and Ask Claude on the left, and "Page N of M" on the right. Add page below asks first with the system dialog, "Add a blank page below page N?" (issue 144: stray touches made blank pages); Cancel makes nothing, OK inserts a blank page right after that page. Delete page asks "Delete page N? It moves to the trash folder." first. Pages added by agents (update drops, Ask Claude make and update) and by other devices arrive without asking.
 
 ## Placed items stay in step (page app)
 

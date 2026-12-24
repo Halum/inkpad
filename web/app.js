@@ -3221,7 +3221,7 @@ function addPageEl(s, p, list, prev) {
   const ask = h("button", { type: "button" }, "Ask AI");
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
-  const caption = h("div", { class: "caption" }, h("span"), actions);
+  const caption = h("div", { class: "caption" }, actions, h("span"));
   p.el = el;
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
