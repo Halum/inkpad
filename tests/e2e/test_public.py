@@ -15,7 +15,7 @@ from inkpad.members import add_member
 from tests.conftest import FIXTURES, App, make_png
 from tests.e2e import test_sounds
 from tests.e2e.conftest import AXE, CANVAS_INK_JS
-from tests.e2e.test_hints import WORD, click_at, label, place, press, steps, tap
+from tests.e2e.test_hints import LOW, WORD, click_at, label, place, press, steps, tap
 
 CAM = "c1c2c3c4c5c6"
 STROKE = {"id": "5" * 12, "color": "black", "width": 6, "points": [[100, 100, 0.5], [900, 900, 1]]}
@@ -234,12 +234,14 @@ def test_a_member_sees_cameras_and_recorders_read_only_and_the_copy_works(
 
 def test_a_member_opens_the_hints_of_a_public_sheet_and_of_the_copy(member: Page, app: App) -> None:
     sheet = app.new_sheet("Lesen")
-    place(app, sheet, ([WORD], "the cup"))
+    place(app, sheet, ([WORD], "the cup"), ([LOW], "the plate"))
     app.client.put(f"/api/sheets/{sheet['id']}/public", {"public": True})
     member.goto(f"/#/sheet/{sheet['id']}")
     member.wait_for_selector(".page canvas")
+    tap(member, 300, 715)
+    expect(label(member, "the plate")).to_be_visible()
     tap(member, 300, 415)
-    expect(label(member)).to_be_visible()
+    expect(member.locator(".hint-text")).to_have_text(["the cup"])  # one open at a time
     member.mouse.click(*click_at(member, 300, 415))
     expect(label(member)).to_have_count(0)
     steps(member, *press("pen", [300, 415]))
