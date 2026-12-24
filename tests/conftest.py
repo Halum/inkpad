@@ -43,7 +43,7 @@ def wait_past(stamp: str, seconds: float = 2.0) -> None:
 
 @pytest.hookimpl(trylast=True)  # after pytest has put the tests in the order they run in
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """INKPAD_TEST_SHARD=2/6 keeps every 6th test from the 2nd on: CI's six test jobs together run
+    """INKPAD_TEST_SHARD=2/8 keeps every 8th test from the 2nd on: CI's test jobs together run
     the whole suite, slow files are spread over all of them and a new file needs no list."""
     shard = os.environ.get("INKPAD_TEST_SHARD", "")
     if not shard:

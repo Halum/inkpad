@@ -1,10 +1,10 @@
-# CI splits the suite over six test jobs
+# CI splits the suite over eight test jobs
 
 Status: agent decision, awaiting review. Ticket: GitHub issue #218.
 
-**Every sixth test, not a list of files.** `INKPAD_TEST_SHARD=2/6` (a hook in `tests/conftest.py`) keeps every 6th collected test from the 2nd on. The tests of a slow file land in all six jobs, a new file needs no list and no stored durations, and the parts cannot miss or repeat a test because every job counts the same order. Stored durations would balance a little better, but jobs that read different copies of them would drop tests without a word. Each job still runs its tests one after another, so the split adds no load to tests that depend on timing. The job log prints the 15 slowest tests, to see when one job falls behind.
+**Every eighth test, not a list of files.** `INKPAD_TEST_SHARD=2/8` (a hook in `tests/conftest.py`) keeps every 8th collected test from the 2nd on. The tests of a slow file spread over all the jobs, a new file needs no list and no stored durations, and the parts cannot miss or repeat a test because every job counts the same order. Stored durations would balance a little better, but jobs that read different copies of them would drop tests without a word. Each job still runs its tests one after another, so the split adds no load to tests that depend on timing. The job log prints the 15 slowest tests, to see when one job falls behind.
 
-**The number of parts comes from the matrix.** The jobs compute it, so adding a test job is one more number in the list and nothing else.
+**The number of parts comes from the matrix.** With six test jobs the slowest took 4 min 41 s, too near the 5 minute target. The jobs compute it, so adding a test job is one more number in the list and nothing else.
 
 **Coverage over the whole suite.** Each test job uploads its coverage data and the last job combines them and applies `fail_under` from `pyproject.toml`. One part alone proves nothing about the limit, so the jobs do not apply it.
 
