@@ -4,7 +4,6 @@ Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
 import contextlib
-import errno
 import hashlib
 import io
 import json
@@ -25,10 +24,32 @@ import warnings
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
+from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, ImageOps, PngImagePlugin
 
+from inkpad.base import (
+    ID_RE,
+    PAGE_H,
+    PAGE_W,
+    ConflictError,
+    CorruptError,
+    InvalidError,
+    Json,
+    NotFoundError,
+    NotRegularError,
+    QuotaError,
+    StoreError,
+    UnsupportedError,
+    _has_control,
+    _hex_id,
+    _is_number,
+    open_regular,
+    parse_json,
+    read_regular,
+    regular,
+    warn_malformed,
+)
 from inkpad.render import (
     HEX_RE,
     draw_layout,
@@ -40,8 +61,6 @@ from inkpad.render import (
 )
 
 log = logging.getLogger("inkpad")
-
-Json = dict[str, Any]
 
 
 class PublicTree(NamedTuple):
@@ -223,7 +242,6 @@ class InkView(TypedDict):
     rev: int
 
 
-ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 ORDER_MAX = 2000  # ids in one saved list order
 MAX_DEPTH = 10  # folder levels; a safety limit (agent ADR 0053)
@@ -233,7 +251,6 @@ FIRST_NOTEBOOK = "Notebook"  # an empty space's first notebook
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
-PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
 AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
 PLACED_MAX_PER_PAGE = 20  # audio items, recorders or cameras
@@ -292,38 +309,6 @@ REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
-class StoreError(Exception):
-    """Base class for errors the server maps to HTTP statuses."""
-
-
-class NotFoundError(StoreError):
-    pass
-
-
-class ConflictError(StoreError):
-    pass
-
-
-class InvalidError(StoreError):
-    pass
-
-
-class UnauthorizedError(StoreError):
-    """No live login session, or a wrong member key."""
-
-
-class CorruptError(StoreError):
-    """A stored file is damaged; surfaced as a loud 500, never papered over."""
-
-
-class QuotaError(StoreError):
-    """A write would pass one of the space's caps (agent ADR 0039); the server answers 413."""
-
-
-class UnsupportedError(StoreError):
-    """A body of a type the route does not take; the server answers 415."""
-
-
 class Limits(NamedTuple):
     """The caps on the space of every member but the admin (agent ADR 0039)."""
 
@@ -368,62 +353,6 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
     _fsync_dir(path.parent)
 
 
-class NotRegularError(OSError):
-    """An entry in a sheet folder that is not a regular file: a link, FIFO, socket or device."""
-
-
-_refused: dict[str, tuple[int, int]] = {}  # path -> (inode, mtime) of the entry last logged
-
-
-def _refuse(path: Path, st: os.stat_result) -> NotRegularError:
-    """The error for a non-regular entry, logged once per entry (agent ADR 0038)."""
-    if _refused.get(str(path)) != (st.st_ino, st.st_mtime_ns):
-        _refused[str(path)] = (st.st_ino, st.st_mtime_ns)
-        log.warning("refusing %s: not a regular file", path)
-    return NotRegularError(f"{path.name} is not a regular file")
-
-
-def regular(path: Path) -> bool:
-    """True when path is itself a regular file: not a link to one, a FIFO, socket or device."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    if not stat.S_ISREG(st.st_mode):
-        _refuse(path, st)
-        return False
-    return True
-
-
-def open_regular(path: Path) -> BinaryIO:
-    """Open a regular file to read, never through a link and never blocking on a FIFO (agent ADR
-    0038). A missing file raises FileNotFoundError, anything else NotRegularError."""
-    st = os.lstat(path)  # a device or FIFO is never opened at all
-    if not stat.S_ISREG(st.st_mode):
-        raise _refuse(path, st)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:  # swapped for a link since the lstat
-            raise _refuse(path, os.lstat(path)) from exc
-        raise
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):  # swapped since the lstat
-            raise _refuse(path, st)
-        os.set_blocking(fd, True)
-        return os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def read_regular(path: Path) -> bytes:
-    """The bytes of a regular file, read as open_regular opens it."""
-    with open_regular(path) as handle:
-        return handle.read()
-
-
 def _fsync_dir(folder: Path) -> None:
     """Make a create, rename or delete inside folder durable."""
     fd = os.open(folder, os.O_RDONLY)
@@ -435,18 +364,6 @@ def _fsync_dir(folder: Path) -> None:
 
 def _dump(obj: object) -> bytes:
     return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def _reject_constant(token: str) -> float:
-    raise ValueError(f"{token} is not valid JSON")
-
-
-def parse_json(raw: bytes) -> object:
-    """Parse JSON, rejecting NaN and Infinity; any failure is an InvalidError."""
-    try:
-        return json.loads(raw, parse_constant=_reject_constant)
-    except (ValueError, RecursionError) as exc:
-        raise InvalidError("invalid JSON") from exc
 
 
 def _valid_flags(flags: object) -> bool:
@@ -655,7 +572,6 @@ class Store:
         # held
         self.hints_listener: Callable[[str], None] | None = None
         self.sounds_listener: Callable[[str], None] | None = None
-        self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
         for tmp in list(self.data.rglob(".tmp-*")):
             if tmp.is_dir() and not tmp.is_symlink():
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -742,12 +658,12 @@ class Store:
         except FileNotFoundError:
             return None
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return None
         page = data.get("page") if isinstance(data, dict) else None
         y = data.get("y") if isinstance(data, dict) else None
         if not _hex_id(page) or not _fraction(y):
-            self._warn_malformed(path, "bad page or y")
+            warn_malformed(path, "bad page or y")
             return None
         if all(p["id"] != page for p in sheet["pages"]):
             return None
@@ -878,7 +794,7 @@ class Store:
         except FileNotFoundError:
             return []
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return []
         items = data.get("items") if isinstance(data, dict) else None
         return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
@@ -1118,11 +1034,11 @@ class Store:
         except FileNotFoundError:
             return []
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return []
         items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
-            self._warn_malformed(path, "no items list")
+            warn_malformed(path, "no items list")
             return []
         known = {page["id"] for page in sheet["pages"]}
         kept: list[T] = []
@@ -1190,11 +1106,11 @@ class Store:
         except FileNotFoundError:
             return {}
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return {}
         pages = data.get("pages") if isinstance(data, dict) else None
         if not isinstance(pages, dict):
-            self._warn_malformed(path, "no pages object")
+            warn_malformed(path, "no pages object")
             return {}
         known = {page["id"] for page in sheet["pages"]}
         marks: dict[str, list[Json]] = {}
@@ -1204,16 +1120,6 @@ class Store:
                 if kept:
                     marks[page_id] = kept
         return marks
-
-    def _warn_malformed(self, path: Path, why: str) -> None:
-        """Log a malformed marks or audio file once per version; the live push rereads it."""
-        try:
-            mtime = os.lstat(path).st_mtime_ns
-        except OSError:
-            mtime = -1
-        if self._bad_marks.get(path) != mtime:
-            self._bad_marks[path] = mtime
-            log.warning("ignoring malformed marks %s: %s", path, why)
 
     # -- sheets -------------------------------------------------------------
 
@@ -4052,15 +3958,6 @@ def _trash_stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
 
 
-def _is_number(value: object) -> bool:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
-
-
 def _valid_page(page: object) -> bool:
     if not isinstance(page, dict):
         return False
@@ -4106,11 +4003,6 @@ def _valid_points(points: object, width: int) -> TypeGuard[list[list[float]]]:
         and 1 <= len(points) <= MAX_POINTS_PER_STROKE
         and all(isinstance(p, list) and len(p) == width and all(map(_is_number, p)) for p in points)
     )
-
-
-def _has_control(text: str) -> bool:
-    """A control, format, surrogate or line or paragraph separator character: not plain text."""
-    return any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
 
 
 def _in_page(v: object, top: int) -> TypeGuard[float]:
@@ -4400,10 +4292,6 @@ def _apply(ink: Ink, op: Json) -> bool:
         raise InvalidError("page is full: erase some ink or start a new page")
     ink["strokes"].append(stroke)  # a restored stroke is drawn last, on every device too
     return True
-
-
-def _hex_id(value: object) -> TypeGuard[str]:
-    return isinstance(value, str) and bool(ID_RE.fullmatch(value))
 
 
 def _fraction(value: object) -> bool:

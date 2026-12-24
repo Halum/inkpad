@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from inkpad import speak_run
-from inkpad.store import MB, QuotaError, Store, StoreError
+from inkpad.base import QuotaError, StoreError
+from inkpad.store import MB, Store
 from inkpad.transcribe import _read
 
 log = logging.getLogger("inkpad")
