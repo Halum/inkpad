@@ -557,6 +557,9 @@ const ICONS = {
   record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
   discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
   eraser: ["M8 20l-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20", "M8 20h12", "M9 8.2l6.8 6.8"],
+  addPage: ["M6 3h12v18H6z", "M12 9v6M9 12h6"],
+  deletePage: ["M6 3h12v18H6z", "M9 12h6"],
+  lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -2049,6 +2052,25 @@ try {
   /* storage blocked: on */
 }
 
+const FOOTER_LOCK_KEY = "inkpad.footerLock";
+let footerLocked = false; // under the pages: Add and Delete take no press and Ask AI no touch, so a resting palm cannot; saved per device
+try {
+  footerLocked = localStorage.getItem(FOOTER_LOCK_KEY) === "1";
+} catch {
+  /* storage blocked: unlocked */
+}
+
+/**
+ * The page's Ask AI button that a pen or mouse press just began on: while locked, only that press may click it, once.
+ * Any other press forgets it, a touch anywhere included: iOS can move a finger's click to a button beside its pointerdown
+ * and calls that click a mouse one, and a palm that rested first can lift while the pen writes.
+ * @type {Element | null}
+ */
+let askPress = null;
+document.addEventListener("pointerdown", (e) => {
+  askPress = e.pointerType !== "touch" && e.target instanceof Element ? e.target.closest("button.ask") : null;
+}, true);
+
 /** @typedef {keyof typeof PEN_SIZES} PenSize */
 const PEN_SIZE_KEY = "inkpad.penSize";
 /** @type {PenSize} */
@@ -3163,11 +3185,14 @@ function renumber(s) {
     const label = p.caption?.querySelector("span");
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
-    add?.setAttribute("aria-label", "Add page below page " + (i + 1));
+    if (add) {
+      add.title = "Add page below page " + (i + 1);
+      add.setAttribute("aria-label", add.title);
+    }
     p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask AI about page " + (i + 1));
     if (del) {
-      del.setAttribute("aria-label", "Delete page " + (i + 1));
-      del.textContent = "Delete page " + (i + 1);
+      del.title = "Delete page " + (i + 1);
+      del.setAttribute("aria-label", del.title);
       /** @type {HTMLButtonElement} */ (del).disabled = s.pages.length === 1;
     }
   });
@@ -3214,14 +3239,19 @@ function addPageEl(s, p, list, prev) {
     s.observer?.observe(el);
     return;
   }
-  // Visible text starts the aria-label (axe label-content-name-mismatch); renumber adds the page number.
-  const del = h("button", { type: "button", class: "danger" }, "Delete page");
-  const add = h("button", { type: "button" }, "Add page below");
+  // renumber names both, with the page number.
+  const del = h("button", { type: "button", class: "icon danger" }, icon("deletePage"));
+  const add = h("button", { type: "button", class: "icon" }, icon("addPage"));
   const actions = h("div", { class: "actions" }, add, del);
   const ask = h("button", { type: "button" }, "Ask AI");
+  ask.addEventListener("click", (e) => {
+    if (footerLocked && e.detail !== 0 && askPress !== ask) e.stopImmediatePropagation(); // a keyboard click has detail 0
+    askPress = null;
+  }, true); // before wireAsk's listener
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
-  const caption = h("div", { class: "caption" }, actions, h("span"));
+  add.inert = del.inert = footerLocked;
+  const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
@@ -3727,6 +3757,18 @@ async function showSheet(id, token) {
     }
     s.refreshTools();
   });
+  const lock = h("button", { type: "button", class: "icon", "aria-label": "Lock page buttons", title: "Lock page buttons", "aria-pressed": String(footerLocked) }, icon("lock"));
+  lock.addEventListener("click", () => {
+    footerLocked = !footerLocked;
+    lock.setAttribute("aria-pressed", String(footerLocked));
+    for (const p of s.pages) for (const b of p.caption?.querySelectorAll("button.icon") ?? []) /** @type {HTMLButtonElement} */ (b).inert = footerLocked;
+    try {
+      if (footerLocked) localStorage.setItem(FOOTER_LOCK_KEY, "1");
+      else localStorage.removeItem(FOOTER_LOCK_KEY);
+    } catch {
+      /* session only */
+    }
+  });
   const undo = h("button", { type: "button", "aria-label": "Undo", class: "glyph" }, "↶");
   const redo = h("button", { type: "button", "aria-label": "Redo", class: "glyph" }, "↷");
   const marks = h("button", { type: "button", "aria-pressed": "true" }, "Marks");
@@ -3759,7 +3801,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), versionEl, marks, askSheet, hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, lock, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();

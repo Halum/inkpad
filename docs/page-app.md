@@ -2,7 +2,9 @@
 
 ## Page actions (page app)
 
-Under each page are Add page below, Delete page and Ask Claude on the left, and "Page N of M" on the right. Add page below asks first with the system dialog, "Add a blank page below page N?" (issue 144: stray touches made blank pages); Cancel makes nothing, OK inserts a blank page right after that page. Delete page asks "Delete page N? It moves to the trash folder." first. Pages added by agents (update drops, Ask Claude make and update) and by other devices arrive without asking.
+Under each page are "Page N of M" on the left and, on the right, Add page below and Delete page (icon buttons, a page with a plus and a page with a minus, named "Add page below page N" and "Delete page N") and Ask AI. Add page below asks first with the system dialog, "Add a blank page below page N?" (issue 144: stray touches made blank pages); Cancel makes nothing, OK inserts a blank page right after that page. Delete page asks "Delete page N? It moves to the trash folder." first. Pages added by agents (update drops, Ask Claude make and update) and by other devices arrive without asking.
+
+Lock page buttons, a lock icon in the toolbar's modes group, is against a resting palm. Locked, Add page below and Delete page under every page stay in place but dim and take no tap, click or focus (`inert`), and Ask AI under every page opens only for the Pencil, a mouse or the keyboard: a palm always arrives as touch, so a click counts only when the last press anywhere was a pen or mouse one on that same button, and only once. Pages that arrive while locked are locked too. It is off by default and saved per device in localStorage `inkpad.footerLock` (`"1"` locked, anything else not). The toolbar's Ask AI about this sheet always works.
 
 ## Placed items stay in step (page app)
 
