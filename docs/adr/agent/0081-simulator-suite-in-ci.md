@@ -8,7 +8,7 @@ The workflow `simulator` runs `ios/sim-test.sh` on GitHub's `xcode-27` runner, w
 
 **One job.** Three jobs with a third of the tests each took 11 to 15 minutes, because each one builds the app and boots a simulator first. But GitHub is short of macOS machines: in the trials 2 of 9 jobs got none within 15 minutes and were dropped, which turns the run red (actions/runner-images#15291), and at most 5 macOS jobs run at once. Three jobs would meet that three times as often.
 
-**A failed test is tried once more, in CI only.** The booted simulator keeps the runner at a load of several hundred (actions/runner-images#15553), and in one trial a tap was lost because the page was still scrolling under it. A test that fails twice in a row is red, and the log shows both tries.
+**A failed test is tried once more, in CI only.** The booted simulator keeps the runner at a load of several hundred (actions/runner-images#15553), and in the trials it now and then refused a sound, lost a swipe or timed out launching the app. A test that fails twice in a row is red, and the log shows both tries. A miss that came back on both tries was a fault of the tests and is fixed there: a control below the screen was tapped while the page still scrolled, so `tap()` now scrolls first and waits until the page rests. The workflow also waits until the simulator has booted, because an app launch during the boot timed out.
 
 **A run that tests nothing is red.** xcodebuild calls a run without tests, or with skipped ones, a success, so `sim-test.sh` reads the counts from the result bundle and fails on either.
 

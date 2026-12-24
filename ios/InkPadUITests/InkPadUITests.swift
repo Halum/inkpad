@@ -100,6 +100,15 @@ final class InkPadUITests: XCTestCase {
     func tap(_ web: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
         let b = el(web, name)
         XCTAssertTrue(b.waitForExistence(timeout: 15), "no button \(name)", file: file, line: line)
+        // below the screen XCTest scrolls and taps at once, and a tap while the page still moves only stops it (seen in CI)
+        if b.frame.maxY > web.frame.maxY {
+            for _ in 0..<4 where b.frame.maxY > web.frame.maxY { web.swipeUp() }
+            var y = CGFloat.infinity
+            for _ in 0..<20 where b.frame.minY != y {
+                y = b.frame.minY
+                usleep(300_000)
+            }
+        }
         b.tap()
     }
 
