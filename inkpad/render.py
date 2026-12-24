@@ -262,7 +262,7 @@ def draw_layout(
     """A page background from a validated layout: text, lines, rectangles and pictures on white
     (or base), in layout order.
 
-    Items are checked by the store before they get here (agent ADR 0020); a text anchors at its
+    Items are checked by changes.py before they get here (agent ADR 0020); a text anchors at its
     baseline-left, like a mark label; an image item carries its cropped source as `picture`.
     """
     page = base.copy() if base is not None else Image.new("RGB", size, "white")
