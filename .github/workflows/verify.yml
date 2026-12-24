@@ -1,7 +1,7 @@
 name: verify
 
 # Each commit is tested once: a feature branch through its pull request, develop and hotfix/**
-# through their push. A pull request from a hotfix branch skips its jobs, the push ran them.
+# through their push. (A hotfix merges without a pull request; one opened anyway tests it again.)
 on:
   push:
     branches: [develop, "hotfix/**"]
@@ -17,7 +17,6 @@ concurrency:
 jobs:
   suite:
     name: ${{ matrix.part == 'static' && 'static checks' || format('tests {0}', matrix.part) }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'hotfix/')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -70,7 +69,6 @@ jobs:
           retention-days: 1
 
   guardrails:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'hotfix/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,7 +87,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           base="$BASE"
-          # A hotfix has no pull request run: check it from where it left main, so commits of a push
+          # A hotfix needs no pull request: check it from where it left main, so commits of a push
           # whose run a newer push cancelled are checked too.
           case "$GITHUB_REF" in refs/heads/hotfix/*) base="$(git merge-base origin/main HEAD)" ;; esac
           if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
@@ -101,7 +99,7 @@ jobs:
   # and the coverage of all test jobs together reaches the limit in pyproject.toml.
   verify:
     needs: [suite, guardrails]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'hotfix/'))
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

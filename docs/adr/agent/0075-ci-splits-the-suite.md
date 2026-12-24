@@ -10,6 +10,6 @@ Status: agent decision, awaiting review. Ticket: GitHub issue #218.
 
 **`verify` is the last job.** It runs even when another job failed or was cancelled, and is green only when all of them succeeded.
 
-**Each commit is tested once.** Feature branches run through their pull request, `develop` and `hotfix/**` through their push. A pull request from a hotfix branch of this repo skips its jobs, because the push already ran them on the same commit. The guardrails job checks a hotfix from where it left `main`, not from the last push, because a newer push cancels the run of the one before it.
+**Each commit is tested once.** Feature branches run through their pull request, `develop` and `hotfix/**` through their push. A hotfix merges without a pull request; one opened anyway tests the commit a second time. Skipping its jobs would show a skipped `verify`, which tools count as passed, and GitHub starts no push run for a branch whose commits it already has, so such a commit could pass untested. The guardrails job checks a hotfix from where it left `main`, not from the last push, because a newer push cancels the run of the one before it.
 
 Tests: `tests/integration/test_shards.py`.
