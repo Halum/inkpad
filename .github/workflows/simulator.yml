@@ -6,17 +6,15 @@ permissions:
   contents: read
 jobs:
   ipad:
-    name: ipad ${{ matrix.ios }}
+    name: ipad ${{ matrix.part }}
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { ios: "27-0", xcode: "27.1" }
-          - { ios: "27-2", xcode: "27.2" }
+        part: [all, 0, 1, 2]
     env:
-      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,20 +23,12 @@ jobs:
       - run: |
           python -m venv .venv
           .venv/bin/pip install websockets==17.4 Pillow==13.0.0
-      - name: Build
-        run: xcodebuild build-for-testing -project ios/InkPad.xcodeproj -scheme InkPadUITests -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO | tail -30
-      - name: Boot
-        run: |
-          id=$(xcrun simctl create "iPad Pro 11-inch (M1)" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation com.apple.CoreSimulator.SimRuntime.iOS-${{ matrix.ios }})
-          time xcrun simctl bootstatus "$id" -b
-          for i in 1 2 3 4 5 6; do sysctl -n vm.loadavg; sleep 20; done
       - name: Simulator suite
         run: |
-          (while sleep 60; do sysctl -n vm.loadavg; done) &
-          ios/sim-test.sh -resultBundlePath "$RUNNER_TEMP/r.xcresult"
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: result-${{ matrix.ios }}
-          path: ${{ runner.temp }}/r.xcresult
-          if-no-files-found: ignore
+          xcrun simctl create "iPad Pro 11-inch (M1)" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          if [ "${{ matrix.part }}" = all ]; then
+            (while sleep 90; do echo "PROBE $(sysctl -n vm.loadavg)"; top -l 2 -s 2 -n 14 -o cpu -stats command,cpu,state,threads | tail -14 | sed 's/^/PROBE /'; done) &
+            ios/sim-test.sh
+          else
+            ios/sim-test.sh $(sed -n 's/^ *func \(test[A-Za-z]*\).*/\1/p' ios/InkPadUITests/InkPadUITests.swift | awk 'NR%3==${{ matrix.part }} {print "-only-testing:InkPadUITests/InkPadUITests/" $1}')
+          fi
