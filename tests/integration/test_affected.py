@@ -171,6 +171,23 @@ def test_an_unnamed_change_beside_a_named_one_is_still_reported(repo: Path) -> N
     assert "cannot tell which tests these affect: inkpad/store.py: LIMIT; smoke set added" in out
 
 
+def test_a_changed_constant_counts_the_functions_that_use_it(repo: Path) -> None:
+    (repo / "inkpad/ink.py").write_text(
+        "MOST = 9\n\n\nclass Ink:\n    def full(self):\n        return MOST\n\n\n"
+        "def room():\n    return MOST\n"
+    )
+    (repo / "tests/integration/test_ink.py").write_text(
+        'def test_patched():\n    assert "inkpad.ink.MOST"\n\n\n'
+        'def test_room():\n    assert "room"\n'
+    )
+    commit(repo)
+    git(repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
+    change(repo, "inkpad/ink.py", "MOST = 9", "MOST = 2")
+    code, out = run(repo)
+    assert (code, ran(out)) == (0, {"test_patched", "test_room", "test_smoke"}), out
+    assert "cannot tell which tests these affect: inkpad/ink.py: Ink.full; smoke set added" in out
+
+
 def test_a_long_list_of_places_is_cut_with_its_count(repo: Path) -> None:
     text = "".join(f"LIMIT_{i:02} = 1\n" for i in range(12))
     (repo / "inkpad/limits.py").write_text(text)

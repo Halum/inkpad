@@ -11,14 +11,14 @@ A full local run takes about 12 minutes and loads the machine, and CI is the ful
 | | Changed test files only | Coverage map | Map without functions over 100 tests run | Naming |
 |---|---|---|---|---|
 | Median test time (CI seconds) | 12 | 881 | 51 | 67 |
-| Largest | 109 | 1116 | 220 | 224 |
+| Largest | 109 | 1116 | 220 | 241 |
 | Commits whose failed test is selected | 8 | 13 | 9 | 9 |
 
-On a laptop `./verify` took 34 s on a typical branch and 165 s on the one with the largest selection, static checks included.
+On a laptop `./verify` took 34 s on a typical branch and 178 s on the one with the largest selection, static checks included.
 
 The full map selects most of the suite. The limited map finds the same failures as naming, and needs a recording job, a stored artifact and a match between that artifact and the branch's base. Both miss the same four commits: one real bug that showed only sometimes (a press on the play button lost while its icon was rebuilt) and three that look like flaky tests. Such failures stay the job of CI.
 
-**It never passes quietly.** This is decided for each changed place: a function, a constant, a CSS rule. When one leads to no test, or a shared file changed (a fixture, `conftest.py`, a dependency list), it names the place and adds a small smoke set, also when another change in the same file did lead to tests. Comments, docstrings and imports are left out: the linters see to imports. The last line says how many of how many tests ran.
+**It never passes quietly.** This is decided for each changed place: a function, a constant, a CSS rule. When one leads to no test, or a shared file changed (a fixture, `conftest.py`, a dependency list), it names the place and adds a small smoke set, also when another change in the same file did lead to tests. A changed constant counts the functions that use it as changed: a test that patches the constant says nothing about its value. Comments, docstrings and imports are left out: the linters see to imports. The last line says how many of how many tests ran.
 
 **One run at a time.** The run holds a file lock (`flock`) on `verify.lock` in the git folder all worktrees share. The system drops the lock with the process, so a killed run blocks nobody. A plain `pytest` call does not take the lock, so a single test can still be run beside it.
 

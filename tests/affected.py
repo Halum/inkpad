@@ -96,6 +96,14 @@ def places(path: str, text: str, changed: set[int]) -> dict[str, set[str]]:
     lines = text.split("\n")
     body = ast.parse(text).body if path.endswith(".py") else []
     comments = comment_lines(path, lines)
+    # A test that patches a constant says nothing about its value: its users count as changed too.
+    constants = {
+        x.id
+        for node in body
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        for x in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(x, ast.Name)
+    }
     out: dict[str, set[str]] = {}
     for number in sorted(changed):
         line = lines[number - 1].strip()
@@ -107,6 +115,12 @@ def places(path: str, text: str, changed: set[int]) -> dict[str, set[str]]:
             if not place:
                 continue
             found |= more
+            for constant in more & constants:
+                word = re.compile(rf"\b{constant}\b")
+                for user in (i for i, x in enumerate(lines, 1) if word.search(x)):
+                    where, by = python_place(body, user, lines)
+                    if where and user not in comments:
+                        out.setdefault(where, set()).update(by)
         elif path.endswith(".js"):
             top = (x for x in reversed(lines[:number]) if re.match(r"[^\s})\]/*]", x))
             place = next(top, line)
