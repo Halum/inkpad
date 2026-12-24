@@ -62,7 +62,9 @@ final class InkPadUITests: XCTestCase {
         let page = el(web, ready)
         let either = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in field.exists || page.exists }, object: nil)
         _ = XCTWaiter.wait(for: [either], timeout: 60)
-        guard field.exists else { return }
+        // not `field.exists`: the field drops out of the tree for a moment while the login page still loads its styles
+        if page.exists { return }
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "neither the login page nor the page loaded")
         field.tap()
         field.typeText(key)
         tap(web, "Log in")
