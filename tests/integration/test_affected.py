@@ -16,10 +16,14 @@ from tests.conftest import ROOT_DIR
 
 SUITE = {
     "inkpad/store.py": (
-        'def rename():\n    return "/api/rename"\n\n\ndef quiet():\n    return 1\n'
+        'LIMIT = 3\n\n\ndef rename():\n    return "/api/rename"\n\n\n'
+        "def quiet():\n    return 1\n\n\nclass Box:\n    size = 1\n"
     ),
-    "web/app.js": 'function openMenu() {\n  label("Open menu");\n  glow(1);\n}\n',
-    "web/app.css": ".menu {\n  color: red;\n}\n",
+    "web/app.js": (
+        '/**\n * Opens.\n */\nfunction openMenu() {\n  label("Open menu");\n}\n'
+        "function closeMenu() {\n  glow(1);\n}\nstart(1);\n"
+    ),
+    "web/app.css": ".menu {\n  color: red;\n}\n.panel {\n  color: blue;\n}\n",
     "pyproject.toml": "[tool.pytest.ini_options]\n",
     "README.md": "Hello\n",
     "tests/__init__.py": "",
@@ -133,26 +137,71 @@ def test_a_changed_or_new_test_file_runs_whole(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "old", "new"),
+    ("name", "old", "new", "place"),
     [
-        ("tests/conftest.py", "", "X = 1\n"),
-        ("tests/fixtures/voice.py", "", "X = 1\n"),
-        ("pyproject.toml", "[tool", "# pin\n[tool"),
-        ("inkpad/store.py", "return 1", "return 2"),
-        ("web/app.js", "glow(1)", "glow(2)"),
+        ("tests/conftest.py", "", "X = 1\n", ""),
+        ("tests/fixtures/voice.py", "", "X = 1\n", ""),
+        ("pyproject.toml", "[tool", "# pin\n[tool", ""),
+        ("inkpad/store.py", "return 1", "return 2", ": quiet"),
+        ("inkpad/store.py", "LIMIT = 3", "LIMIT = 2", ": LIMIT"),
+        ("inkpad/store.py", "size = 1", "size = 2", ": Box.size"),
+        ("web/app.js", "glow(1)", "glow(2)", ": closeMenu"),
+        ("web/app.js", "start(1)", "start(2)", ": start(1);, web/app.js: start(2);"),
+        ("web/app.css", "color: blue", "color: red", ": .panel {"),
     ],
 )
 def test_a_change_no_test_can_be_told_for_says_so_and_runs_the_smoke_set(
-    repo: Path, name: str, old: str, new: str
+    repo: Path, name: str, old: str, new: str, place: str
 ) -> None:
     change(repo, name, old, new)
     change(repo, "tests/e2e/test_menu.py", "assert", "assert not not")
     code, out = run(repo)
     assert (code, ran(out)) == (0, {"test_smoke", "test_open", "test_colour"}), out
-    assert f"cannot tell which tests these affect: {name}" in out
+    assert f"cannot tell which tests these affect: {name}{place}; smoke set added" in out
     assert last(out) == (
         f"VERIFY OK (3 of {WHOLE} tests, a smoke set because it cannot tell, the rest run in CI)"
     )
+
+
+def test_an_unnamed_change_beside_a_named_one_is_still_reported(repo: Path) -> None:
+    change(repo, "inkpad/store.py", '"/api/rename"', '"/api/rename" + ""')
+    change(repo, "inkpad/store.py", "LIMIT = 3", "LIMIT = 2")
+    code, out = run(repo)
+    assert (code, ran(out)) == (0, {"test_rename", "test_smoke"}), out
+    assert "cannot tell which tests these affect: inkpad/store.py: LIMIT; smoke set added" in out
+
+
+def test_a_changed_helper_runs_the_test_files_that_import_it(repo: Path) -> None:
+    helper = "def ask():\n    return 1\n\n\ndef test_helper_file():\n    assert ask()\n"
+    (repo / "tests/integration/test_ask.py").write_text(helper)
+    (repo / "tests/integration/test_reply.py").write_text(
+        "from tests.integration.test_ask import ask\n\n\ndef test_reply():\n    assert ask()\n"
+    )
+    (repo / "tests/e2e/test_far.py").write_text(
+        "from tests.integration import (\n    test_reply,\n)\n\n\n"
+        "def test_far():\n    assert test_reply.ask()\n"
+    )
+    commit(repo)
+    git(repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
+    change(repo, "tests/integration/test_ask.py", "    assert ask()", "    assert ask() == 1")
+    assert ran(run(repo)[1]) == {"test_helper_file"}
+    change(repo, "tests/integration/test_ask.py", "return 1", "return 1 + 0")
+    assert ran(run(repo)[1]) == {"test_helper_file", "test_reply", "test_far"}
+
+
+def test_a_changed_comment_or_import_alone_needs_no_tests(repo: Path) -> None:
+    change(repo, "inkpad/store.py", "LIMIT = 3", "import os  # noqa: F401\n\n# three\nLIMIT = 3")
+    change(repo, "web/app.js", " * Opens.", " * Opens it.")
+    code, out = run(repo)
+    assert (code, ran(out)) == (0, set()), out
+    assert last(out) == f"VERIFY OK (0 of {WHOLE} tests, no code changed)"
+
+
+def test_a_deleted_test_file_is_a_change(repo: Path) -> None:
+    (repo / "tests/e2e/test_menu.py").unlink()
+    code, out = run(repo)
+    assert (code, ran(out)) == (0, set()), out
+    assert last(out) == f"VERIFY OK (0 of {WHOLE - 2} tests, the rest run in CI)"
 
 
 def test_without_origin_develop_it_cannot_tell(repo: Path) -> None:
