@@ -4,7 +4,7 @@ name: simulator
 # for it only when it changes the shell; the page's files start it on develop, after the merge.
 on:
   push:
-    branches: [develop]
+    branches: [develop, feature/sim-ci-red]
     paths: ["ios/**", "web/**", ".github/workflows/simulator.yml"]
   pull_request:
     paths: ["ios/**", ".github/workflows/simulator.yml"]

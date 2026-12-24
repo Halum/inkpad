@@ -210,6 +210,7 @@ final class InkPadUITests: XCTestCase {
     /// is red without the viewport lock; the double tap is a guard only: it did not zoom before the lock either (a
     /// width=device-width page gets no double-tap zoom in WebKit), on .page or on its footer.
     func testPinchAndDoubleTapNeverZoom() {
+        XCTFail("broken on purpose")
         let s = newSheet("NoZoom", pages: 2)
         let (_, web) = launch("#/sheet/\(s.id)")
         let caption = pageCaption(web, 1, of: 2)
