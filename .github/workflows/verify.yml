@@ -1,8 +1,10 @@
 name: verify
 
+# Each commit is tested once: a feature branch through its pull request, develop and hotfix/**
+# through their push. (A hotfix merges without a pull request; one opened anyway tests it again.)
 on:
   push:
-    branches: [develop, "feature/**", "hotfix/**"]
+    branches: [develop, "hotfix/**"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
@@ -13,9 +15,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  suite:
+    name: ${{ matrix.part == 'static' && 'static checks' || format('tests {0}', matrix.part) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # static stays first; for one more test job add a number, the split follows.
+        part: [static, 1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,20 +33,47 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Python packages
         run: |
           python -m venv .venv
           .venv/bin/pip install websockets==17.4 Pillow==13.0.0 pytest==9.2.0 pytest-cov==7.1.0 ruff==0.17.6 mypy==2.4.1 playwright==1.65.2
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-1.65.2
-      - name: Browsers
-        run: .venv/bin/python -m playwright install --with-deps webkit chromium
       - run: npm ci
-      - run: ./verify
+      - name: Lint, format and types
+        if: matrix.part == 'static'
+        run: ./verify static
+      - uses: actions/cache@v6
+        if: matrix.part != 'static'
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/debs
+          key: playwright-${{ runner.os }}-1.65.2-debs
+      - name: Browsers and system packages
+        if: matrix.part != 'static'
+        # apt keeps its 140 MB in the cache: a runner on a slow mirror once took 10 minutes for them.
+        run: |
+          mkdir -p ~/.cache/debs/partial
+          echo "Dir::Cache::archives \"$HOME/.cache/debs\";" | sudo tee /etc/apt/apt.conf.d/99-debs
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          .venv/bin/python -m playwright install --with-deps webkit chromium
+          sudo rm -r ~/.cache/debs/partial ~/.cache/debs/lock
+          sudo chown -R "$USER" ~/.cache/debs
+      - name: This job's share of the tests
+        if: matrix.part != 'static'
+        env:
+          TZ: UTC
+          COVERAGE_FILE: coverage-${{ matrix.part }}
+          INDEX: ${{ strategy.job-index }}
+          TOTAL: ${{ strategy.job-total }}
+        run: INKPAD_TEST_SHARD="$INDEX/$((TOTAL - 1))" .venv/bin/python -m pytest --durations=15 --cov-report= --cov-fail-under=0
+      - uses: actions/upload-artifact@v7
+        if: matrix.part != 'static'
+        with:
+          name: coverage-${{ matrix.part }}
+          path: coverage-${{ matrix.part }}
+          if-no-files-found: error
+          retention-days: 1
 
   guardrails:
     runs-on: ubuntu-latest
@@ -59,7 +94,39 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           base="$BASE"
+          # A hotfix needs no pull request: check it from where it left main, so commits of a push
+          # whose run a newer push cancelled are checked too.
+          case "$GITHUB_REF" in refs/heads/hotfix/*) base="$(git merge-base origin/main HEAD)" ;; esac
           if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
             base="$(git merge-base origin/develop HEAD 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)"
           fi
           .githooks/guard.sh range "$base" "${{ github.event.pull_request.head.sha || github.sha }}"
+
+  # The one check to look at: green only when every job above succeeded (skipped or cancelled is not)
+  # and the coverage of all test jobs together reaches the limit in pyproject.toml.
+  verify:
+    needs: [suite, guardrails]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          SUITE: ${{ needs.suite.result }}
+          GUARDRAILS: ${{ needs.guardrails.result }}
+        run: |
+          echo "suite: $SUITE, guardrails: $GUARDRAILS"
+          [ "$SUITE" = success ] && [ "$GUARDRAILS" = success ]
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+      - name: Coverage of the whole suite
+        run: |
+          pip install pytest-cov==7.1.0
+          coverage combine coverage-*
+          coverage report
