@@ -41,17 +41,24 @@ jobs:
       - name: Lint, format and types
         if: matrix.part == 'static'
         run: ./verify static
-      - name: System packages
-        if: matrix.part != 'static'
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - uses: actions/cache@v6
         if: matrix.part != 'static'
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-1.65.2
-      - name: Browsers
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/debs
+          key: playwright-${{ runner.os }}-1.65.2-debs
+      - name: Browsers and system packages
         if: matrix.part != 'static'
-        run: .venv/bin/python -m playwright install --with-deps webkit chromium
+        # apt keeps its 140 MB in the cache: a runner on a slow mirror once took 10 minutes for them.
+        run: |
+          mkdir -p ~/.cache/debs/partial
+          echo "Dir::Cache::archives \"$HOME/.cache/debs\";" | sudo tee /etc/apt/apt.conf.d/99-debs
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          .venv/bin/python -m playwright install --with-deps webkit chromium
+          sudo rm -r ~/.cache/debs/partial ~/.cache/debs/lock
+          sudo chown -R "$USER" ~/.cache/debs
       - name: This job's share of the tests
         if: matrix.part != 'static'
         env:

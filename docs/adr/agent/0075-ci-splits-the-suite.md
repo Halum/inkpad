@@ -6,6 +6,8 @@ Status: agent decision, awaiting review. Ticket: GitHub issue #218.
 
 **The number of parts comes from the matrix.** With six test jobs the slowest took 4 min 41 s, too near the 5 minute target. A single test cannot be split, so one that takes much longer than the others is made faster rather than given a job. The jobs compute it, so adding a test job is one more number in the list and nothing else.
 
+**Ubuntu packages come from the cache.** Every test job installs about 140 MB of browser libraries. In one run a runner got them at 227 kB/s and its job took 14 minutes, and eight jobs meet such a runner eight times as often as one. The downloaded packages are cached beside the browsers; apt still checks them and fetches only newer versions.
+
 **Coverage over the whole suite.** Each test job uploads its coverage data and the last job combines them and applies `fail_under` from `pyproject.toml`. One part alone proves nothing about the limit, so the jobs do not apply it.
 
 **`verify` is the last job.** It runs even when another job failed or was cancelled, and is green only when all of them succeeded.
