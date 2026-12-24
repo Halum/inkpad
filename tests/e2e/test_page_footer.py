@@ -75,3 +75,8 @@ def test_narrow_footer_keeps_the_full_words_inside_the_card(page: Page, app: App
     _says(footer.locator("button").nth(1), "Delete page 2")
     fits = "[...document.querySelectorAll('.caption')].every((c) => c.scrollWidth <= c.clientWidth)"
     assert page.evaluate(fits)
+    card = footer.bounding_box()
+    label = footer.get_by_text("Page 2 of 2", exact=True).bounding_box()
+    assert card
+    assert label
+    assert card["x"] + card["width"] - label["x"] - label["width"] < 20, (label, card)
