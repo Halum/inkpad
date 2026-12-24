@@ -2060,6 +2060,17 @@ try {
   /* storage blocked: unlocked */
 }
 
+/**
+ * The page's Ask AI button that a pen or mouse press just began on: while locked, only that press may click it, once.
+ * Any other press forgets it, a touch anywhere included: iOS can move a finger's click to a button beside its pointerdown
+ * and calls that click a mouse one, and a palm that rested first can lift while the pen writes.
+ * @type {Element | null}
+ */
+let askPress = null;
+document.addEventListener("pointerdown", (e) => {
+  askPress = e.pointerType !== "touch" && e.target instanceof Element ? e.target.closest("button.ask") : null;
+}, true);
+
 /** @typedef {keyof typeof PEN_SIZES} PenSize */
 const PEN_SIZE_KEY = "inkpad.penSize";
 /** @type {PenSize} */
@@ -3233,11 +3244,9 @@ function addPageEl(s, p, list, prev) {
   const add = h("button", { type: "button", class: "icon" }, icon("addPage"));
   const actions = h("div", { class: "actions" }, add, del);
   const ask = h("button", { type: "button" }, "Ask AI");
-  // Locked, a press counts only when it began as a pen or mouse one: a palm is always touch. A keyboard click has detail 0.
-  let pressedBy = "";
-  ask.addEventListener("pointerdown", (e) => (pressedBy = e.pointerType));
   ask.addEventListener("click", (e) => {
-    if (footerLocked && e.detail !== 0 && pressedBy !== "pen" && pressedBy !== "mouse") e.stopImmediatePropagation();
+    if (footerLocked && e.detail !== 0 && askPress !== ask) e.stopImmediatePropagation(); // a keyboard click has detail 0
+    askPress = null;
   }, true); // before wireAsk's listener
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);

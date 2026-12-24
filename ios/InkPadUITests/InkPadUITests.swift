@@ -298,6 +298,11 @@ final class InkPadUITests: XCTestCase {
         let scratchBefore = pressed("Scratch out to erase")
         tap(web, "Scratch out to erase")
         XCTAssertNotEqual(pressed("Scratch out to erase"), scratchBefore, "Scratch did not flip")
+        // The lock is saved on the device: put it back
+        let lockBefore = pressed("Lock page buttons")
+        tap(web, "Lock page buttons")
+        XCTAssertNotEqual(pressed("Lock page buttons"), lockBefore, "Lock did not flip")
+        tap(web, "Lock page buttons")
         tap(web, "Undo") // nothing to undo: must not break
         tap(web, "Debug")
         XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10), "Debug did not open its panel")

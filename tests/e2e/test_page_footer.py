@@ -1,5 +1,6 @@
 """Each page and its footer read as one card, with a clear gap to the next page."""
 
+import pytest
 from playwright.sync_api import Dialog, Locator, Page, expect
 
 from tests.conftest import App
@@ -92,6 +93,19 @@ PEN_PRESS_JS = """
 """
 
 
+# A palm's click on the first button may come with its pointerdown elsewhere, and after a pen press.
+STRAY_CLICK_JS = """
+([pen, palm]) => {
+  const ask = document.querySelector('.caption button.ask');
+  const down = (el, pointerType) =>
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType }));
+  const at = { ask, caption: ask.closest('.caption'), page: document.querySelector('.page') };
+  for (const [where, kind] of [pen, palm]) down(at[where], kind);
+  ask.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+}
+"""
+
+
 def _touch(page: Page, button: Locator) -> None:
     button.scroll_into_view_if_needed()
     box = button.bounding_box()
@@ -152,6 +166,24 @@ def test_locked_page_buttons_take_no_touch_and_ask_ai_takes_the_pen(
     assert asked == ["Delete page 1? It moves to the trash folder."]
     _touch(page, ask)
     expect(dialog).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    "presses",
+    [
+        [["ask", "pen"], ["caption", "touch"]],  # iOS moves a near tap's click to the button
+        [["ask", "touch"], ["page", "pen"]],  # the palm rested first and lifts while the pen writes
+        [["caption", "touch"], ["page", "pen"]],
+    ],
+)
+def test_a_stray_palm_click_never_opens_ask_ai_while_locked(
+    page: Page, app: App, ink: Ink, presses: list[list[str]]
+) -> None:
+    _two_pages(app, ink)
+    page.get_by_role("button", name="Lock page buttons").click()
+    page.evaluate(STRAY_CLICK_JS, presses)
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("dialog", name="Request to Claude")).to_have_count(0)
 
 
 def test_a_page_that_arrives_while_locked_is_locked_too(page: Page, app: App, ink: Ink) -> None:
