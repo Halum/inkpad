@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Full local check: lint, format, types, tests with coverage. Exits non-zero on any failure.
+# "./verify static" stops before the tests (CI runs those split over several jobs).
 set -euo pipefail
 cd "$(dirname "$0")"
 export TZ=UTC CI=true
@@ -37,6 +38,7 @@ echo "== mypy --strict"
 $PY -m mypy --strict
 echo "== tsc --noEmit"
 node_modules/.bin/tsc --noEmit
+[ "${1:-}" != static ] || { echo "VERIFY STATIC OK"; exit 0; }
 echo "== pytest (integration + e2e on WebKit and Chromium, coverage)"
 $PY -m pytest
 echo "VERIFY OK"
