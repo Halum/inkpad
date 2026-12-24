@@ -1344,6 +1344,8 @@ function buildRecorder(s, p, item) {
   return panel;
 }
 
+// ------------------------------------------------------------------ camera panel (spec #164, ticket #165)
+
 const PHOTO_SIDE = 2400; // px: the long side the page sends at most (the server keeps the same bound)
 const FORMAT_TEXT = "This photo's format can't be read in this browser. Pick a JPEG or PNG.";
 
@@ -1591,7 +1593,7 @@ function placedItems(first, read, showPlaced) {
   const listsOf = (/** @type {SheetReply} */ { audio = [], recorders = [], cameras = [], hints = [], sounds = [] }) => ({ audio, recorders, cameras, hints, sounds });
   /** @type {PlacedLists} */
   let lists = listsOf(first);
-  let news = 0; // what came since the sheet was opened, so a reply read meanwhile is not taken for newer
+  let newsCount = 0; // what came since the sheet was opened, so a reply read meanwhile is not taken for newer
   let reads = 0;
   let used = 0; // the latest read whose reply is shown
   /** @type {Set<{ kind: PlacedKind, id: string, show: () => void }>} */
@@ -1610,13 +1612,13 @@ function placedItems(first, read, showPlaced) {
     showPlaced();
   };
 
-  /** Read everything again after a socket open: messages sent while this device was away are lost. Never rejects; the next open tries again. */
+  /** Read everything again: after a socket open, since messages sent while this device was away are lost, and for a new recording's file name. Never rejects; the next open tries again. */
   const catchUp = async () => {
     const mine = ++reads;
-    const before = news;
+    const before = newsCount;
     const reply = await read();
     if (!reply || mine < used) return; // a later read is already shown
-    if (news !== before) return catchUp(); // this reply may be older than what came meanwhile
+    if (newsCount !== before) return catchUp(); // this reply may be older than what came meanwhile
     used = mine;
     take(listsOf(reply));
   };
@@ -1639,7 +1641,7 @@ function placedItems(first, read, showPlaced) {
       return {
         now: () => (last = lists[kind].find((other) => other.id === item.id) ?? last),
         set(next) {
-          news++; // a reply read before it must not undo it, also when the panel is gone
+          newsCount++; // a reply read before it must not undo it, also when the panel is gone
           last = next;
           lists = { ...lists, [kind]: lists[kind].map((other) => (other.id === next.id ? next : other)) };
         },
@@ -1651,20 +1653,20 @@ function placedItems(first, read, showPlaced) {
     news(msg) {
       const { type, id, photos, hints, sounds } = msg;
       if (type === "recorder" && typeof id === "string" && typeof msg.state === "string") {
-        news++; // also for one not known here: a reply on its way may hold it
+        newsCount++; // also for one not known here: a reply on its way may hold it
         const { state, recorded, seconds, text, error } = /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg));
         const known = lists.recorders.find((rec) => rec.id === id)?.recording;
         const recording = { file: "", ...known, recorded, seconds, text, error };
         take({ recorders: lists.recorders.map((rec) => (rec.id === id ? { ...rec, state, recording } : rec)) });
         if (known?.recorded !== recorded) void catchUp(); // a new recording: the message does not carry its file name
       } else if (type === "camera" && typeof id === "string" && Array.isArray(photos)) {
-        news++;
+        newsCount++;
         take({ cameras: lists.cameras.map((cam) => (cam.id === id ? { ...cam, photos } : cam)) });
       } else if (type === "hints" && Array.isArray(hints)) {
-        news++;
+        newsCount++;
         take({ hints });
       } else if (type === "sounds" && Array.isArray(sounds)) {
-        news++;
+        newsCount++;
         take({ sounds });
       }
     },
@@ -3473,7 +3475,7 @@ function liveSocket(s) {
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
   };
-  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string, photos?: unknown, hints?: unknown, sounds?: unknown }} msg */
+  /** @param {{ type?: string, op?: string, error?: string, retry?: boolean, marks?: Record<string, Mark[]>, count?: number, pages?: PageReply[], state?: string, reply?: unknown, id?: string }} msg */
   const onMessage = (msg) => {
     if (msg.type === "marks") {
       s.marks = msg.marks ?? {};

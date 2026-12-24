@@ -5,6 +5,7 @@ import json
 import shutil
 from typing import Any
 
+import pytest
 from playwright.sync_api import Page, expect
 
 from tests.conftest import FIXTURES, App
@@ -53,8 +54,10 @@ def test_a_page_added_while_a_device_was_away_shows_all_its_panels(
     for kind in ("player", "recorder", "camera"):
         expect(added.locator(f".audio-bar.{kind}")).to_have_count(1, timeout=5000)
     _sleep(page)
-    _wake(page)
-    page.wait_for_load_state("networkidle")
+    with page.expect_response(f"**/api/sheets/{sheet['id']}") as read:
+        _wake(page)
+    read.value.finished()
+    page.wait_for_timeout(300)  # the page has taken it in
     expect(page.locator(".audio-bar")).to_have_count(3)  # none twice
 
 
@@ -111,9 +114,8 @@ def test_an_older_reply_undoes_neither_an_upload_nor_a_delete_made_here(
     expect(thumbs).to_have_count(0)
 
 
-def test_a_message_wins_over_an_older_reply_for_cameras_and_sounds(
-    page: Page, app: App, ink: Ink
-) -> None:
+@pytest.mark.parametrize("kind", ["camera", "sounds"])  # one message only: any other hides its rule
+def test_a_message_wins_over_an_older_reply(page: Page, app: App, ink: Ink, kind: str) -> None:
     sheet = app.new_sheet()
     first = sheet["pages"][0]["id"]
     _place(app, sheet["id"], "cameras", [{"id": C1, "page": first, "x": 100, "y": 900}])
@@ -123,14 +125,16 @@ def test_a_message_wins_over_an_older_reply_for_cameras_and_sounds(
     page.wait_for_selector("body[data-live='yes']", state="attached")
     _sleep(page)
     _wake_with_a_held_reply(page)
-    assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
-    kept = {"box": WORD, "say": "Hund"}
-    change(app, sheet, {"op": "set_sounds", "page": first, "sounds": [kept]})
-    expect(page.locator(".camera .thumb")).to_have_count(0, timeout=15000)
-    expect(page.locator("button.sound")).to_have_count(1, timeout=15000)
+    if kind == "camera":
+        assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
+        shown, left = page.locator(".camera .thumb"), 0
+    else:
+        kept = {"box": WORD, "say": "Hund"}
+        change(app, sheet, {"op": "set_sounds", "page": first, "sounds": [kept]})
+        shown, left = page.locator("button.sound"), 1
+    expect(shown).to_have_count(left, timeout=15000)
     _release(page)
-    expect(page.locator(".camera .thumb")).to_have_count(0)
-    expect(page.locator("button.sound")).to_have_count(1)
+    expect(shown).to_have_count(left)
 
 
 def test_an_older_reply_never_replaces_a_later_one(page: Page, app: App, ink: Ink) -> None:
