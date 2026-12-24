@@ -154,7 +154,7 @@ Each audio is an item placed at a spot of your choice on a page; a page can hold
 2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
 3. Write the whole `$SPACE/sheets/<sheetId>/audio.json` (carry over existing items: the current ones come back from `GET $API/api/sheets/<id>` as `audio`), as a `.tmp-` file renamed over `audio.json`, like marks:
    `{ "items": [ { "id": "<itemId>", "page": "<pageId>", "x": 80, "y": 300, "label": "Listening 1" } ] }` (label optional, 1 to 60 characters on one line).
-4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
+4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Not live: a device shows a new item when it next opens the sheet or wakes up with it open, a moved, renamed or removed one only when it next opens the sheet.
 
 To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `$SPACE/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
 
