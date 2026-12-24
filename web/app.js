@@ -76,10 +76,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {string} id
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
- * @property {Placed} placed the audio items, cameras, hints and sounds on the pages, in step with the server (agent ADR 0079)
+ * @property {Placed} placed the audio items, recorders, cameras, hints and sounds on the pages, in step with the server (agent ADR 0079)
  * @property {number} speed the playback speed of every audio bar on the sheet, 1 whenever it is opened
- * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
- * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
  * @property {{ id: string, slow: boolean } | null} heard the sound played last: played again, it changes its speed
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
@@ -1081,7 +1079,7 @@ function recordFormat() {
  */
 function buildRecorder(s, p, item) {
   const id = item.id;
-  const now = () => s.recorders.find((r) => r.id === id) ?? item;
+  const { now, stop: unfollow } = s.placed.follow("recorders", item, () => render());
   /** @type {"idle" | "starting" | "recording" | "paused" | "stopping" | "stopped" | "sending"} */
   let mode = "idle";
   let lang = item.lang;
@@ -1331,7 +1329,6 @@ function buildRecorder(s, p, item) {
     }
     render();
   }
-  s.panels.set(id, render);
   p.recorders.push(() => {
     dropped = true;
     microphones.delete(panel);
@@ -1340,32 +1337,11 @@ function buildRecorder(s, p, item) {
     rec = null;
     release();
     forget();
-    if (s.panels.get(id) === render) s.panels.delete(id);
+    unfollow();
   });
   render();
   return panel;
 }
-
-/**
- * A recorder's transcript changed (the socket's recorder message): show it at once; a new recording also reads the
- * sheet again for its file name. @param {Session} s @param {RecorderMsg} msg
- */
-function onRecorder(s, msg) {
-  const item = s.recorders.find((r) => r.id === msg.id);
-  if (!item) return;
-  const fresh = item.recording?.recorded !== msg.recorded;
-  item.state = msg.state;
-  item.recording = { file: item.recording?.file ?? "", lang: item.recording?.lang, recorded: msg.recorded, seconds: msg.seconds, text: msg.text, error: msg.error };
-  s.panels.get(msg.id)?.();
-  if (!fresh) return;
-  api("GET", "/api/sheets/" + s.id).then((reply) => {
-    if (current !== s) return;
-    s.recorders = /** @type {SheetReply} */ (reply).recorders ?? [];
-    for (const show of s.panels.values()) show();
-  }).catch(() => {}); // the next sheet reply brings it
-}
-
-// ------------------------------------------------------------------ camera panel (spec #164, ticket #165)
 
 const PHOTO_SIDE = 2400; // px: the long side the page sends at most (the server keeps the same bound)
 const FORMAT_TEXT = "This photo's format can't be read in this browser. Pick a JPEG or PNG.";
@@ -1455,7 +1431,7 @@ function viewPhoto(name, src, path, gone, closed) {
  */
 function buildCamera(s, p, item) {
   const id = item.id;
-  const { now, stop } = s.placed.follow("cameras", item, () => render());
+  const { now, stop: unfollow } = s.placed.follow("cameras", item, () => render());
   let sending = 0; // picked files waiting or on their way; a second pick waits for the first
   /** @type {string | null} */
   let problem = null;
@@ -1567,7 +1543,7 @@ function buildCamera(s, p, item) {
   p.recorders.push(() => {
     dropped = true;
     viewing?.close();
-    stop();
+    unfollow();
   });
   render();
   return panel;
@@ -1665,9 +1641,17 @@ function placedItems(first, read, showPlaced) {
     },
 
     /** Take a socket message, if it is about placed items: the camera's, hints' and sounds' carry whole lists. @param {Record<string, unknown>} msg */
-    news({ type, id, photos, hints, sounds }) {
-      if (type === "camera" && typeof id === "string" && Array.isArray(photos)) {
-        news++; // also for a camera not known here: a reply on its way may hold it
+    news(msg) {
+      const { type, id, photos, hints, sounds } = msg;
+      if (type === "recorder" && typeof id === "string" && typeof msg.state === "string") {
+        news++; // also for one not known here: a reply on its way may hold it
+        const { state, recorded, seconds, text, error } = /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg));
+        const known = lists.recorders.find((rec) => rec.id === id)?.recording;
+        const recording = { file: "", ...known, recorded, seconds, text, error };
+        take({ recorders: lists.recorders.map((rec) => (rec.id === id ? { ...rec, state, recording } : rec)) });
+        if (known?.recorded !== recorded) void catchUp(); // a new recording: the message does not carry its file name
+      } else if (type === "camera" && typeof id === "string" && Array.isArray(photos)) {
+        news++;
         take({ cameras: lists.cameras.map((cam) => (cam.id === id ? { ...cam, photos } : cam)) });
       } else if (type === "hints" && Array.isArray(hints)) {
         news++;
@@ -3132,7 +3116,7 @@ function addPageEl(s, p, list, prev) {
     renderLayer(s, p);
     attachTaps(s, p, el);
     for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
-    for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
+    for (const item of s.placed.on("recorders", p.id)) el.append(readOnlyRecorder(item));
     for (const item of s.placed.on("cameras", p.id)) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
     list.append(h("div", { class: "slot" }, el));
     s.observer?.observe(el);
@@ -3150,7 +3134,7 @@ function addPageEl(s, p, list, prev) {
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
   for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
-  for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
+  for (const item of s.placed.on("recorders", p.id)) el.append(buildRecorder(s, p, item));
   for (const item of s.placed.on("cameras", p.id)) el.append(buildCamera(s, p, item));
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
@@ -3507,8 +3491,6 @@ function liveSocket(s) {
       showCount(Number(msg.count));
     } else if (msg.type === "pages" && Array.isArray(msg.pages)) {
       applyPages(s, msg.pages);
-    } else if (msg.type === "recorder" && typeof msg.id === "string" && typeof msg.state === "string") {
-      onRecorder(s, /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
@@ -3580,7 +3562,7 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, speed: 1, recorders: data.recorders ?? [], panels: new Map(), heard: null, tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, speed: 1, heard: null, tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
     placed: placedItems(

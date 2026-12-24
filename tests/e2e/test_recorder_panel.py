@@ -3,6 +3,7 @@
 import json
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,6 +12,8 @@ from playwright.sync_api import Browser, Page, expect
 from inkpad.members import add_member
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import AXE, Ink
+from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
+from tests.integration.test_recordings import upload
 
 R1, R2 = "b00000000001", "b00000000002"
 OK_TRANSCRIBER = [sys.executable, str(FIXTURES / "fake_transcriber.py"), "ok", "-"]
@@ -36,11 +39,11 @@ FAKE_MIC = """
 
 
 @pytest.fixture
-def app(start: Callable[..., App], request: pytest.FixtureRequest) -> App:
+def app(start: Callable[..., App], request: pytest.FixtureRequest, tmp_path: Path) -> App:
     mode = getattr(
         request, "param", "ok"
     )  # the fake transcriber's mode, set by indirect parametrize
-    return start(transcribe_command=[*OK_TRANSCRIBER[:2], mode, "-"])
+    return start(transcribe_command=[*OK_TRANSCRIBER[:2], mode, str(tmp_path / "gate")])
 
 
 def _sheet(app: App, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -306,3 +309,65 @@ def test_a_late_upload_reply_does_not_hide_the_transcripts_end(
     expect(panel.locator(".transcript")).to_contain_text("Transcription failed", timeout=15000)
     page.wait_for_function("() => window.uploadReplied === true")
     expect(panel.locator(".transcript")).to_contain_text("Transcription failed")
+
+
+def _state(app: App, sheet: dict[str, Any]) -> str:
+    (got,) = app.client.get(f"/api/sheets/{sheet['id']}").json["recorders"]
+    return str(got["state"])
+
+
+@pytest.mark.parametrize("app", ["hold"], indirect=True)
+def test_a_device_that_was_away_shows_the_transcript_that_finished_meanwhile(
+    page: Page, app: App, ink: Ink, tmp_path: Path
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    assert upload(app.client, sheet["id"], recorder=R1).status == 202  # another device's answer
+    transcript = page.locator(".recorder .transcript")
+    expect(transcript).to_have_text("Transcribing…", timeout=15000)
+    page.evaluate(HIDE_JS)  # the tab sleeps and its socket closes
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    (tmp_path / "gate").touch()
+    ink.wait_for(lambda: _state(app, sheet) == "done")
+    page.evaluate(SHOW_JS)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    expect(transcript).to_contain_text("bytes", timeout=5000)
+
+
+# The next sheet reply is read from the server at once and reaches the page only at __go().
+HELD_REPLY = """() => {
+  const real = window.fetch;
+  let armed = true;
+  window.fetch = async (...args) => {
+    const reply = await real(...args);
+    const get = (args[1]?.method ?? 'GET') === 'GET';
+    const read = get && /\\/api\\/sheets\\/[0-9a-f]+$/.test(String(args[0]));
+    if (armed && read) {
+      armed = false;
+      const body = await reply.text();
+      await new Promise((go) => { window.__go = go; });
+      return new Response(body, { status: reply.status, headers: reply.headers });
+    }
+    return reply;
+  };
+}"""
+
+
+@pytest.mark.parametrize("app", ["hold"], indirect=True)
+def test_an_older_sheet_reply_does_not_bring_transcribing_back(
+    page: Page, app: App, ink: Ink, tmp_path: Path
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    page.wait_for_load_state("networkidle")
+    page.evaluate(HELD_REPLY)
+    assert upload(app.client, sheet["id"], recorder=R1).status == 202
+    page.wait_for_function("() => window.__go")  # the read for the new recording's file name
+    (tmp_path / "gate").touch()
+    transcript = page.locator(".recorder .transcript")
+    expect(transcript).to_contain_text("bytes", timeout=15000)  # the socket told the end
+    page.evaluate("window.__go()")
+    page.wait_for_timeout(1000)
+    expect(transcript).to_contain_text("bytes")
