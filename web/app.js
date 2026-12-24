@@ -69,6 +69,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {Sound[]} sounds this page's sounds in file order
  * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} layer what shows the hints and sounds, null when the page has none
  * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
+ * @property {Set<string>} panels the audio bars, recorder and camera panels this page has, as kind and id (addPanels)
  * @property {(() => void)[]} recorders what lets go of this page's recorder and camera panels (a recording, the microphone, uploads)
  */
 /**
@@ -3107,6 +3108,28 @@ function removeOps(s, p) {
   s.redo = s.redo.filter((op) => op.pageId !== p.id);
 }
 
+/**
+ * Add the audio bars, recorder and camera panels the page does not have yet: a page that came while this device was away
+ * is there before the sheet reply that holds them. Never removes or rebuilds one: a take may be in progress on it.
+ * @param {Session} s @param {PageState} p
+ */
+function addPanels(s, p) {
+  const { el } = p;
+  if (!el) return;
+  /** @template {PlacedKind} K @param {K} kind @param {(item: PlacedLists[K][number]) => HTMLElement} build */
+  const add = (kind, build) => {
+    for (const item of s.placed.on(kind, p.id)) {
+      const key = kind + " " + item.id; // an id may be used once per kind
+      if (p.panels.has(key)) continue;
+      p.panels.add(key);
+      el.append(build(item));
+    }
+  };
+  add("audio", (item) => buildPlayer(s, p, item));
+  add("recorders", (item) => (s.readOnly ? readOnlyRecorder(item) : buildRecorder(s, p, item)));
+  add("cameras", (item) => (s.readOnly ? readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")) : buildCamera(s, p, item)));
+}
+
 /** @param {Session} s @param {PageState} p @param {HTMLElement} list @param {Element} [prev] the slot to follow, default the end */
 function addPageEl(s, p, list, prev) {
   const el = h("div", { class: "page" });
@@ -3115,9 +3138,7 @@ function addPageEl(s, p, list, prev) {
     p.el = el;
     renderLayer(s, p);
     attachTaps(s, p, el);
-    for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
-    for (const item of s.placed.on("recorders", p.id)) el.append(readOnlyRecorder(item));
-    for (const item of s.placed.on("cameras", p.id)) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
+    addPanels(s, p);
     list.append(h("div", { class: "slot" }, el));
     s.observer?.observe(el);
     return;
@@ -3133,9 +3154,7 @@ function addPageEl(s, p, list, prev) {
   p.el = el;
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
-  for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
-  for (const item of s.placed.on("recorders", p.id)) el.append(buildRecorder(s, p, item));
-  for (const item of s.placed.on("cameras", p.id)) el.append(buildCamera(s, p, item));
+  addPanels(s, p);
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
   if (prev) prev.after(slot);
@@ -3243,7 +3262,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [], hints: [], openHint: null, sounds: [], layer: null, presses: new Map(),
+    audio: [], recorders: [], panels: new Set(), hints: [], openHint: null, sounds: [], layer: null, presses: new Map(),
   };
 }
 
@@ -3569,7 +3588,10 @@ async function showSheet(id, token) {
       data,
       () => api("GET", "/api/sheets/" + id).then((reply) => (current === s ? /** @type {SheetReply} */ (reply) : null), () => null),
       () => {
-        for (const p of s.pages) renderLayer(s, p);
+        for (const p of s.pages) {
+          renderLayer(s, p);
+          addPanels(s, p);
+        }
       },
     ),
   };
