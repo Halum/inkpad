@@ -7,10 +7,11 @@ import logging
 import math
 import os
 import re
+import secrets
 import stat
 import unicodedata
 from pathlib import Path
-from typing import Any, BinaryIO, TypeGuard
+from typing import Any, BinaryIO, NotRequired, TypedDict, TypeGuard
 
 log = logging.getLogger("inkpad")
 
@@ -18,6 +19,12 @@ Json = dict[str, Any]
 
 ID_RE = re.compile(r"[0-9a-f]{12}")
 PAGE_W, PAGE_H = 1240, 1754
+
+
+class Page(TypedDict):
+    id: str
+    background: str | None  # sheet.json from before the server PNG may also hold pngStale
+    photo: NotRequired[bool]  # its background holds a photo, the writer's own (agent ADR 0061)
 
 
 class StoreError(Exception):
@@ -143,6 +150,10 @@ def _is_number(value: object) -> bool:
         return False
 
 
+def _is_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _has_control(text: str) -> bool:
     """A control, format, surrogate or line or paragraph separator character: not plain text."""
     return any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
@@ -150,3 +161,7 @@ def _has_control(text: str) -> bool:
 
 def _hex_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(ID_RE.fullmatch(value))
+
+
+def _new_id() -> str:
+    return secrets.token_hex(6)

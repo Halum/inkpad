@@ -6,12 +6,15 @@ Same colours and pressure widths as the page app's canvas; close to the screen, 
 import itertools
 import re
 import unicodedata
+import warnings
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from inkpad.base import InvalidError
 
 COLORS = {
     "black": (0x11, 0x11, 0x11, 255),
@@ -42,6 +45,10 @@ HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
 RECOLOR_MIN_BLEND = 0.1  # a pixel this faint (0 white, 1 the from colour) is left alone
 RECOLOR_MAX_OFF = 48  # RGB distance a pixel may lie from the white to from line
 JOINERS = "\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}"
+MAX_PIXELS = 25_000_000  # of any picture that is opened
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+PHOTO_SIDE = 2400  # px: the long side of a stored photo, at most
+PHOTO_QUALITY = 85  # of a JPEG that holds a photo
 SCALE = 2  # ink is drawn at 2x and scaled down, which smooths it like the canvas anti-aliasing
 
 
@@ -144,6 +151,22 @@ def layout_color(value: object) -> str | None:
     return None if dist <= MARKS_RED_NEAR else color
 
 
+def decode_picture(src: Path) -> Image.Image:
+    """A picture decoded safely, upright: its size is checked against MAX_PIXELS before a pixel
+    is decoded and a big JPEG decodes smaller (review S4). InvalidError when it cannot be read."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(src) as im:
+                if im.width * im.height > MAX_PIXELS:
+                    raise InvalidError(f"a photo can have at most {MAX_PIXELS} pixels")
+                if im.format == "JPEG":
+                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
+                return ImageOps.exif_transpose(im)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
+        raise InvalidError("the photo could not be read") from exc
+
+
 def fit_background(size: tuple[int, int], background: Path | BinaryIO | None) -> Image.Image:
     """The page's background contained and centred on white (white when there is none)."""
     w, h = size
@@ -239,7 +262,7 @@ def draw_layout(
     """A page background from a validated layout: text, lines, rectangles and pictures on white
     (or base), in layout order.
 
-    Items are checked by the store before they get here (agent ADR 0020); a text anchors at its
+    Items are checked by changes.py before they get here (agent ADR 0020); a text anchors at its
     baseline-left, like a mark label; an image item carries its cropped source as `picture`.
     """
     page = base.copy() if base is not None else Image.new("RGB", size, "white")

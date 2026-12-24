@@ -135,6 +135,9 @@ Claude reading a sheet's pages and giving feedback on them, in the terminal and 
 **Agent request**:
 A press of Ask Claude, kept as a file in the sheet's requests folder and answered by one agent run that writes marks; a sheet has at most one run at a time, on any device. _Avoid_: Job, task, prompt
 
+**Changes file**:
+What an Ask Claude make or update writes to change its own sheet: a list of ops (add, redraw or delete a page, set its hints or sounds). The server checks it whole and applies all of it or nothing. _Avoid_: patch, diff, update file (that is the inbox's `update.json`)
+
 **Reply**:
 What the agent printed as its final answer (stdout of the run, at most 2000 characters), plus the reason when the server refused its changes file; kept in the request's result file and, for a sheet's last run, in memory, and sent to every device on the sheet in the `agent` message until the next request. _Avoid_: Response, output, answer (a typed answer is the writer's)
 

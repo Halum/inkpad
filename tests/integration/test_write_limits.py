@@ -246,3 +246,40 @@ def test_ask_claude_changes_are_refused_when_the_space_fills_during_the_run(
     assert result["state"] == "failed"
     assert "full" in result["reply"]
     assert len(ann.get(f"/api/sheets/{sheet['id']}").json["pages"]) == 1
+
+
+HINTED = {
+    "kind": "text",
+    "x": 100,
+    "y": 200,
+    "text": "Tisch",
+    "size": 40,
+    "hints": [{"on": "Tisch", "text": "table"}] * 40,
+}
+
+
+@pytest.mark.parametrize(
+    ("ops", "reason"),
+    [
+        ([{"op": "burn"}], "changes.json: op 1: unknown op"),
+        ([{"op": "draw_on", "page": "PAGE", "layout": [HINTED]}] * 2, "Your space is full"),
+    ],
+    ids=["the file is checked before the room", "the room before what the file plans"],
+)
+def test_a_changes_file_is_checked_then_the_room_then_what_it_plans(
+    capped: tuple[App, Client],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ops: list[dict[str, Any]],
+    reason: str,
+) -> None:
+    app, ann = capped
+    sheet = _sheet(ann)
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("INKPAD_FAKE_GATE", str(gate))
+    requests = _make(app, ann, sheet["id"], tmp_path, 1)
+    text = json.dumps({"ops": ops}).replace("PAGE", sheet["pages"][0]["id"])
+    (tmp_path / "changes.json").write_text(text)
+    _fill_trash(app)
+    gate.touch()
+    assert reason in _result(requests)["refused"]
