@@ -401,31 +401,48 @@ final class InkPadUITests: XCTestCase {
     // MARK: sounds (spec #207)
 
     /// A finger tap on a speaker really starts playback: iOS plays only from a gesture it counts, and the page's tap is
-    /// a pointerup. A refused play() returns the button to "Play sound 1" at once, so the clip must run and end.
+    /// a pointerup. A refused play() returns the button to "Play sound 1" at once, so a clip must run and end. On a slow CI
+    /// runner one look at the page can take 10 s: the clip that is stopped by a tap is long, and the one that ends by itself
+    /// is timed instead of looked at half way.
     func testAFingerTapPlaysASoundAndASecondStopsIt() throws {
         try XCTSkipIf(audioSheet.isEmpty || space.isEmpty, "no space folder (run ios/sim-test.sh)")
         let s = newSheet("Sound Tap")
         let folder = "\(space)/sheets/\(s.id)"
-        try FileManager.default.copyItem(atPath: "\(space)/sheets/\(audioSheet)/audio-a00000000001.mp3", toPath: "\(folder)/sound-e00000000001.mp3")
-        let item: [String: Any] = ["id": "e00000000001", "page": s.pages[0], "box": [300, 500, 200, 40]]
-        try JSONSerialization.data(withJSONObject: ["items": [item]]).write(to: URL(fileURLWithPath: "\(folder)/sounds.json"), options: .atomic)
+        let clip = try Data(contentsOf: URL(fileURLWithPath: "\(space)/sheets/\(audioSheet)/audio-a00000000001.mp3")) // 12 s
+        let long = Data((0..<10).map { _ in clip }.joined()) // MP3 frames play on, one file after the other
+        try long.write(to: URL(fileURLWithPath: "\(folder)/sound-e00000000001.mp3"))
+        try clip.write(to: URL(fileURLWithPath: "\(folder)/sound-e00000000002.mp3"))
+        let items: [[String: Any]] = [
+            ["id": "e00000000001", "page": s.pages[0], "box": [300, 500, 200, 40]],
+            ["id": "e00000000002", "page": s.pages[0], "box": [300, 700, 200, 40]],
+        ]
+        try JSONSerialization.data(withJSONObject: ["items": items]).write(to: URL(fileURLWithPath: "\(folder)/sounds.json"), options: .atomic)
         let (_, web) = launch("#/sheet/\(s.id)")
+        let origin = web.frame.origin
+        // a spot on the screen: the button changes its name while it plays
+        func spot(_ button: XCUIElement) -> XCUICoordinate {
+            let at = button.frame
+            return web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX - origin.x, dy: at.midY - origin.y))
+        }
         let play = el(web, "Play sound 1"), stop = el(web, "Stop sound 1")
         XCTAssertTrue(play.waitForExistence(timeout: 30), "no speaker on the page")
-        // a spot on the screen: the button changes its name while it plays
-        let (at, origin) = (play.frame, web.frame.origin)
-        let spot = web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX - origin.x, dy: at.midY - origin.y))
-        spot.tap()
-        XCTAssertTrue(stop.waitForExistence(timeout: 5), "a finger tap did not start the sound")
+        let first = spot(play)
+        first.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 15), "a finger tap did not start the sound")
         sleep(3)
         XCTAssertTrue(stop.exists, "the sound did not keep playing: iOS refused it")
-        spot.tap()
-        XCTAssertTrue(play.waitForExistence(timeout: 5), "a second tap did not stop the sound")
-        spot.tap() // the slow play, left to end by itself: only a clip that really runs ends
-        XCTAssertTrue(stop.waitForExistence(timeout: 5), "the second play did not start")
-        sleep(12)
-        XCTAssertTrue(stop.exists, "12 s at 0.65 speed ended too early")
-        XCTAssertTrue(play.waitForExistence(timeout: 20), "the clip never ended: it was not playing")
+        first.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 15), "a second tap did not stop the sound")
+
+        let playShort = el(web, "Play sound 2"), stopShort = el(web, "Stop sound 2")
+        let second = spot(playShort)
+        for (speed, seconds) in [("normal", 11.0), ("slow", 17.0)] { // 12 s, then 12 s at 0.65 speed
+            let start = Date()
+            second.tap()
+            XCTAssertTrue(stopShort.waitForExistence(timeout: 10), "the \(speed) play did not start")
+            XCTAssertTrue(playShort.waitForExistence(timeout: 60), "the clip never ended: it was not playing")
+            XCTAssertGreaterThan(Date().timeIntervalSince(start), seconds, "the \(speed) play ended too early")
+        }
         XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a tap on a sound drew a stroke")
     }
 

@@ -42,5 +42,5 @@ jobs:
             com.apple.CoreSimulator.SimRuntime.iOS-27-2)
           xcrun simctl bootstatus "$id" -b > /dev/null
       - name: Simulator suite
-        # the runner is overloaded and now and then loses a swipe or refuses a sound: a test is red when it fails twice in a row
+        # the runner is overloaded and now and then loses a swipe or an app launch: a test is red when it fails twice in a row
         run: ios/sim-test.sh -retry-tests-on-failure -test-iterations 2
