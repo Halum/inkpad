@@ -126,6 +126,16 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
   #here::after { content: none; }
   #here .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+/* New version (agent ADR 0080): beside the title, which gives it the room, so no control and no page moves. */
+#new-version { display: flex; align-items: center; gap: var(--s1); padding-left: var(--s3); border-radius: var(--radius); background: #eef0f4; font-size: var(--fs-meta); white-space: nowrap; }
+#new-version:empty { position: absolute; padding: 0; } /* stays in the bar, taking no room, so the live region is heard */
+#new-version button { padding: 0 var(--s2); border-color: transparent; background: none; }
+#new-version button:first-of-type { color: var(--accent); }
+@media (max-width: 560px) {
+  #new-version { gap: 0; padding: 0; }
+  #new-version button { padding: 0 var(--s1); }
+  #new-version span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 .hidden { display: none !important; }
 /* Debug log (agent ADR 0026): a corner panel that never takes pointer events except on its buttons. */
 button.icon { width: var(--touch); padding: 0; }
