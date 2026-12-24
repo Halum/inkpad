@@ -217,10 +217,10 @@ def test_a_failed_upload_is_retried_twice_and_a_4xx_is_not(page: Page, app: App,
     page.evaluate(COUNT_FAILED_JS)
     page.get_by_role("button", name="Flag", exact=True).click()
     page.clock.run_for(10100)
-    page.wait_for_function("window.__failed === 1")
+    page.wait_for_function("window.__failed === 1", timeout=5000)
     assert len(calls) == 1
     page.clock.run_for(10100)
-    page.wait_for_function("window.__failed === 2")
+    page.wait_for_function("window.__failed === 2", timeout=5000)
     assert len(calls) == 2
     page.clock.run_for(10100)
     wait_files(ink, app, 1)
