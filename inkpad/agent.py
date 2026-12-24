@@ -21,8 +21,10 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from inkpad import relay
+from inkpad import changes, relay
 from inkpad.base import (
+    PAGE_H,
+    PAGE_W,
     ConflictError,
     InvalidError,
     Json,
@@ -32,8 +34,9 @@ from inkpad.base import (
     regular,
 )
 from inkpad.gate import Gate
-from inkpad.placed import AudioSpot, Placed
+from inkpad.placed import CAMERA_FOOTPRINT, AudioSpot, Placed
 from inkpad.store import (
+    MAX_LABEL,
     Store,
     _atomic_write,
     _dump,
@@ -81,74 +84,30 @@ PHOTO_LINES = (
 PHOTO_CHECK_LINES = (
     "Open every photo with the Read tool.",
     "Put marks for a camera's answer near that camera, in empty space beside its panel, which"
-    " covers up to 560 x 220 page units right of and below its x, y (moved in where it would"
+    f" covers up to {CAMERA_FOOTPRINT[0]:g} x {CAMERA_FOOTPRINT[1]:g} page units right of and"
+    " below its x, y (moved in where it would"
     " leave the page).",
     "Besides the marks, explain the mistakes in the photo answers briefly in your final answer,"
     " without quoting an answer key.",
 )
 PHOTO_CHANGES_LINE = "Open the photos the request needs with the Read tool."
-PHOTO_IMAGE_LINE = (  # the image item's photo source (agent ADR 0061), only when there are cameras
-    'An image may also show a photo: "source": {"photo": "<photoId>", "camera": "<cameraId>"},'
-    " with crop in the photo's pixels (its w and h are in photos.json in this folder). Use it"
-    " to show a camera's photo on a page, for example to mark directly on the handwriting."
-)
 DRAW_ON_PHOTO_LINE = (  # when there are cameras or photo pages (#168 review S2)
     "To draw over a page that shows a photo, use draw_on, not set_background, so the photo stays."
 )
-HINT_LINES = (
-    "Hints: text hidden behind words of a page. The writer sees a dotted line under the words and"
-    " a tap shows the text; a page PNG never shows hints. A text item of a layout may carry them:",
-    '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch ist rund.", "size": 40, "hints":'
-    ' [{"on": "Tisch", "text": "table"}]} ("on" is an exact part of that item\'s text, the first'
-    " place it stands counts, and the server finds where it is drawn; the hint's text is 1 to 300"
-    " characters with at most 6 line breaks). For one hint on a sentence that runs over several"
-    ' text items, give each part the same "group" (1 to 20 characters, at most 6 parts in one'
-    " layout); only the first part needs the text.",
-    "Where the print is a picture (a PDF or an image), use the op"
-    ' {"op": "set_hints", "page": "<pageId>", "hints": [{"boxes": [[139, 374, 108, 30]], "text":'
-    ' "table"}]}: 1 to 6 boxes [x, y, w, h] in page units, one per line of the words, tight around'
-    " them, inside the page and at least 8 by 8. It replaces all hints of the page, so repeat the"
-    " ones to keep unchanged; an empty list removes them. It changes neither the print nor the"
-    " ink.",
-    "A page holds at most 60 hints, and one file at most 600 hints on text items."
-    " set_background drops the page's old hints with the old print;"
-    " draw_on keeps them and adds; recolor keeps them.",
+HINTS_ADVICE = (
     "Add hints where they help the writer (what a word or sentence means, a tip), also when nobody"
     " asked for them, in the language the sheet, its instructions or the guide explains things in."
     " Add none when the note, the instructions or the guide says so. When the page tests the very"
     " thing a hint would tell, give a clue, not the answer, unless the writer asked for the answer."
-    " When the request is about something else, leave the hints of the other pages alone.",
+    " When the request is about something else, leave the hints of the other pages alone."
 )
-SOUND_LINES = (  # only with speech on: without it nothing makes the recordings (spec #207)
-    "Sounds: words of a page the writer can hear. A small speaker stands at their upper corner and"
-    " a tap plays them; the server makes the recording, and a page PNG never shows sounds. A text"
-    " item of a layout may carry them:",
-    '{"kind": "text", "x": 120, "y": 200, "text": "Hier ist ein Tisch", "size": 40, "sounds":'
-    ' [{"on": "Tisch", "say": "der Tisch"}]} ("on" is an exact part of that item\'s text, the first'
-    ' place it stands counts, and the server finds where it is drawn; "say" is what is spoken, "on"'
-    " when left out, 1 to 300 characters on one line with a letter or digit; optional"
-    ' "lang": "de" (the default) or "en", and "side": "right" (the default) or "left", where the'
-    " speaker stands). For a sentence that runs over several text items, put one sound on the last"
-    ' one, with "on" its words there and "say" the whole sentence.',
-    "Where the print is a picture (a PDF or an image), or to change the sounds a page has, use the"
-    ' op {"op": "set_sounds", "page": "<pageId>", "sounds": [{"box": [139, 374, 108, 30], "say":'
-    ' "der Tisch"}, {"id": "<soundId>", "box": [139, 474, 108, 30]}]}: an entry is new ("box"'
-    " [x, y, w, h] in page units, tight around the words, inside the page, at least 8 by 8, and"
-    ' "say", optional "lang" and "side"), or keeps a sound the page has by its "id" from'
-    ' sounds.json, with its words and recording (only "box" and "side" may be given to change'
-    " them). It replaces all sounds of the page: name every one to keep by its id, an empty list"
-    " removes them. It changes neither the print nor the ink.",
-    "A page holds at most 60 sounds, and one file at most 600 sounds, those of set_sounds counted.",
+SOUNDS_ADVICE = (
     "Add sounds where hearing helps the writer (new vocabulary, example sentences, dialogues), also"
     " when nobody asked for them. Add none when the note, the instructions or the guide says so,"
     " and none that gives away what the page tests. For a noun say the article too. The speaker"
     " needs room: leave about 28 units free after the words when print follows on the line, or use"
     ' "side": "left" for words at the start of a line. When the request is about something else,'
-    " leave the sounds of the other pages alone.",
-)
-SOUNDS_DROPPED_LINE = (  # also with speech off, when the sheet has sounds: recordings are lost too
-    "set_background drops the page's old sounds with the old print, somebody's own recordings"
-    " among them; draw_on keeps them and adds; recolor keeps them."
+    " leave the sounds of the other pages alone."
 )
 PAGES_LISTED = 100  # the prompt is one argument of at most 128 KiB, whatever the sheet holds
 NOTE_MAX = 1000
@@ -394,7 +353,8 @@ class Agent:
             "Give your feedback only as marks: write the marks file in this folder, in the format",
             '{"pages": {"<pageId>": [{"kind": "stroke", "points": [[x, y], [x, y]], "width": 4},'
             ' {"kind": "label", "x": 300, "y": 500, "text": "der Tisch", "size": 32}]}}',
-            "(page size 1240 x 1754, origin top left; a label is at most 200 characters;"
+            f"(page size {PAGE_W} x {PAGE_H}, origin top left; a label is at most {MAX_LABEL}"
+            " characters;"
             " German and Bengali both draw, so write Bengali in its own script).",
             "Write it to .tmp-marks.json in this folder with the Edit tool; the server then"
             " makes it marks.json. You have no shell: run no command.",
@@ -459,9 +419,9 @@ class Agent:
         """What a make or update is told about sounds: how to add them only with speech on, what
         the sheet has always, so a run never drops a recording unknowing (spec #207, W10)."""
         counts = self._counts("sounds", self.store.sounds(sheet_id))
-        lines = [*SOUND_LINES] if self.speech else []
+        lines = [*changes.SOUNDS_FORMAT, SOUNDS_ADVICE] if self.speech else []
         if lines or counts:
-            lines.append(SOUNDS_DROPPED_LINE)
+            lines.append(changes.SOUNDS_DROPPED)
         return lines + counts
 
     @staticmethod
@@ -513,47 +473,15 @@ class Agent:
             )
         lines += [
             "Make your changes only as a changes file, in the format",
-            '{"ops": [{"op": "add_page", "after": "<pageId>", "layout": [...]},'
-            ' {"op": "set_background", "page": "<pageId>", "layout": [...]},'
-            ' {"op": "draw_on", "page": "<pageId>", "layout": [...]},'
-            ' {"op": "recolor", "page": "<pageId>", "boxes": [[x, y, w, h]], "from": "#rrggbb",'
-            ' "to": "#rrggbb"},'
-            ' {"op": "set_hints", "page": "<pageId>", "hints": [...]},'
-            + (' {"op": "set_sounds", "page": "<pageId>", "sounds": [...]},' if self.speech else "")
-            + ' {"op": "delete_page", "page": "<pageId>"}]}',
-            '(at most 50 ops; add_page puts the page after "after", or at the end without it,'
-            " and layout is optional; a deleted page goes to the trash; the last page stays).",
-            "A layout draws the page background, 1240 x 1754 units, origin top left, as a list of"
-            " at most 200 items, all inside the page:",
-            '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch", "size": 40} (x, y is the'
-            " baseline start, at most 200 characters, size 8 to 200, ä ö ü ß and Bengali script"
-            " work, in one line too),",
-            '{"kind": "line", "points": [[0, 100], [1240, 100]], "width": 2} (2 to 500 points),',
-            '{"kind": "rect", "x": 100, "y": 100, "w": 400, "h": 200, "width": 2, "fill": false},',
-            '{"kind": "image", "source": {"page": "<pageId>"}, "x": 100, "y": 900, "w": 1040,'
-            ' "h": 600, "crop": [0, 0, 1240, 700], "fit": "cover"} (a picture: that page\'s'
-            " background as it was before this file, to reuse part of an existing page). The"
-            " picture is fitted into the box keeping its shape: contain (the default) shows all"
-            ' of it, centred; "fit": "cover" fills the box and trims the rest. "crop": [x, y, w,'
-            " h] takes part of the source first, in page units. At most 10 images per file.",
-            *((PHOTO_IMAGE_LINE,) if photos else ()),
+            *changes.file_format(sounds=self.speech),
+            *((changes.PHOTO_SOURCE,) if photos else ()),
             *((DRAW_ON_PHOTO_LINE,) if photos or photo_pages else ()),
-            'Every item may have "color": "black", "grey", "lightgrey", "white", "blue", "red" or'
-            ' any "#rrggbb" (a colour close to #ff1744, the colour of the marks, is refused).'
-            " Leave room to write: lines of 60 to 80 units apart are comfortable.",
-            *HINT_LINES,
+            changes.COLORS + " Leave room to write: lines of 60 to 80 units apart are comfortable.",
+            *changes.HINTS_FORMAT,
+            HINTS_ADVICE,
             *self._counts("hints", self.store.get_sheet(sheet_id)["hints"]),
             *self._sound_lines(sheet_id),
-            "set_background replaces the whole background with the layout on white. On a page whose"
-            " background is a PDF or an image, prefer the two ops that keep it: draw_on draws the"
-            " layout on top of the current background, e.g."
-            ' {"op": "draw_on", "page": "<pageId>", "layout": [{"kind": "rect", "x": 100, "y": 300,'
-            ' "w": 400, "h": 60, "fill": true, "color": "#ffe9a8"}]}; recolor repaints one colour'
-            " inside boxes (1 to 50, page units), keeping the shape and smooth edges of the words,"
-            ' e.g. {"op": "recolor", "page": "<pageId>", "boxes": [[100, 300, 400, 60]],'
-            ' "from": "#231f20", "to": "#1a4fd6"} (from is the colour the words have now, not'
-            " white). Keep boxes tight to the words, so table rules are not repainted. A recolor"
-            " that finds no such pixel in its boxes refuses the whole file.",
+            changes.PARTIAL_EDITS,
             "To see a page's background alone, without the writer's ink, Read its background file:"
             ' the name is the page\'s "background" in sheet.json (bg-<id>.png or .jpg).',
             ANSWER_LINE,
@@ -816,9 +744,9 @@ class Agent:
                 marks.replace(request_path.with_suffix(f".refused{MARKS_TMP}"))
                 raise InvalidError("the marks file is not a regular file")
             marks.replace(folder / "marks.json")
-        changes = folder / CHANGES_TMP
+        written = folder / CHANGES_TMP
         try:
-            raw: bytes | None = read_regular(changes)
+            raw: bytes | None = read_regular(written)
         except FileNotFoundError:
             return
         except OSError:  # a link, FIFO or socket: refused unread
@@ -829,7 +757,7 @@ class Agent:
                     raise InvalidError("the changes file is not a regular file")
                 self.store.apply_changes(sheet_id, raw)
         finally:  # applied or refused, the file is a record next to the request, never re-read
-            changes.replace(request_path.with_suffix(".changes.json"))
+            written.replace(request_path.with_suffix(".changes.json"))
 
     def _requests(self, folder: Path) -> Path:
         """The sheet's requests/ folder, made a real one: any other entry there (a link or FIFO a

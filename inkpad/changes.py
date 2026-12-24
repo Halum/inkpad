@@ -49,6 +49,8 @@ from inkpad.placed import (
 )
 from inkpad.render import (
     HEX_RE,
+    LAYOUT_COLORS,
+    MARKS_RED,
     PHOTO_QUALITY,
     decode_picture,
     draw_layout,
@@ -64,9 +66,11 @@ LAYOUT_OPS = ("add_page", "set_background", "draw_on")  # these may carry a layo
 PAGE_OPS = ("set_background", "draw_on", "recolor", "set_hints", "set_sounds", "delete_page")
 MAX_LAYOUT_ITEMS = 200
 MAX_BOXES = 50
-MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
+MAX_RECOLOR_AREA = 2 * PAGE_W * PAGE_H  # per file: the pixel loop runs under the store lock
+LINE_POINTS_MIN = 2
 MAX_LINE_POINTS = 500
 TEXT_MAX = 200
+TEXT_SIZE_MIN, TEXT_SIZE_MAX = 8, 200
 MAX_MEASURED_HINTS = 600  # hints on text items per changes file: each lays its line out again
 MAX_SOUNDS = 600  # per changes file, set_sounds entries too: each may be a request to the voice
 MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
@@ -171,8 +175,8 @@ def _layout_item(item: object) -> Json:
             raise _fail(f"text must be 1 to {TEXT_MAX} characters")
         if text.splitlines() != [text]:
             raise _fail("text must be one line, without line breaks")
-        if not _is_int(size) or not 8 <= size <= 200:
-            raise _fail("text size must be a whole number from 8 to 200")
+        if not _is_int(size) or not TEXT_SIZE_MIN <= size <= TEXT_SIZE_MAX:
+            raise _fail(f"text size must be a whole number from {TEXT_SIZE_MIN} to {TEXT_SIZE_MAX}")
         return {
             "kind": "text",
             "x": _coord(item.get("x"), PAGE_W),
@@ -187,8 +191,8 @@ def _layout_item(item: object) -> Json:
         raise _fail("only a text item takes hints and sounds")
     if kind == "line":
         points = item.get("points")
-        if not isinstance(points, list) or not 2 <= len(points) <= MAX_LINE_POINTS:
-            raise _fail(f"a line needs 2 to {MAX_LINE_POINTS} points")
+        if not isinstance(points, list) or not LINE_POINTS_MIN <= len(points) <= MAX_LINE_POINTS:
+            raise _fail(f"a line needs {LINE_POINTS_MIN} to {MAX_LINE_POINTS} points")
         pts = []
         for p in points:
             if not isinstance(p, list) or len(p) != 2:
@@ -781,3 +785,116 @@ def _encode(image: Image.Image, *, photo: bool) -> Picture:
     else:
         image.save(out, "PNG")
     return Picture(out.getvalue(), photo)
+
+
+# -- the format as the prompt of a make or update tells it (inkpad/agent.py) ----------------------
+# Every limit is written from the constant that enforces it.
+
+PHOTO_SOURCE = (  # the image item's photo source (agent ADR 0061), only when there are cameras
+    'An image may also show a photo: "source": {"photo": "<photoId>", "camera": "<cameraId>"},'
+    " with crop in the photo's pixels (its w and h are in photos.json in this folder). Use it"
+    " to show a camera's photo on a page, for example to mark directly on the handwriting."
+)
+_RED = "#{:02x}{:02x}{:02x}".format(*MARKS_RED)
+COLORS = (
+    'Every item may have "color": '
+    + ", ".join(f'"{name}"' for name in LAYOUT_COLORS)
+    + f' or any "#rrggbb" (a colour close to {_RED}, the colour of the marks, is refused).'
+)
+HINTS_FORMAT = (
+    "Hints: text hidden behind words of a page. The writer sees a dotted line under the words and"
+    " a tap shows the text; a page PNG never shows hints. A text item of a layout may carry them:",
+    '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch ist rund.", "size": 40, "hints":'
+    ' [{"on": "Tisch", "text": "table"}]} ("on" is an exact part of that item\'s text, the first'
+    " place it stands counts, and the server finds where it is drawn; the hint's text is 1 to"
+    f" {HINT_TEXT_MAX}"
+    f" characters with at most {HINT_BREAKS_MAX} line breaks). For one hint on a sentence that"
+    " runs over several"
+    f' text items, give each part the same "group" (1 to {HINT_GROUP_MAX} characters, at most'
+    f" {HINT_BOXES_MAX} parts in one"
+    " layout); only the first part needs the text.",
+    "Where the print is a picture (a PDF or an image), use the op"
+    ' {"op": "set_hints", "page": "<pageId>", "hints": [{"boxes": [[139, 374, 108, 30]], "text":'
+    f' "table"}}]}}: 1 to {HINT_BOXES_MAX} boxes [x, y, w, h] in page units, one per line of the'
+    " words, tight around"
+    f" them, inside the page and at least {HINT_BOX_MIN} by {HINT_BOX_MIN}. It replaces all hints"
+    " of the page, so repeat the"
+    " ones to keep unchanged; an empty list removes them. It changes neither the print nor the"
+    " ink.",
+    f"A page holds at most {HINTS_MAX_PER_PAGE} hints, and one file at most {MAX_MEASURED_HINTS}"
+    " hints on text items."
+    " set_background drops the page's old hints with the old print;"
+    " draw_on keeps them and adds; recolor keeps them.",
+)
+SOUNDS_FORMAT = (  # only with speech on: without it nothing makes the recordings (spec #207)
+    "Sounds: words of a page the writer can hear. A small speaker stands at their upper corner and"
+    " a tap plays them; the server makes the recording, and a page PNG never shows sounds. A text"
+    " item of a layout may carry them:",
+    '{"kind": "text", "x": 120, "y": 200, "text": "Hier ist ein Tisch", "size": 40, "sounds":'
+    ' [{"on": "Tisch", "say": "der Tisch"}]} ("on" is an exact part of that item\'s text, the first'
+    ' place it stands counts, and the server finds where it is drawn; "say" is what is spoken, "on"'
+    f" when left out, 1 to {SOUND_SAY_MAX} characters on one line with a letter or digit; optional"
+    ' "lang": "de" (the default) or "en", and "side": "right" (the default) or "left", where the'
+    " speaker stands). For a sentence that runs over several text items, put one sound on the last"
+    ' one, with "on" its words there and "say" the whole sentence.',
+    "Where the print is a picture (a PDF or an image), or to change the sounds a page has, use the"
+    ' op {"op": "set_sounds", "page": "<pageId>", "sounds": [{"box": [139, 374, 108, 30], "say":'
+    ' "der Tisch"}, {"id": "<soundId>", "box": [139, 474, 108, 30]}]}: an entry is new ("box"'
+    " [x, y, w, h] in page units, tight around the words, inside the page, at least"
+    f" {HINT_BOX_MIN} by {HINT_BOX_MIN}, and"
+    ' "say", optional "lang" and "side"), or keeps a sound the page has by its "id" from'
+    ' sounds.json, with its words and recording (only "box" and "side" may be given to change'
+    " them). It replaces all sounds of the page: name every one to keep by its id, an empty list"
+    " removes them. It changes neither the print nor the ink.",
+    f"A page holds at most {SOUNDS_MAX_PER_PAGE} sounds, and one file at most {MAX_SOUNDS} sounds,"
+    " those of set_sounds counted.",
+)
+SOUNDS_DROPPED = (  # also with speech off, when the sheet has sounds: recordings are lost too
+    "set_background drops the page's old sounds with the old print, somebody's own recordings"
+    " among them; draw_on keeps them and adds; recolor keeps them."
+)
+PARTIAL_EDITS = (
+    "set_background replaces the whole background with the layout on white. On a page whose"
+    " background is a PDF or an image, prefer the two ops that keep it: draw_on draws the"
+    " layout on top of the current background, e.g."
+    ' {"op": "draw_on", "page": "<pageId>", "layout": [{"kind": "rect", "x": 100, "y": 300,'
+    ' "w": 400, "h": 60, "fill": true, "color": "#ffe9a8"}]}; recolor repaints one colour'
+    f" inside boxes (1 to {MAX_BOXES}, page units), keeping the shape and smooth edges of the"
+    " words,"
+    ' e.g. {"op": "recolor", "page": "<pageId>", "boxes": [[100, 300, 400, 60]],'
+    ' "from": "#231f20", "to": "#1a4fd6"} (from is the colour the words have now, not'
+    " white). Keep boxes tight to the words, so table rules are not repainted. A recolor"
+    " that finds no such pixel in its boxes refuses the whole file."
+)
+
+
+def file_format(*, sounds: bool) -> list[str]:
+    """The lines on the file, its ops and the items of a layout; set_sounds only with sounds."""
+    return [
+        '{"ops": [{"op": "add_page", "after": "<pageId>", "layout": [...]},'
+        ' {"op": "set_background", "page": "<pageId>", "layout": [...]},'
+        ' {"op": "draw_on", "page": "<pageId>", "layout": [...]},'
+        ' {"op": "recolor", "page": "<pageId>", "boxes": [[x, y, w, h]], "from": "#rrggbb",'
+        ' "to": "#rrggbb"},'
+        ' {"op": "set_hints", "page": "<pageId>", "hints": [...]},'
+        + (' {"op": "set_sounds", "page": "<pageId>", "sounds": [...]},' if sounds else "")
+        + ' {"op": "delete_page", "page": "<pageId>"}]}',
+        f'(at most {MAX_OPS} ops; add_page puts the page after "after", or at the end without it,'
+        " and layout is optional; a deleted page goes to the trash; the last page stays).",
+        f"A layout draws the page background, {PAGE_W} x {PAGE_H} units, origin top left, as a"
+        " list of"
+        f" at most {MAX_LAYOUT_ITEMS} items, all inside the page:",
+        '{"kind": "text", "x": 120, "y": 200, "text": "Der Tisch", "size": 40} (x, y is the'
+        f" baseline start, at most {TEXT_MAX} characters, size {TEXT_SIZE_MIN} to {TEXT_SIZE_MAX},"
+        " ä ö ü ß and Bengali script"
+        " work, in one line too),",
+        f'{{"kind": "line", "points": [[0, 100], [1240, 100]], "width": 2}} ({LINE_POINTS_MIN} to'
+        f" {MAX_LINE_POINTS} points),",
+        '{"kind": "rect", "x": 100, "y": 100, "w": 400, "h": 200, "width": 2, "fill": false},',
+        '{"kind": "image", "source": {"page": "<pageId>"}, "x": 100, "y": 900, "w": 1040,'
+        ' "h": 600, "crop": [0, 0, 1240, 700], "fit": "cover"} (a picture: that page\'s'
+        " background as it was before this file, to reuse part of an existing page). The"
+        " picture is fitted into the box keeping its shape: contain (the default) shows all"
+        ' of it, centred; "fit": "cover" fills the box and trims the rest. "crop": [x, y, w,'
+        f" h] takes part of the source first, in page units. At most {MAX_IMAGES} images per file.",
+    ]
