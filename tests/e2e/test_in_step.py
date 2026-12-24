@@ -9,7 +9,9 @@ from playwright.sync_api import Page, expect
 
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
+from tests.e2e.test_camera_panel import _pick, _png
 from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
+from tests.e2e.test_recorder_panel import HELD_REPLY
 
 A1, R1, C1 = "a00000000001", "b00000000001", "c00000000001"
 
@@ -51,3 +53,56 @@ def test_a_page_added_while_a_device_was_away_shows_all_its_panels(
     _wake(page)
     page.wait_for_load_state("networkidle")
     expect(page.locator(".audio-bar")).to_have_count(3)  # none twice
+
+
+# The page never hears the camera messages, as if they were still on their way.
+NO_CAMERA_NEWS = """
+(() => {
+  const own = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+  Object.defineProperty(WebSocket.prototype, 'onmessage', {
+    configurable: true,
+    get() { return own.get.call(this); },
+    set(take) {
+      own.set.call(this, (e) => { if (JSON.parse(e.data).type !== 'camera') take(e); });
+    },
+  });
+})();
+"""
+
+
+def _wake_with_a_held_reply(page: Page) -> None:
+    """The reply of the read this starts is taken from the server now and waits for __go()."""
+    page.evaluate(HELD_REPLY)
+    _wake(page)
+    page.wait_for_function("() => window.__go")
+
+
+def _release(page: Page) -> None:
+    page.evaluate("() => { window.__go(); window.__go = undefined; }")
+    page.wait_for_timeout(500)
+
+
+def test_an_older_reply_undoes_neither_an_upload_nor_a_delete_made_here(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    _place(
+        app, sheet["id"], "cameras", [{"id": C1, "page": sheet["pages"][0]["id"], "x": 9, "y": 9}]
+    )
+    page.add_init_script(NO_CAMERA_NEWS)
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    thumbs = page.locator(".camera .thumb")
+    _sleep(page)
+    _wake_with_a_held_reply(page)
+    _pick(page, "a.png", _png(200, 100))
+    expect(thumbs).to_have_count(1, timeout=15000)
+    _release(page)
+    expect(thumbs).to_have_count(1)
+    _sleep(page)
+    _wake_with_a_held_reply(page)
+    page.get_by_role("button", name="Photo 1 of 1").click()
+    page.get_by_role("button", name="Delete photo").click()
+    expect(thumbs).to_have_count(0, timeout=15000)
+    _release(page)
+    expect(thumbs).to_have_count(0)

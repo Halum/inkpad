@@ -1080,7 +1080,7 @@ function recordFormat() {
  */
 function buildRecorder(s, p, item) {
   const id = item.id;
-  const { now, stop: unfollow } = s.placed.follow("recorders", item, () => render());
+  const { now, set, stop: unfollow } = s.placed.follow("recorders", item, () => render());
   /** @type {"idle" | "starting" | "recording" | "paused" | "stopping" | "stopped" | "sending"} */
   let mode = "idle";
   let lang = item.lang;
@@ -1325,8 +1325,8 @@ function buildRecorder(s, p, item) {
     // The socket may already have told this recording's state (even its end): never step back over it. The file name
     // comes with the next sheet reply, read when the socket names the new recording.
     if (cur.state + " " + (cur.recording?.recorded ?? "") === known) {
-      cur.state = "transcribing";
-      delete cur.recording;
+      const { recording: _, ...rest } = cur;
+      set({ ...rest, state: "transcribing" });
     }
     render();
   }
@@ -1432,7 +1432,7 @@ function viewPhoto(name, src, path, gone, closed) {
  */
 function buildCamera(s, p, item) {
   const id = item.id;
-  const { now, stop: unfollow } = s.placed.follow("cameras", item, () => render());
+  const { now, set, stop: unfollow } = s.placed.follow("cameras", item, () => render());
   let sending = 0; // picked files waiting or on their way; a second pick waits for the first
   /** @type {string | null} */
   let problem = null;
@@ -1486,7 +1486,7 @@ function buildCamera(s, p, item) {
     if (viewing) return;
     const gone = () => {
       const cam = now();
-      cam.photos = cam.photos.filter((other) => other.id !== ph.id);
+      set({ ...cam, photos: cam.photos.filter((other) => other.id !== ph.id) });
       if (!dropped) render();
     };
     const closed = () => {
@@ -1519,7 +1519,7 @@ function buildCamera(s, p, item) {
       const got = reply ? /** @type {{ error?: unknown, photo?: PhotoItem }} */ (await reply.json().catch(() => ({}))) : {};
       if (reply?.ok && got.photo) {
         const photo = got.photo;
-        if (!seen.has(photo.id)) now().photos.push(photo); // the socket may have said it first, and its delete too
+        if (!seen.has(photo.id)) set({ ...now(), photos: [...now().photos, photo] }); // the socket may have said it first, and its delete too
         problem = null;
       } else {
         const reason = reply === null ? "no connection" : typeof got.error === "string" ? got.error : "the server answered " + reply.status;
@@ -1574,8 +1574,9 @@ function readOnlyRecorder(item) {
 /** @typedef {{ audio: AudioItem[], recorders: RecorderItem[], cameras: CameraItem[], hints: HintItem[], sounds: SoundItem[] }} PlacedLists */
 /** @typedef {keyof PlacedLists} PlacedKind */
 /**
- * What a panel holds of its item: `now` is the item as last known, also once it has left the sheet's list; `stop` when the panel goes.
- * @template T @typedef {{ now: () => T, stop: () => void }} Followed
+ * What a panel holds of its item: `now` is the item as last known, also once it has left the sheet's list; `set` for what
+ * this device did itself (the panel redraws itself then); `stop` when the panel goes.
+ * @template T @typedef {{ now: () => T, set: (item: T) => void, stop: () => void }} Followed
  */
 /** @typedef {ReturnType<typeof placedItems>} Placed */
 
@@ -1637,6 +1638,11 @@ function placedItems(first, read, showPlaced) {
       followers.add(mine);
       return {
         now: () => (last = lists[kind].find((other) => other.id === item.id) ?? last),
+        set(next) {
+          news++; // a reply read before it must not undo it, also when the panel is gone
+          last = next;
+          lists = { ...lists, [kind]: lists[kind].map((other) => (other.id === next.id ? next : other)) };
+        },
         stop: () => void followers.delete(mine),
       };
     },
