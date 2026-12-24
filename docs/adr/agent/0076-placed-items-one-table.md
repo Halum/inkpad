@@ -10,7 +10,7 @@ Audio, recorders, cameras, hints and sounds shared a loader, but the owner's rep
 
 **It reads, the store writes.** The module takes no lock and moves nothing: it names the files that leave or are copied. The lock, the order of writes, the trash and the size cap stay in one place, the store. One `PlacedItems` is one reading, so the panels that marks are moved off and the lists in the same reply always agree.
 
-**Hints and sounds are still planned apart** (0074). Planning an Ask AI run's changes stays in the store and only reads through the module.
+**Hints and sounds are still planned apart** (0074). Planning an Ask AI run's changes only reads through the module (amended by 0077: it moved from the store to `inkpad/changes.py`).
 
 **A module below both.** `inkpad/base.py` has the errors, the safe reads and the value checks, since `store` imports `placed` and both need them.
 
