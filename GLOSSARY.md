@@ -119,7 +119,7 @@ A control placed on a page for one answer given as a photo of anything the sheet
 A picture of the writer's work submitted on a camera, kept as `photo-<cameraId>-<photoId>.jpg` in the sheet folder and listed in `photos.json`: upright, at most 2400 px on its long side, with no metadata. Only the server writes it. _Avoid_: image, scan, attachment
 
 **Hint**:
-Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker or by an Ask AI make or update. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
+Hidden text on a word, a phrase or a sentence of a page (a meaning, a tip, an answer): an item in the sheet's `hints.json` (id, page, boxes around the words, text), placed by the sheet maker or by an Ask AI make or update. Closed it is a dotted line under the words; a finger tap or mouse click opens the text in a label above them. At most one hint is open on a sheet: opening one closes the other. Every hint is closed when the sheet opens, and which ones were opened is recorded nowhere. _Avoid_: tooltip, popup, note, translation
 
 **Photo page**:
 A page whose background an Ask Claude run drew with a photo in it, directly or from another photo page's background; marked `photo: true` in sheet.json and, like ink, the writer's own: never shown to other members on a public sheet and never copied. _Avoid_: scan page
@@ -134,6 +134,9 @@ Claude reading a sheet's pages and giving feedback on them, in the terminal and 
 
 **Agent request**:
 A press of Ask Claude, kept as a file in the sheet's requests folder and answered by one agent run that writes marks; a sheet has at most one run at a time, on any device. _Avoid_: Job, task, prompt
+
+**Changes file**:
+What an Ask Claude make or update writes to change its own sheet: a list of ops (add, redraw or delete a page, set its hints or sounds). The server checks it whole and applies all of it or nothing. _Avoid_: patch, diff, update file (that is the inbox's `update.json`)
 
 **Reply**:
 What the agent printed as its final answer (stdout of the run, at most 2000 characters), plus the reason when the server refused its changes file; kept in the request's result file and, for a sheet's last run, in memory, and sent to every device on the sheet in the `agent` message until the next request. _Avoid_: Response, output, answer (a typed answer is the writer's)

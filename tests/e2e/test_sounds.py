@@ -383,7 +383,7 @@ def test_an_open_label_moves_up_off_the_speakers_and_stays_where_no_place_is_fre
     assert second
     assert second["y"] - (free["y"] + free["height"]) < 3  # just enough
     steps(page, *press("touch", [550, 210]))
-    stuck = page.locator(".hint-text").nth(1).bounding_box()
+    stuck = page.locator(".hint-text").bounding_box()  # the first label has closed
     assert stuck
     assert stuck["y"] + stuck["height"] == pytest.approx(click_at(page, 0, 200)[1], abs=2)
 

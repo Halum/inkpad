@@ -13,6 +13,7 @@ from tests.e2e.conftest import AXE, Ink
 from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
 
 WORD = [200, 400, 200, 30]
+LOW = [200, 700, 200, 30]
 FAR = [800, 1200]  # nowhere near a hint
 
 # Real pointer and touch events in the order a browser sends them, built by hand: WebKit and
@@ -44,11 +45,13 @@ async (steps) => {
 """
 
 
-def place(app: App, sheet: dict[str, Any], *hints: tuple[list[list[int]], str]) -> None:
-    page = sheet["pages"][0]["id"]
+def place(
+    app: App, sheet: dict[str, Any], *hints: tuple[list[list[int]], str], spread: bool = False
+) -> None:
+    """Write hints.json: all hints on the first page, or spread over the pages, one on each."""
     items = [
-        {"id": f"{n:012x}", "page": page, "boxes": boxes, "text": text}
-        for n, (boxes, text) in enumerate(hints)
+        {"id": f"{n:012x}", "page": sheet["pages"][n if spread else 0]["id"], "boxes": b, "text": t}
+        for n, (b, t) in enumerate(hints)
     ]
     path = app.data / "sheets" / sheet["id"] / "hints.json"
     path.write_text(json.dumps({"items": items}))
@@ -113,21 +116,48 @@ def test_a_finger_tap_opens_and_closes_a_hint_and_reopening_the_sheet_closes_it(
     assert ink.strokes(sheet) == []
 
 
-def test_several_hints_stay_open_and_a_tap_on_a_label_closes_that_one(
+def test_opening_a_hint_closes_the_open_one_and_a_tap_on_a_label_only_closes(
     page: Page, app: App, ink: Ink
 ) -> None:
     sheet = app.new_sheet()
-    place(app, sheet, ([WORD], "one"), ([[200, 700, 200, 30]], "two"))
+    place(app, sheet, ([WORD], "one"), ([[200, 445, 200, 30]], "two"))
     ink.open_sheet(sheet)
+    labels = page.locator(".hint-text")
     tap(page, 300, 415)
-    tap(page, 300, 715)
-    expect(label(page, "one")).to_be_visible()
-    expect(label(page, "two")).to_be_visible()
-    box = label(page, "one").bounding_box()
+    expect(labels).to_have_text(["one"])
+    tap(page, 390, 465)
+    expect(labels).to_have_text(["two"])
+    box, (x, y) = labels.bounding_box(), click_at(page, 210, 425)
     assert box
-    page.touchscreen.tap(box["x"] + 5, box["y"] + 5)
-    expect(label(page, "one")).to_have_count(0)
-    expect(label(page, "two")).to_be_visible()
+    assert box["x"] < x < box["x"] + box["width"]  # the label lies over the words of "one"
+    assert box["y"] < y < box["y"] + box["height"]
+    tap(page, 210, 425)
+    expect(labels).to_have_count(0)
+
+
+def test_opening_a_hint_closes_the_one_open_on_another_page(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    sheet = app.client.post(f"/api/sheets/{sheet['id']}/pages", {}).json
+    place(app, sheet, ([WORD], "one"), ([WORD], "two"), spread=True)
+    ink.open_sheet(sheet)
+    first, second = (
+        page.locator(".page").nth(n).get_by_role("button", name="Hint 1") for n in (0, 1)
+    )
+    tap(page, 300, 415)
+    expect(first).to_have_attribute("aria-expanded", "true")
+    second.scroll_into_view_if_needed()
+    page.wait_for_timeout(150)  # as in tap()
+    box = second.bounding_box()
+    assert box
+    page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(page.locator(".hint-text")).to_have_text(["two"])
+    expect(second).to_have_attribute("aria-expanded", "true")
+    expect(first).to_have_attribute("aria-expanded", "false")
+    expect(first).to_have_accessible_description("")
+    first.scroll_into_view_if_needed()
+    page.mouse.click(*click_at(page, 300, 415))
+    expect(page.locator(".hint-text")).to_have_text(["one"])
+    expect(second).to_have_attribute("aria-expanded", "false")
 
 
 def test_a_finger_reaches_a_near_hint_and_the_nearest_and_smallest_win(
@@ -147,13 +177,13 @@ def test_a_finger_reaches_a_near_hint_and_the_nearest_and_smallest_win(
     steps(page, *press("touch", [240, 820]))  # in both: the smaller box
     expect(page.locator(".hint-text")).to_have_text(["word"])
     steps(page, *press("touch", [650, 845]))  # between two lines, nearer to the sentence
-    expect(page.locator(".hint-text")).to_have_text(["word", "sentence"])
+    expect(page.locator(".hint-text")).to_have_text(["sentence"])
     steps(page, *press("touch", [650, 870]))
-    expect(page.locator(".hint-text")).to_have_text(["word", "sentence", "below"])
+    expect(page.locator(".hint-text")).to_have_text(["below"])
     steps(page, *press("touch", [400 + 23 * k, 1215]))  # past the reach of 22 px
-    expect(page.locator(".hint-text")).to_have_count(3)
+    expect(page.locator(".hint-text")).to_have_text(["below"])
     steps(page, *press("touch", [260 + 21 * k, 1260]))  # near the second line of a wrapped one
-    expect(label(page, "wrapped")).to_be_visible()
+    expect(page.locator(".hint-text")).to_have_text(["wrapped"])
 
 
 def test_a_slow_press_a_drag_a_cancel_and_a_second_finger_open_nothing(
@@ -384,10 +414,6 @@ def test_labels_stay_inside_the_page_at_every_edge(
     )
     page.set_viewport_size({"width": width, "height": 1180})
     ink.open_sheet(sheet)
-    for n in range(6):
-        page.get_by_role("button", name=f"Hint {n + 1}", exact=True).press("Enter")
-    page.set_viewport_size({"width": width - 40, "height": 1180})  # they follow a resize
-    page.wait_for_timeout(200)
     inside = """() => {
       const p = document.querySelector('.page').getBoundingClientRect();
       return [...document.querySelectorAll('.hint-text')].map((l) => {
@@ -397,7 +423,12 @@ def test_labels_stay_inside_the_page_at_every_edge(
           parseFloat(getComputedStyle(l).fontSize) >= 13];
       });
     }"""
-    assert page.evaluate(inside) == [[True, True, True]] * 6
+    for n in range(6):
+        page.set_viewport_size({"width": width, "height": 1180})
+        page.get_by_role("button", name=f"Hint {n + 1}", exact=True).press("Enter")
+        page.set_viewport_size({"width": width - 40, "height": 1180})  # it follows a resize
+        page.wait_for_timeout(200)
+        assert page.evaluate(inside) == [[True, True, True]], f"hint {n + 1}"
 
 
 def test_the_label_hangs_above_the_first_box_and_shows_text_as_text(
@@ -407,14 +438,15 @@ def test_the_label_hangs_above_the_first_box_and_shows_text_as_text(
     place(app, sheet, ([WORD, [100, 440, 90, 30]], "<b>কাপ</b>\nzwei"), ([[600, 5, 90, 30]], "top"))
     ink.open_sheet(sheet)
     tap(page, 300, 415)
-    tap(page, 640, 20)
     expect(label(page, "zwei")).to_have_text("<b>কাপ</b>\nzwei")
     x, y = click_at(page, 200, 400)
-    box, top = label(page, "zwei").bounding_box(), label(page, "top").bounding_box()
+    box = label(page, "zwei").bounding_box()
     assert box
-    assert top
     assert box["x"] == pytest.approx(x, abs=1)
     assert -4 <= box["y"] + box["height"] - y <= 0  # just above the words
+    tap(page, 640, 20)
+    top = label(page, "top").bounding_box()
+    assert top
     assert top["y"] >= click_at(page, 0, 35)[1]  # no room above: below the words
 
 
@@ -437,6 +469,23 @@ def test_the_keyboard_and_a_screen_reader_reach_a_hint(page: Page, sheet: dict[s
     page.keyboard.press("Space")
     expect(button).to_have_attribute("aria-expanded", "false")
     expect(label(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+def test_a_key_that_opens_a_hint_closes_the_open_one(
+    page: Page, app: App, ink: Ink, key: str
+) -> None:
+    sheet = app.new_sheet()
+    place(app, sheet, ([WORD], "one"), ([LOW], "two"))
+    ink.open_sheet(sheet)
+    first, second = (page.get_by_role("button", name=f"Hint {n}") for n in (1, 2))
+    first.press(key)
+    expect(first).to_have_accessible_description("one")
+    second.press(key)
+    expect(page.locator(".hint-text")).to_have_text(["two"])
+    expect(first).to_have_attribute("aria-expanded", "false")
+    expect(first).to_have_accessible_description("")
+    expect(second).to_be_focused()
 
 
 def test_axe_finds_no_serious_violations_with_a_hint_open(
@@ -494,9 +543,6 @@ def set_hints(sheet: dict[str, Any], *hints: tuple[list[int], str]) -> dict[str,
     return {"op": "set_hints", "page": sheet["pages"][0]["id"], "hints": given}
 
 
-LOW = [200, 700, 200, 30]
-
-
 def wait_live(page: Page) -> None:
     page.wait_for_selector("body[data-live='yes']", state="attached")
 
@@ -511,10 +557,10 @@ def test_new_hints_show_on_an_open_device_and_an_unchanged_one_stays_open(
     expect(page.locator("button.hint")).to_have_count(2)
     expect(label(page)).to_be_visible()
     expect(page.get_by_role("button", name="Hint 2")).to_have_attribute("aria-expanded", "true")
+    change(app, sheet, set_hints(sheet, (LOW, "the saucer")))  # the open one is gone
+    expect(page.locator("button.hint")).to_have_count(1)
+    expect(page.locator(".hint-text")).to_have_count(0)
     tap(page, 300, 715)
-    expect(label(page, "the saucer")).to_be_visible()
-    change(app, sheet, set_hints(sheet, (LOW, "the saucer")))
-    expect(label(page)).to_have_count(0)
     expect(label(page, "the saucer")).to_be_visible()
     change(app, sheet, set_hints(sheet))
     expect(page.locator(".hints")).to_have_count(0)
