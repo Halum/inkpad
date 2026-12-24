@@ -225,6 +225,7 @@ body.text-mode .page canvas { cursor: text; }
 /* Script scroll (issue 67, debug switch): no native pan or pinch on the pages; one finger scrolls by script. */
 .script-scroll .page, .script-scroll .page canvas { touch-action: none; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.caption button[inert] { opacity: .4; } /* Lock page buttons */
 /* Audio bar (agent ADR 0027): over the page at (--x, --y) in page units, about 300 px wide, kept inside the page; it never takes room from the footer or toolbar. */
 .audio-bar {
   --bar-w: 300px; --bar-h: 60px;
