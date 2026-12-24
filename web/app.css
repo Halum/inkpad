@@ -49,7 +49,7 @@ button, .btn {
   text-decoration: none; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-button:hover { background: #f4f6f8; }
+@media (hover: hover) { button:hover { background: #f4f6f8; } } /* on a touch screen a hover style sticks after the tap */
 button:active { background: #e9edf1; }
 button:disabled { color: #6b7684; background: #eef1f4; cursor: default; }
 button[aria-pressed="true"], button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -57,7 +57,7 @@ button.pen, button.size { border-radius: 50%; }
 button.pen[aria-pressed="true"], button.size[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #fff, 0 0 0 0 transparent; border-color: var(--accent); border-width: 2px; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.primary:disabled { opacity: .5; }
-button.primary:hover { background: #1745b8; }
+@media (hover: hover) { button.primary:hover { background: #1745b8; } }
 button.danger { color: var(--danger); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0; }
@@ -225,7 +225,7 @@ body.text-mode .page canvas { cursor: text; }
 /* Script scroll (issue 67, debug switch): no native pan or pinch on the pages; one finger scrolls by script. */
 .script-scroll .page, .script-scroll .page canvas { touch-action: none; }
 .caption .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.caption button[inert] { opacity: .4; } /* Lock page buttons */
+body.footer-locked .caption button { color: #6b7684; background: #eef1f4; } /* Lock page buttons: they look disabled, the Pencil still presses them */
 /* Audio bar (agent ADR 0027): over the page at (--x, --y) in page units, about 300 px wide, kept inside the page; it never takes room from the footer or toolbar. */
 .audio-bar {
   --bar-w: 300px; --bar-h: 60px;

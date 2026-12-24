@@ -373,14 +373,12 @@ function askWhat() {
 }
 
 /**
- * Press of an Ask Claude control: choose check, make or update with a note, then send it for one
+ * Send what an Ask Claude control's dialog chose (check, make or update, with a note) for one
  * page (or the whole sheet). The login session lets the device ask. The working state comes back
  * over the socket, never from this reply, so a fast run cannot leave it stuck.
- * @param {string} sheetId @param {string | null} pageId
+ * @param {string} sheetId @param {string | null} pageId @param {{ kind: string, note: string }} choice
  */
-async function askClaude(sheetId, pageId) {
-  const choice = await askWhat();
-  if (!choice) return;
+async function askClaude(sheetId, pageId, choice) {
   /** @type {Record<string, string>} */
   const body = { kind: choice.kind };
   if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
@@ -409,9 +407,11 @@ function wireAsk(sheetId, pageId, b) {
   b.disabled = agentState === "working";
   askButtons.add(b);
   b.addEventListener("click", async () => {
+    const choice = await askWhat(); // the open dialog keeps a second press off; disabled in the middle of its press, a button can stay lit on an iPad
+    if (!choice) return;
     b.disabled = true; // no second press while this one is in flight
     try {
-      await askClaude(sheetId, pageId());
+      await askClaude(sheetId, pageId(), choice);
     } finally {
       b.disabled = agentState === "working";
     }
@@ -2053,22 +2053,23 @@ try {
 }
 
 const FOOTER_LOCK_KEY = "inkpad.footerLock";
-let footerLocked = false; // under the pages: Add and Delete take no press and Ask AI no touch, so a resting palm cannot; saved per device
+let footerLocked = false; // the buttons under the pages take no touch, so a resting palm cannot press them; saved per device
 try {
   footerLocked = localStorage.getItem(FOOTER_LOCK_KEY) === "1";
 } catch {
   /* storage blocked: unlocked */
 }
+document.body.classList.toggle("footer-locked", footerLocked);
 
 /**
- * The page's Ask AI button that a pen or mouse press just began on: while locked, only that press may click it, once.
+ * The button under a page that a pen or mouse press just began on: while locked, only that press may click it, once.
  * Any other press forgets it, a touch anywhere included: iOS can move a finger's click to a button beside its pointerdown
  * and calls that click a mouse one, and a palm that rested first can lift while the pen writes.
  * @type {Element | null}
  */
-let askPress = null;
+let footerPress = null;
 document.addEventListener("pointerdown", (e) => {
-  askPress = e.pointerType !== "touch" && e.target instanceof Element ? e.target.closest("button.ask") : null;
+  footerPress = e.pointerType !== "touch" && e.target instanceof Element ? e.target.closest(".caption button") : null;
 }, true);
 
 /** @typedef {keyof typeof PEN_SIZES} PenSize */
@@ -3244,13 +3245,12 @@ function addPageEl(s, p, list, prev) {
   const add = h("button", { type: "button", class: "icon" }, icon("addPage"));
   const actions = h("div", { class: "actions" }, add, del);
   const ask = h("button", { type: "button" }, "Ask AI");
-  ask.addEventListener("click", (e) => {
-    if (footerLocked && e.detail !== 0 && askPress !== ask) e.stopImmediatePropagation(); // a keyboard click has detail 0
-    askPress = null;
-  }, true); // before wireAsk's listener
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
-  add.inert = del.inert = footerLocked;
+  actions.addEventListener("click", (e) => {
+    if (footerLocked && e.detail !== 0 && footerPress !== e.target) e.stopPropagation(); // a keyboard click has detail 0
+    footerPress = null;
+  }, true); // capture: before the buttons' own listeners
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   renderLayer(s, p);
@@ -3761,7 +3761,7 @@ async function showSheet(id, token) {
   lock.addEventListener("click", () => {
     footerLocked = !footerLocked;
     lock.setAttribute("aria-pressed", String(footerLocked));
-    for (const p of s.pages) for (const b of p.caption?.querySelectorAll("button.icon") ?? []) /** @type {HTMLButtonElement} */ (b).inert = footerLocked;
+    document.body.classList.toggle("footer-locked", footerLocked);
     try {
       if (footerLocked) localStorage.setItem(FOOTER_LOCK_KEY, "1");
       else localStorage.removeItem(FOOTER_LOCK_KEY);
