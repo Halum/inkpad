@@ -51,15 +51,11 @@ from inkpad.base import (
     warn_malformed,
 )
 from inkpad.placed import (
-    AUDIO_RE,
     HINT_BOX_MIN,
     HINT_BOXES_MAX,
     HINT_BREAKS_MAX,
     HINT_TEXT_MAX,
     HINTS_MAX_PER_PAGE,
-    PHOTO_RE,
-    RECORDING_RE,
-    SOUND_RE,
     SOUND_SAY_MAX,
     SOUNDS_MAX_PER_PAGE,
     Camera,
@@ -81,6 +77,7 @@ from inkpad.placed import (
     valid_box,
     valid_hint_text,
     valid_say,
+    whose,
 )
 from inkpad.render import (
     HEX_RE,
@@ -1397,9 +1394,9 @@ class Store:
             return True
 
     def public_file(self, sheet_id: str, filename: str) -> Path:
-        """A public sheet's background, audio file or sound clip; a recording or a photo is
-        only ever its owner's."""
-        if RECORDING_RE.fullmatch(filename) or PHOTO_RE.fullmatch(filename):
+        """A public sheet's background or a file of the sheet maker's; the writer's own files are
+        only ever the owner's."""
+        if whose(filename) == "writer":
             raise NotFoundError("not found")
         with self._lock:
             sheet = self._public_sheet(sheet_id)
@@ -2292,53 +2289,21 @@ class Store:
             raise CorruptError("late-ops.json is damaged")
         _atomic_write(path, _dump([*late, op]))
 
-    def background_path(self, sheet_id: str, filename: str) -> Path:
-        _check_id(sheet_id)
-        path = self.sheets / sheet_id / filename
-        if not BG_RE.fullmatch(filename) or not regular(path):
-            raise NotFoundError("not found")
-        return path
-
     def media_path(self, sheet_id: str, filename: str) -> Path:
-        """A sheet's background, audio file, sound clip or recording, by its name."""
-        if filename.startswith("recording-"):
-            return self.recording_path(sheet_id, filename)
-        if filename.startswith("photo-"):
-            return self.photo_path(sheet_id, filename)
-        if filename.startswith(("audio-", "sound-")):
-            return self.audio_path(sheet_id, filename)
-        return self.background_path(sheet_id, filename)
-
-    def audio_path(self, sheet_id: str, filename: str) -> Path:
+        """A sheet's background or a file of a placed item, by its name; always a regular file
+        (agent ADR 0038). The writer's own file only while its item is placed and it is current;
+        a clip needs neither the lock nor a readable sheet.json."""
         _check_id(sheet_id)
         path = self.sheets / sheet_id / filename
-        known = AUDIO_RE.fullmatch(filename) or SOUND_RE.fullmatch(filename)
-        if not known or not regular(path):
+        if whose(filename) == "writer":
+            with self._lock:
+                found = self._placed(self._read_sheet(sheet_id)).serves(filename)
+        else:
+            known = BG_RE.fullmatch(filename) or whose(filename) == "maker"
+            found = bool(known) and regular(path)
+        if not found:
             raise NotFoundError("not found")
         return path
-
-    def recording_path(self, sheet_id: str, filename: str) -> Path:
-        """A placed recorder's current recording, a regular file (agent ADR 0038)."""
-        match = RECORDING_RE.fullmatch(filename)
-        if match is None:
-            raise NotFoundError("not found")
-        with self._lock:
-            self._recorder(sheet_id, match[1])
-        folder = self.sheets / sheet_id
-        if recording_name(folder, match[1]) != filename:
-            raise NotFoundError("not found")
-        return folder / filename
-
-    def photo_path(self, sheet_id: str, filename: str) -> Path:
-        """A photo listed for a camera still placed (photos.json and cameras.json)."""
-        match = PHOTO_RE.fullmatch(filename)
-        if match is None:
-            raise NotFoundError("not found")
-        with self._lock:
-            camera = self._camera(sheet_id, match[1])
-        if filename not in {p["file"] for p in camera["photos"]}:
-            raise NotFoundError("not found")
-        return self.sheets / sheet_id / filename
 
     # -- inbox import -------------------------------------------------------
 
