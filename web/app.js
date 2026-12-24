@@ -200,6 +200,57 @@ function showCount(n) {
   hereEl.replaceChildren(h("span", { class: "dot", "aria-hidden": "true" }), String(n), h("span", { class: "word" }, n === 1 ? " device" : " devices"));
 }
 
+// ---------------------------------------------------------------- new version (agent ADR 0080)
+
+/** Says that the server has a newer app.js or app.css. Every bar holds it beside the title, empty while there is nothing to say. */
+const versionEl = h("div", { id: "new-version", "aria-live": "polite" });
+/**
+ * The app.js and app.css a page links, with the content hash the server puts in the address; "" when it does not name
+ * both with one (the login page, a proxy's page, a server that does not stamp them).
+ * @param {Document} doc
+ */
+function versionOf(doc) {
+  const js = doc.querySelector('script[src^="app.js?v="]')?.getAttribute("src");
+  const css = doc.querySelector('link[href^="app.css?v="]')?.getAttribute("href");
+  return js && css ? js + " " + css : "";
+}
+const runningVersion = versionOf(document);
+
+/** Compare what this page runs with what the server links now. Without a clear answer the notice stays as it is. */
+async function checkVersion() {
+  const reply = await fetch("/", { cache: "no-store" }).catch(() => null);
+  const html = reply?.ok ? await reply.text().catch(() => "") : "";
+  const served = versionOf(new DOMParser().parseFromString(html, "text/html"));
+  if (!runningVersion || !served) return;
+  if (served === runningVersion) versionEl.replaceChildren();
+  else if (!versionEl.firstChild) {
+    const reload = h("button", { type: "button" }, "Reload");
+    reload.addEventListener("click", reloadPage);
+    const close = h("button", { type: "button", class: "glyph", "aria-label": "Close", title: "Close" }, "×");
+    close.addEventListener("click", () => versionEl.replaceChildren());
+    versionEl.append(h("span", {}, "New version"), reload, close);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void checkVersion();
+});
+
+let reloading = false; // a second tap while the server is asked starts nothing
+/** Reload once the server answers: an installed web app has no way back from the browser's error page. */
+async function reloadPage() {
+  if (reloading) return;
+  reloading = true;
+  const reply = await fetch("/", { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch(() => null);
+  reloading = false;
+  if (!reply?.ok) return notify("No answer from the server. Try again later.");
+  closeText(true); // the answer being typed is queued like any ink
+  const lost = [unpersisted.size ? "Some ink could not be stored on this device and will be lost. Reload anyway?" : "", leaveText()];
+  if (lost.some((text) => text && !confirm(text))) return;
+  unsentTakes.clear();
+  unsentPhotos.clear(); // asked here, because the iPad shell shows no beforeunload question; so not twice elsewhere
+  location.reload();
+}
+
 // ---------------------------------------------------------------- Ask Claude
 
 /** What Claude is doing on the shown sheet, as the server last said over the socket. */
@@ -1066,6 +1117,14 @@ const LANG_NAMES = { en: "English", de: "German" };
 const LEAVE_TEXT = "A recording has not been sent and will be lost. Leave anyway?";
 /** @type {Set<string>} recorders on the open sheet with a take that has not reached the server (recording, stopped or failed) */
 const unsentTakes = new Set();
+/** @type {Map<File, string>} picked photos whose upload has not ended, with their sheet: another sheet's go on after this one is left */
+const unsentPhotos = new Map();
+/** The question before what is unsent is lost, "" when nothing is. @param {string} [sheet] count only this sheet's photos */
+function leaveText(sheet) {
+  if (unsentTakes.size) return LEAVE_TEXT;
+  const photos = [...unsentPhotos.values()].some((id) => !sheet || id === sheet);
+  return photos ? "A photo is still uploading and may be lost. Leave anyway?" : "";
+}
 
 /** audio/mp4 when the browser can record it (so a laptop's recording replays on the iPad), else the first it can. */
 function recordFormat() {
@@ -1515,6 +1574,7 @@ function buildCamera(s, p, item) {
       }
       if (dropped) return;
       if (reply?.status === 401) {
+        unsentPhotos.clear(); // nothing more can be sent, so no question
         location.reload(); // the login lapsed: the login page
         return;
       }
@@ -1539,7 +1599,8 @@ function buildCamera(s, p, item) {
     input.value = ""; // the same file can be picked again
     for (const file of files) {
       sending++;
-      queue = queue.then(() => send(file)).catch(() => {});
+      unsentPhotos.set(file, p.sheetId);
+      queue = queue.then(() => send(file)).catch(() => {}).finally(() => unsentPhotos.delete(file));
     }
     render();
   });
@@ -3536,7 +3597,10 @@ function liveSocket(s) {
     if (!live() || ws) return;
     const sock = new WebSocket(url);
     ws = sock;
-    sock.onopen = () => dlog("socket open");
+    sock.onopen = () => {
+      dlog("socket open");
+      void checkVersion();
+    };
     sock.onmessage = (e) => {
       if (ws !== sock || current !== s) return;
       retryMs = 1000; // reset on a message, not on open: a server may accept and close at once
@@ -3692,7 +3756,7 @@ async function showSheet(id, token) {
   // Two fixed rows: the sheet (back, name, marks, Ask Claude, count, status) and the writing tools.
   bar.className = "two-rows";
   bar.replaceChildren(
-    h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), marks, askSheet, hereEl, statusEl),
+    h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), versionEl, marks, askSheet, hereEl, statusEl),
     h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
   );
   view.replaceChildren(list);
@@ -3734,7 +3798,7 @@ function showPublicSheet(s, name) {
     location.hash = "#/sheet/" + made.id;
   }));
   bar.className = "aligned";
-  bar.replaceChildren(back, h("h1", { title: name }, name), copy);
+  bar.replaceChildren(back, h("h1", { title: name }, name), versionEl, copy);
   view.replaceChildren(s.list);
   s.observer = watchPages(s);
   for (const p of s.pages) addPageEl(s, p, s.list);
@@ -4518,7 +4582,7 @@ async function showList(token) {
   const who = member.admin
     ? h("a", { class: "who", href: "#/members", "aria-label": "Members, logged in as " + member.name, title: "Members" }, member.name)
     : h("span", { class: "who", title: "Logged in as " + member.name }, member.name);
-  bar.replaceChildren(notebookTitle(lists, token), statusEl, who, logoutButton, newFolderButton(""), create);
+  bar.replaceChildren(notebookTitle(lists, token), versionEl, statusEl, who, logoutButton, newFolderButton(""), create);
 
   // The admin's public sheets and folders, at the top of every other member's list (agent ADR 0034).
   const publicItems = [...shared.folders, ...shared.sheets];
@@ -4565,7 +4629,7 @@ async function showFolder(id, token) {
     location.hash = "#/sheet/" + sheet.id;
   }));
   bar.className = "aligned";
-  bar.replaceChildren(back, path, statusEl, newFolderButton(id), create);
+  bar.replaceChildren(back, path, versionEl, statusEl, newFolderButton(id), create);
   path.scrollLeft = path.scrollWidth; // a long path shows its near end, this folder
   view.replaceChildren(contents(id, lists).length ? listOf(id, lists, token, member.admin) : h("p", { class: "empty" }, "Nothing in this folder yet."));
 }
@@ -4625,7 +4689,7 @@ async function showPublicFolder(id, token) {
   const copy = h("button", { type: "button", class: "primary" }, "Copy folder to my sheets");
   copy.addEventListener("click", guarded(() => copyPublic("folders", id)));
   bar.className = "aligned";
-  bar.replaceChildren(back, path, copy);
+  bar.replaceChildren(back, path, versionEl, copy);
   path.scrollLeft = path.scrollWidth;
   const items = arrange(
     [...folder.folders.map((f) => ({ id: f.id, stamp: f.created, item: /** @type {PublicFolder | PublicSheet} */ (f) })), ...folder.sheets.map((s) => ({ id: s.id, stamp: s.updated, item: /** @type {PublicFolder | PublicSheet} */ (s) }))],
@@ -4692,7 +4756,7 @@ async function showMembers(token) {
     void showMembers(route);
   }));
   bar.className = "aligned";
-  bar.replaceChildren(back, h("h1", {}, "Members"), statusEl, add);
+  bar.replaceChildren(back, h("h1", {}, "Members"), versionEl, statusEl, add);
   const head = h("tr", {}, ...["Name", "Last visit", "Devices", "Last Ask Claude", "Today", "7 days", "Lifetime", "Space", "Actions"].map((t) => h("th", { scope: "col" }, t)));
   const rows = members.map((m) => {
     const rename = h("button", { type: "button", "aria-label": "Rename " + m.name }, "Rename");
@@ -4731,7 +4795,8 @@ async function showMembers(token) {
 // ---------------------------------------------------------------------- router
 
 function navigate() {
-  if (current && unsentTakes.size && location.hash !== "#/sheet/" + current.id && !confirm(LEAVE_TEXT)) {
+  const unsent = current && location.hash !== "#/sheet/" + current.id ? leaveText(current.id) : "";
+  if (current && unsent && !confirm(unsent)) {
     history.replaceState(null, "", "#/sheet/" + current.id); // stay: no hashchange, nothing reloads
     return;
   }
@@ -4782,6 +4847,6 @@ migrateV1();
 refreshStatus();
 window.addEventListener("hashchange", navigate);
 window.addEventListener("beforeunload", (e) => {
-  if (unsentTakes.size) e.preventDefault(); // the browser asks before a reload or close loses a recording
+  if (leaveText()) e.preventDefault(); // the browser asks before a reload or close loses a recording or a photo
 });
 navigate();

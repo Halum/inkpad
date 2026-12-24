@@ -93,6 +93,7 @@ Write `$SPACE/sheets/<sheetId>/instructions.md` (what each page asks, the answer
 - A transcript that ends `failed` with "bubblewrap is not installed" or "the transcription model is not installed": the server setup in docs/deploy.md is missing; tell the user.
 - `refusing <path>: not a regular file` in the server log: a link, FIFO or socket sits in a sheet folder (agent ADR 0038). The server ignores it; tell the user, do not follow or remove it.
 - A transcript that ends `failed` with `transcription timed out`, `longer than 10 minutes` or `cut off twice by a restart`: tell the writer to record again, shorter. A recording upload refused with 429: the member already has 5 transcriptions waiting.
+- A shipped feature is missing on a device: it still runs the old page. Tell the writer to press Reload in the "New version" notice in the bar (it shows when the app comes back to the front), or to reload the page.
 - A stroke vanished: the admin turns on Debug in the app (other members have no Debug button) and presses Flag; read the newest `$INK/data/debug/<member id>/flags/<UTC stamp>.json` and the debug log entries with `t` from the flag's `t` minus 30000 to plus 10000 (fields: the repo's `docs/data-layout.md`).
 
 ## Find a sheet
