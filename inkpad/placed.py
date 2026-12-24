@@ -268,7 +268,7 @@ def _in_page(v: object, top: int) -> TypeGuard[float]:
 
 
 def _spot(item: object, pages: set[str]) -> AudioSpot | None:
-    """One audio.json item without its file, or None when any field is wrong (agent ADR 0027)."""
+    """An audio item without its file, a recorder without its language, or a camera."""
     if not isinstance(item, dict):
         return None
     item_id, page, x, y, label = (item.get(k) for k in ("id", "page", "x", "y", "label"))
