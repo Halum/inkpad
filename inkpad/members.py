@@ -41,11 +41,11 @@ from inkpad.base import (
     StoreError,
     UnauthorizedError,
 )
+from inkpad.placed import Photo
 from inkpad.store import (
     MB,
     UPDATE_SCAN_SECONDS,
     Limits,
-    Photo,
     Store,
     _atomic_write,
     _dump,

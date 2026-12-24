@@ -32,9 +32,8 @@ from inkpad.base import (
     regular,
 )
 from inkpad.gate import Gate
+from inkpad.placed import AudioSpot, Placed
 from inkpad.store import (
-    AudioSpot,
-    Placed,
     Store,
     _atomic_write,
     _dump,

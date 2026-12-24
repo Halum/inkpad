@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from inkpad.placed import KINDS, OwnerItems
 from tests.conftest import App, Client
 from tests.integration.test_public import _add, _login, _space
 
@@ -97,7 +98,6 @@ ROWS = {
         page_json={},
     ),
 }
-KINDS = tuple(ROWS)
 
 
 @pytest.fixture
@@ -118,6 +118,12 @@ def _place(app: App, kind: str, items: list[Any]) -> tuple[str, str, Path]:
     (folder / f"{kind}.json").write_text(json.dumps({"items": rows}))
     assert app.client.put(f"/api/sheets/{sheet_id}/public", {"public": True}).status == 200
     return sheet_id, page, folder
+
+
+def test_no_kind_is_left_out() -> None:
+    """A new kind needs a row above, and its key in the type of the owner's reply."""
+    assert set(ROWS) == set(KINDS)
+    assert set(OwnerItems.__annotations__) == set(KINDS)
 
 
 @pytest.mark.parametrize("kind", KINDS)
