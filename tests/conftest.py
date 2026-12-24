@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -38,6 +39,22 @@ def wait_past(stamp: str, seconds: float = 2.0) -> None:
         if time.monotonic() > end:
             pytest.fail(f"the clock never passed {stamp}")
         time.sleep(0.001)
+
+
+@pytest.hookimpl(trylast=True)  # after pytest has put the tests in the order they run in
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """INKPAD_TEST_SHARD=2/6 keeps every 6th test from the 2nd on: CI's six test jobs together run
+    the whole suite, slow files are spread over all of them and a new file needs no list."""
+    shard = os.environ.get("INKPAD_TEST_SHARD", "")
+    if not shard:
+        return
+    match = re.fullmatch(r"(\d+)/(\d+)", shard)
+    part, parts = map(int, match.groups()) if match else (0, 0)
+    if not 1 <= part <= parts:
+        raise pytest.UsageError(f"INKPAD_TEST_SHARD must be <part>/<parts>, not {shard!r}")
+    kept = items[part - 1 :: parts]
+    config.hook.pytest_deselected(items=[t for i, t in enumerate(items) if i % parts != part - 1])
+    items[:] = kept
 
 
 @dataclass
