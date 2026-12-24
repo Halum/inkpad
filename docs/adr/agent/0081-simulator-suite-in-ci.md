@@ -10,6 +10,8 @@ The workflow `simulator` runs `ios/sim-test.sh` on GitHub's `xcode-27` runner, w
 
 **A failed test is tried once more, in CI only.** The booted simulator keeps the runner at a load of several hundred (actions/runner-images#15553), and in one trial a tap was lost because the page was still scrolling under it. A test that fails twice in a row is red, and the log shows both tries.
 
+**A run that tests nothing is red.** xcodebuild calls a run without tests, or with skipped ones, a success, so `sim-test.sh` reads the counts from the result bundle and fails on either.
+
 **The login helper waits for what it needs.** It gave the login page 5 seconds, and on the runner the page took longer, so the test never logged in. It now waits for the login page or the app's page, whichever comes.
 
 **The iPad model is created in the workflow.** The image has no iPad Pro 11-inch (3rd generation), the model `sim-test.sh` uses, but it has the device type, so CI and a local run test the same screen. Xcode and the runtime are named by version, so a new image cannot change them without a red run.
