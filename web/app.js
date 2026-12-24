@@ -76,15 +76,10 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {string} id
  * @property {PageState[]} pages
  * @property {Record<string, Mark[]>} marks
- * @property {AudioItem[]} audio the sheet's placed audio items from the sheet reply (agent ADR 0027)
+ * @property {Placed} placed the audio items, cameras, hints and sounds on the pages, in step with the server (agent ADR 0079)
  * @property {number} speed the playback speed of every audio bar on the sheet, 1 whenever it is opened
  * @property {RecorderItem[]} recorders the sheet's recorders with their transcript state (spec #113)
  * @property {Map<string, () => void>} panels each shown recorder panel's redraw, by recorder id
- * @property {CameraItem[]} cameras the sheet's cameras with their photos (spec #164)
- * @property {number} news how many camera, hints and sounds messages (and rereads) came, so a sheet reply read meanwhile is not taken for newer
- * @property {Map<string, () => void>} cameraPanels each shown camera panel's redraw, by camera id (a camera id may equal a recorder's)
- * @property {HintItem[]} hints the sheet's hints (spec #200)
- * @property {SoundItem[]} sounds the sheet's sounds that can play (spec #207)
  * @property {{ id: string, slow: boolean } | null} heard the sound played last: played again, it changes its speed
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
@@ -1460,7 +1455,7 @@ function viewPhoto(name, src, path, gone, closed) {
  */
 function buildCamera(s, p, item) {
   const id = item.id;
-  const now = () => s.cameras.find((c) => c.id === id) ?? item;
+  const { now, stop } = s.placed.follow("cameras", item, () => render());
   let sending = 0; // picked files waiting or on their way; a second pick waits for the first
   /** @type {string | null} */
   let problem = null;
@@ -1569,11 +1564,10 @@ function buildCamera(s, p, item) {
     }
     render();
   });
-  s.cameraPanels.set(id, render);
   p.recorders.push(() => {
     dropped = true;
     viewing?.close();
-    if (s.cameraPanels.get(id) === render) s.cameraPanels.delete(id);
+    stop();
   });
   render();
   return panel;
@@ -1598,38 +1592,92 @@ function readOnlyRecorder(item) {
   return readOnlyPanel("recorder", item, record, h("span", { class: "time" }, "0:00"), ...langs);
 }
 
-/** A camera's photos changed (the socket's camera message, the full list): show them. @param {Session} s @param {{ id: string, photos: PhotoItem[] }} msg */
-function onCamera(s, msg) {
-  const item = s.cameras.find((c) => c.id === msg.id);
-  if (!item) return;
-  s.news++;
-  item.photos = msg.photos;
-  s.cameraPanels.get(msg.id)?.();
-}
+// ------------------------------------------------------------------ placed items in step with the server (agent ADR 0079)
 
-/** Ask AI changed the sheet's hints (the socket's hints message, the full list): a page not here yet shows its own when it comes. @param {Session} s @param {HintItem[]} hints */
-function onHints(s, hints) {
-  s.news++;
-  s.hints = hints;
-  for (const p of s.pages) renderLayer(s, p);
-}
+/** @typedef {{ audio: AudioItem[], recorders: RecorderItem[], cameras: CameraItem[], hints: HintItem[], sounds: SoundItem[] }} PlacedLists */
+/** @typedef {keyof PlacedLists} PlacedKind */
+/**
+ * What a panel holds of its item: `now` is the item as last known, also once it has left the sheet's list; `stop` when the panel goes.
+ * @template T @typedef {{ now: () => T, stop: () => void }} Followed
+ */
+/** @typedef {ReturnType<typeof placedItems>} Placed */
 
-/** The sheet's sounds changed, or the server made clips (the socket's sounds message, the full list): as for hints, a page not here yet shows its own when it comes. @param {Session} s @param {SoundItem[]} sounds */
-function onSounds(s, sounds) {
-  s.news++;
-  s.sounds = sounds;
-  for (const p of s.pages) renderLayer(s, p);
-}
+/**
+ * What the open sheet has placed on its pages, kept in step with the server: the only one to take in a sheet reply or a
+ * socket message about it, so the rule for which is newer stands here once, for every kind.
+ * @param {SheetReply} first the reply the sheet was opened with
+ * @param {() => Promise<SheetReply | null>} read reads the sheet reply again; null when that failed or the sheet was left
+ * @param {() => void} showPlaced shows the shown pages' items as they are now
+ */
+function placedItems(first, read, showPlaced) {
+  const listsOf = (/** @type {SheetReply} */ { audio = [], recorders = [], cameras = [], hints = [], sounds = [] }) => ({ audio, recorders, cameras, hints, sounds });
+  /** @type {PlacedLists} */
+  let lists = listsOf(first);
+  let news = 0; // what came since the sheet was opened, so a reply read meanwhile is not taken for newer
+  let reads = 0;
+  let used = 0; // the latest read whose reply is shown
+  /** @type {Set<{ kind: PlacedKind, id: string, show: () => void }>} */
+  const followers = new Set();
 
-/** Read the cameras' photos, the hints and the sounds again after a socket open: messages sent while this device was away are lost. @param {Session} s */
-async function rereadPlaced(s) {
-  const before = s.news;
-  const reply = /** @type {SheetReply | null} */ (await api("GET", "/api/sheets/" + s.id).catch(() => null)); // the next open tries again
-  if (!reply || current !== s) return;
-  if (s.news !== before) return rereadPlaced(s); // a message came meanwhile: this reply may be the older one
-  for (const cam of reply.cameras ?? []) onCamera(s, cam);
-  onHints(s, reply.hints ?? []);
-  onSounds(s, reply.sounds ?? []);
+  /** Only a panel whose own item changed is told: a redraw replaces its buttons, maybe under a finger. @param {Partial<PlacedLists>} part */
+  const take = (part) => {
+    const next = { ...lists, ...part };
+    const text = (/** @type {PlacedLists} */ from, /** @type {PlacedKind} */ kind, /** @type {string} */ id) => JSON.stringify(from[kind].find((item) => item.id === id));
+    const changed = [...followers].filter(({ kind, id }) => {
+      const now = text(next, kind, id);
+      return now !== undefined && now !== text(lists, kind, id);
+    });
+    lists = next;
+    for (const { show } of changed) show();
+    showPlaced();
+  };
+
+  /** Read everything again after a socket open: messages sent while this device was away are lost. Never rejects; the next open tries again. */
+  const catchUp = async () => {
+    const mine = ++reads;
+    const before = news;
+    const reply = await read();
+    if (!reply || mine < used) return; // a later read is already shown
+    if (news !== before) return catchUp(); // this reply may be older than what came meanwhile
+    used = mine;
+    take(listsOf(reply));
+  };
+
+  return {
+    catchUp,
+
+    /** The items of a kind on a page, in file order. @template {PlacedKind} K @param {K} kind @param {string} pageId @returns {PlacedLists[K]} */
+    on: (kind, pageId) => /** @type {PlacedLists[typeof kind]} */ (lists[kind].filter((item) => item.page === pageId)),
+
+    /**
+     * For a panel: `show` is called when a message or a reply changed the item.
+     * @template {PlacedKind} K @param {K} kind @param {PlacedLists[K][number]} item @param {() => void} show
+     * @returns {Followed<PlacedLists[K][number]>}
+     */
+    follow(kind, item, show) {
+      let last = item;
+      const mine = { kind, id: item.id, show };
+      followers.add(mine);
+      return {
+        now: () => (last = lists[kind].find((other) => other.id === item.id) ?? last),
+        stop: () => void followers.delete(mine),
+      };
+    },
+
+    /** Take a socket message, if it is about placed items: the camera's, hints' and sounds' carry whole lists. @param {Record<string, unknown>} msg */
+    news({ type, id, photos, hints, sounds }) {
+      if (type === "camera" && typeof id === "string" && Array.isArray(photos)) {
+        news++; // also for a camera not known here: a reply on its way may hold it
+        take({ cameras: lists.cameras.map((cam) => (cam.id === id ? { ...cam, photos } : cam)) });
+      } else if (type === "hints" && Array.isArray(hints)) {
+        news++;
+        take({ hints });
+      } else if (type === "sounds" && Array.isArray(sounds)) {
+        news++;
+        take({ sounds });
+      }
+    },
+  };
 }
 
 // ------------------------------------------------------------------ rendering
@@ -2569,8 +2617,8 @@ function toggleHint(s, p, hint) {
  * @param {Session} s @param {PageState} p
  */
 function renderLayer(s, p) {
-  const items = s.hints.filter((item) => item.page === p.id);
-  const sounds = s.sounds.filter((item) => item.page === p.id);
+  const items = s.placed.on("hints", p.id);
+  const sounds = s.placed.on("sounds", p.id);
   const shown = [p.hints.map((hint) => hint.item), p.sounds.map((sound) => sound.item)];
   if (!p.el || JSON.stringify([items, sounds]) === JSON.stringify(shown)) return;
   const open = p.openHint?.item.id;
@@ -3083,9 +3131,9 @@ function addPageEl(s, p, list, prev) {
     p.el = el;
     renderLayer(s, p);
     attachTaps(s, p, el);
-    for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(s, p, item));
+    for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
     for (const item of s.recorders) if (item.page === p.id) el.append(readOnlyRecorder(item));
-    for (const item of s.cameras) if (item.page === p.id) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
+    for (const item of s.placed.on("cameras", p.id)) el.append(readOnlyPanel("camera", item, h("button", { type: "button", class: "add-photo", disabled: "" }, "Add photo")));
     list.append(h("div", { class: "slot" }, el));
     s.observer?.observe(el);
     return;
@@ -3101,9 +3149,9 @@ function addPageEl(s, p, list, prev) {
   p.el = el;
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
-  for (const item of s.audio) if (item.page === p.id) el.append(buildPlayer(s, p, item));
+  for (const item of s.placed.on("audio", p.id)) el.append(buildPlayer(s, p, item));
   for (const item of s.recorders) if (item.page === p.id) el.append(buildRecorder(s, p, item));
-  for (const item of s.cameras) if (item.page === p.id) el.append(buildCamera(s, p, item));
+  for (const item of s.placed.on("cameras", p.id)) el.append(buildCamera(s, p, item));
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
   if (prev) prev.after(slot);
@@ -3411,7 +3459,7 @@ function liveSocket(s) {
       if (p.canvas) fetchInk(s, p);
       else p.loaded = false; // read again when it is next shown
     }
-    void rereadPlaced(s);
+    void s.placed.catchUp();
     const waiting = queueOf(s.id).size;
     if (waiting) dlog(`socket ready: sending ${waiting} waiting ops again`);
     for (const msg of queueOf(s.id).values()) s.send(msg);
@@ -3461,12 +3509,6 @@ function liveSocket(s) {
       applyPages(s, msg.pages);
     } else if (msg.type === "recorder" && typeof msg.id === "string" && typeof msg.state === "string") {
       onRecorder(s, /** @type {RecorderMsg} */ (/** @type {unknown} */ (msg)));
-    } else if (msg.type === "camera" && typeof msg.id === "string" && Array.isArray(msg.photos)) {
-      onCamera(s, /** @type {{ id: string, photos: PhotoItem[] }} */ (/** @type {unknown} */ (msg)));
-    } else if (msg.type === "hints" && Array.isArray(msg.hints)) {
-      onHints(s, /** @type {HintItem[]} */ (msg.hints));
-    } else if (msg.type === "sounds" && Array.isArray(msg.sounds)) {
-      onSounds(s, /** @type {SoundItem[]} */ (msg.sounds));
     } else if (msg.type === "agent" && typeof msg.state === "string") {
       setAgent(msg.state);
       showReply(s.id, msg.reply);
@@ -3474,7 +3516,7 @@ function liveSocket(s) {
       onDraw(s, /** @type {DrawMsg} */ (/** @type {unknown} */ (msg)));
     } else if (msg.type === "add" || msg.type === "erase" || msg.type === "restore") {
       onRemoteOp(s, /** @type {OpMsg} */ (msg));
-    }
+    } else s.placed.news(msg);
   };
   const open = async () => {
     timer = 0;
@@ -3538,9 +3580,16 @@ async function showSheet(id, token) {
   if (token !== route) return;
   /** @type {Session} */
   const s = {
-    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, audio: data.audio ?? [], speed: 1, recorders: data.recorders ?? [], panels: new Map(), cameras: data.cameras ?? [], hints: data.hints ?? [], sounds: data.sounds ?? [], heard: null, news: 0, cameraPanels: new Map(), tool: "black", color: "black", marksOn: true,
+    id, pages: data.pages.map((raw) => newPage(raw, id)), marks: data.marks ?? {}, speed: 1, recorders: data.recorders ?? [], panels: new Map(), heard: null, tool: "black", color: "black", marksOn: true,
     undo: [], redo: [], visible: new Set(), observer: null, list: h("div", { class: "pages" }), live: false, refused: null, send: () => {}, refreshTools: () => {}, stopLive: () => {}, leave: () => {},
     readOnly: data.readOnly === true,
+    placed: placedItems(
+      data,
+      () => api("GET", "/api/sheets/" + id).then((reply) => (current === s ? /** @type {SheetReply} */ (reply) : null), () => null),
+      () => {
+        for (const p of s.pages) renderLayer(s, p);
+      },
+    ),
   };
   current = s;
   askButtons.clear();
