@@ -113,8 +113,9 @@ def places(path: str, text: str, changed: set[int]) -> dict[str, set[str]]:
             if head := DECLARED.match(place):
                 place = head[1]
         elif path.endswith(".css"):
-            place = next((x for x in reversed(lines[:number]) if "{" in x), line).strip()
-            found = set(re.findall(r"[.#]([a-zA-Z][\w-]{2,})", place.partition("{")[0]))
+            rule = next((x for x in reversed(lines[:number]) if "{" in x), line)
+            place = rule.partition("{")[0].strip()
+            found = set(re.findall(r"[.#]([a-zA-Z][\w-]{2,})", place))
         elif path.endswith(".html"):
             place = line
         else:
@@ -185,6 +186,12 @@ def importers(path: str, files: set[str]) -> set[str]:
     return out
 
 
+def listed(at: list[str]) -> str:
+    """ ": a, b and 3 more" for the places of a file, nothing for the whole file."""
+    more = f" and {len(at) - 8} more" if len(at) > 8 else ""
+    return f": {', '.join(at[:8])}{more}" if at else ""
+
+
 class Affected:
     """Pytest plugin: keeps the affected tests of the collected ones."""
 
@@ -192,7 +199,7 @@ class Affected:
         self.everything = everything
         self.total = self.kept = 0
         self.touched = False
-        self.unclear: list[str] = []
+        self.unclear: dict[str, list[str]] = {}  # the places of a file no test was found for
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(
@@ -215,7 +222,7 @@ class Affected:
         if common:
             notes.append(f"left to CI, too many tests name them: {', '.join(sorted(common))}")
         if self.unclear:
-            unclear = ", ".join(self.unclear)
+            unclear = "; ".join(f"{path}{listed(at)}" for path, at in self.unclear.items())
             notes.append(f"cannot tell which tests these affect: {unclear}; smoke set added")
         config.get_terminal_writer().write("".join(f"\n{note}" for note in notes) + "\n")
 
@@ -224,7 +231,7 @@ class Affected:
             base = git("merge-base", "origin/develop", "HEAD").strip()
         except subprocess.CalledProcessError:
             base = "HEAD"
-            self.unclear.append("the branch (no origin/develop)")
+            self.unclear["the branch (no origin/develop)"] = []
         wanted: set[str] = set()
         common: set[str] = set()
         files = {test.partition("::")[0] for test in sources}
@@ -239,7 +246,7 @@ class Affected:
                 wanted |= {test for test in sources if test.partition("::")[0] in hit}
                 continue
             if path.startswith("tests/") or path in SHARED:
-                self.unclear.append(path)
+                self.unclear[path] = []
                 continue
             for place, found in changed.items():
                 self.touched = True
@@ -247,7 +254,7 @@ class Affected:
                 wanted |= tests
                 common |= many
                 if not tests:
-                    self.unclear.append(f"{path}: {place}" if place else path)
+                    self.unclear.setdefault(path, []).extend([place] if place else [])
         if self.unclear:
             smoke = {test for test in sources if test.partition("::")[0] in SMOKE}
             if not smoke:

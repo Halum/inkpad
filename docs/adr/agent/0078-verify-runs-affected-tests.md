@@ -10,11 +10,11 @@ A full local run takes about 12 minutes and loads the machine, and CI is the ful
 
 | | Changed test files only | Coverage map | Map without functions over 100 tests run | Naming |
 |---|---|---|---|---|
-| Median test time (CI seconds) | 12 | 881 | 51 | 53 |
-| Largest | 109 | 1116 | 220 | 188 |
+| Median test time (CI seconds) | 12 | 881 | 51 | 67 |
+| Largest | 109 | 1116 | 220 | 224 |
 | Commits whose failed test is selected | 8 | 13 | 9 | 9 |
 
-On a laptop `./verify` took 36 s on a typical branch and 145 s on the one with the largest selection, static checks included.
+On a laptop `./verify` took 34 s on a typical branch and 165 s on the one with the largest selection, static checks included.
 
 The full map selects most of the suite. The limited map finds the same failures as naming, and needs a recording job, a stored artifact and a match between that artifact and the branch's base. Both miss the same four commits: one real bug that showed only sometimes (a press on the play button lost while its icon was rebuilt) and three that look like flaky tests. Such failures stay the job of CI.
 

@@ -146,8 +146,8 @@ def test_a_changed_or_new_test_file_runs_whole(repo: Path) -> None:
         ("inkpad/store.py", "LIMIT = 3", "LIMIT = 2", ": LIMIT"),
         ("inkpad/store.py", "size = 1", "size = 2", ": Box.size"),
         ("web/app.js", "glow(1)", "glow(2)", ": closeMenu"),
-        ("web/app.js", "start(1)", "start(2)", ": start(1);, web/app.js: start(2);"),
-        ("web/app.css", "color: blue", "color: red", ": .panel {"),
+        ("web/app.js", "start(1)", "start(2)", ": start(1);, start(2);"),
+        ("web/app.css", "color: blue", "color: red", ": .panel"),
     ],
 )
 def test_a_change_no_test_can_be_told_for_says_so_and_runs_the_smoke_set(
@@ -169,6 +169,14 @@ def test_an_unnamed_change_beside_a_named_one_is_still_reported(repo: Path) -> N
     code, out = run(repo)
     assert (code, ran(out)) == (0, {"test_rename", "test_smoke"}), out
     assert "cannot tell which tests these affect: inkpad/store.py: LIMIT; smoke set added" in out
+
+
+def test_a_long_list_of_places_is_cut_with_its_count(repo: Path) -> None:
+    text = "".join(f"LIMIT_{i:02} = 1\n" for i in range(12))
+    (repo / "inkpad/limits.py").write_text(text)
+    change(repo, "inkpad/store.py", "LIMIT = 3", "LIMIT = 2")
+    out = run(repo)[1]
+    assert "LIMIT_06, LIMIT_07 and 4 more; inkpad/store.py: LIMIT; smoke set added" in out
 
 
 def test_a_changed_helper_runs_the_test_files_that_import_it(repo: Path) -> None:
