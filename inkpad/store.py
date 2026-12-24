@@ -4,7 +4,6 @@ Pure filesystem, no HTTP. One global lock guards every read-modify-write.
 """
 
 import contextlib
-import errno
 import hashlib
 import io
 import json
@@ -25,10 +24,61 @@ import warnings
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
+from typing import Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
 from PIL import Image, ImageOps, PngImagePlugin
 
+from inkpad.base import (
+    ID_RE,
+    PAGE_H,
+    PAGE_W,
+    ConflictError,
+    CorruptError,
+    InvalidError,
+    Json,
+    NotFoundError,
+    NotRegularError,
+    QuotaError,
+    StoreError,
+    UnsupportedError,
+    _has_control,
+    _hex_id,
+    _is_number,
+    open_regular,
+    parse_json,
+    read_regular,
+    regular,
+    warn_malformed,
+)
+from inkpad.placed import (
+    HINT_BOX_MIN,
+    HINT_BOXES_MAX,
+    HINT_BREAKS_MAX,
+    HINT_TEXT_MAX,
+    HINTS_MAX_PER_PAGE,
+    SOUND_SAY_MAX,
+    SOUNDS_MAX_PER_PAGE,
+    Camera,
+    Hint,
+    OwnerItems,
+    Photo,
+    Placed,
+    PlacedItems,
+    RecorderSpot,
+    Sound,
+    clip_names,
+    photo_name,
+    photo_records,
+    read_transcript,
+    recording_files,
+    recording_name,
+    split_photos,
+    stored,
+    valid_box,
+    valid_hint_text,
+    valid_say,
+    whose,
+)
 from inkpad.render import (
     HEX_RE,
     draw_layout,
@@ -40,8 +90,6 @@ from inkpad.render import (
 )
 
 log = logging.getLogger("inkpad")
-
-Json = dict[str, Any]
 
 
 class PublicTree(NamedTuple):
@@ -86,103 +134,8 @@ class Folder(TypedDict):
     notebook: NotRequired[object]  # as stored on a top folder: read it through effective_notebooks
 
 
-class Placed(TypedDict):
-    """Anything a sheet maker places on a page from a file of its own."""
-
-    id: str
-    page: str
-
-
-class AudioSpot(Placed):
-    x: float
-    y: float
-    label: str | None
-
-
-class AudioItem(AudioSpot):
-    file: str  # audio-<id>.mp3 or .m4a in the sheet folder
-
-
-class RecorderSpot(TypedDict):
-    """A recorder as the sheet maker placed it in recorders.json (spec #113)."""
-
-    id: str
-    page: str
-    x: float
-    y: float
-    label: str | None
-    lang: Literal["de", "en"]
-
-
-class Recording(TypedDict):
-    """A recorder's recording and its transcript record, as the sheet reply carries them."""
-
-    file: str  # recording-<id>.m4a, .webm or .ogg in the sheet folder
-    lang: NotRequired[Literal["de", "en"]]  # the language spoken, from the upload
-    recorded: NotRequired[str]  # when it was uploaded: the recording's generation
-    seconds: NotRequired[float]  # measured by the transcriber
-    text: NotRequired[str]
-    error: NotRequired[str]
-
-
-RecorderState = Literal["none", "transcribing", "done", "failed"]
-
-
-class Recorder(RecorderSpot):
-    state: RecorderState  # none: no recording yet
-    recording: NotRequired[Recording]
-
-
-class Photo(TypedDict):
-    """A photo on a camera, as the sheet reply carries it (spec #164)."""
-
-    id: str
-    file: str  # photo-<cameraId>-<photoId>.jpg in the sheet folder
-    uploaded: str
-    w: int
-    h: int
-
-
-class Camera(AudioSpot):
-    """A camera as the sheet maker placed it in cameras.json, with its photos in upload order."""
-
-    photos: list[Photo]
-
-
-class Hint(Placed):
-    """Hidden text on words of a page, in hints.json: placed by the sheet maker or written by the
-    server for an Ask AI run (spec #200)."""
-
-    boxes: list[list[float]]  # [x, y, w, h] in page units, one per line of the hinted words
-    text: str
-
-
-class SoundView(Placed):
-    """A sound as the sheet reply carries it: only one that can play, and never its words, which
-    may be the page's answer (spec #207)."""
-
-    box: list[float]  # [x, y, w, h] in page units: the words, or their part on the last line
-    side: Literal["left", "right"]
-    file: str  # sound-<id>.mp3 or .m4a in the sheet folder
-
-
-class Sound(Placed):
-    """A word or sentence to hear, as the sheet maker placed it in sounds.json (spec #207)."""
-
-    box: list[float]
-    say: NotRequired[str]  # what is spoken; an own recording needs none
-    lang: Literal["de", "en"]
-    side: Literal["left", "right"]
-    file: NotRequired[str]  # its clip, when there is one
-
-
-class SheetView(Sheet):
+class SheetView(Sheet, OwnerItems):
     marks: dict[str, list[Json]]
-    audio: list[AudioItem]  # only in replies, read from audio.json and the disk (agent ADR 0027)
-    recorders: list[Recorder]  # only in replies, read from recorders.json at request time
-    cameras: list[Camera]  # only in replies, read from cameras.json and photos.json (spec #164)
-    hints: list[Hint]  # only in replies, read from hints.json at request time (spec #200)
-    sounds: list[SoundView]  # only in replies, read from sounds.json and the disk (spec #207)
     position: Json | None  # only in replies: { page, y } from position.json (agent ADR 0029)
 
 
@@ -223,7 +176,6 @@ class InkView(TypedDict):
     rev: int
 
 
-ID_RE = re.compile(r"[0-9a-f]{12}")
 NAME_MAX = 120
 ORDER_MAX = 2000  # ids in one saved list order
 MAX_DEPTH = 10  # folder levels; a safety limit (agent ADR 0053)
@@ -233,28 +185,9 @@ FIRST_NOTEBOOK = "Notebook"  # an empty space's first notebook
 DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
-PAGE_W, PAGE_H = 1240, 1754
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
-AUDIO_EXTS = ("mp3", "m4a")  # mp3 wins when an item has both
-PLACED_MAX_PER_PAGE = 20  # audio items, recorders or cameras
-SOUNDS_MAX_PER_PAGE = 60  # with or without a clip
-SOUND_SAY_MAX = 300
-SOUND_RE = re.compile(r"sound-[0-9a-f]{12}\.(mp3|m4a)")
-HINTS_MAX_PER_PAGE = 60
-HINT_BOXES_MAX = 6  # per hint: one box per line of its words
-HINT_BOX_MIN = 8  # page units, the least width and height
-HINT_TEXT_MAX = 300
-HINT_BREAKS_MAX = 6  # line breaks in one hint's text
 HINT_GROUP_MAX = 20  # characters of the name that joins hints of one layout
-AUDIO_LABEL_MAX = 60
-RECORDER_DEFAULT_LANG = "de"
-RECORDING_EXTS = ("m4a", "webm", "ogg")  # one recording per recorder; m4a wins, then webm, ogg
-RECORDING_RE = re.compile(r"recording-([0-9a-f]{12})\.(m4a|webm|ogg)")
-TRANSCRIPT_STATES = ("transcribing", "done", "failed")
 RECORDING_CHUNK = 64 * 1024
-DAMAGED_TRANSCRIPT = "the transcript is damaged"
-AUDIO_RE = re.compile(r"audio-[0-9a-f]{12}\.(mp3|m4a)")
-PHOTO_RE = re.compile(r"photo-([0-9a-f]{12})-([0-9a-f]{12})\.jpg")
 MAX_PHOTOS = 5  # per camera
 PHOTO_SIDE = 2400  # px: the long side of a stored photo, at most
 PHOTO_QUALITY = 85
@@ -290,38 +223,6 @@ OP_TYPES = ("add", "erase", "restore")
 DRAW_MAX_POINTS = 32  # new points in one draw message: a frame of coalesced pen samples
 REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-
-
-class StoreError(Exception):
-    """Base class for errors the server maps to HTTP statuses."""
-
-
-class NotFoundError(StoreError):
-    pass
-
-
-class ConflictError(StoreError):
-    pass
-
-
-class InvalidError(StoreError):
-    pass
-
-
-class UnauthorizedError(StoreError):
-    """No live login session, or a wrong member key."""
-
-
-class CorruptError(StoreError):
-    """A stored file is damaged; surfaced as a loud 500, never papered over."""
-
-
-class QuotaError(StoreError):
-    """A write would pass one of the space's caps (agent ADR 0039); the server answers 413."""
-
-
-class UnsupportedError(StoreError):
-    """A body of a type the route does not take; the server answers 415."""
 
 
 class Limits(NamedTuple):
@@ -368,62 +269,6 @@ def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
     _fsync_dir(path.parent)
 
 
-class NotRegularError(OSError):
-    """An entry in a sheet folder that is not a regular file: a link, FIFO, socket or device."""
-
-
-_refused: dict[str, tuple[int, int]] = {}  # path -> (inode, mtime) of the entry last logged
-
-
-def _refuse(path: Path, st: os.stat_result) -> NotRegularError:
-    """The error for a non-regular entry, logged once per entry (agent ADR 0038)."""
-    if _refused.get(str(path)) != (st.st_ino, st.st_mtime_ns):
-        _refused[str(path)] = (st.st_ino, st.st_mtime_ns)
-        log.warning("refusing %s: not a regular file", path)
-    return NotRegularError(f"{path.name} is not a regular file")
-
-
-def regular(path: Path) -> bool:
-    """True when path is itself a regular file: not a link to one, a FIFO, socket or device."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    if not stat.S_ISREG(st.st_mode):
-        _refuse(path, st)
-        return False
-    return True
-
-
-def open_regular(path: Path) -> BinaryIO:
-    """Open a regular file to read, never through a link and never blocking on a FIFO (agent ADR
-    0038). A missing file raises FileNotFoundError, anything else NotRegularError."""
-    st = os.lstat(path)  # a device or FIFO is never opened at all
-    if not stat.S_ISREG(st.st_mode):
-        raise _refuse(path, st)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:  # swapped for a link since the lstat
-            raise _refuse(path, os.lstat(path)) from exc
-        raise
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):  # swapped since the lstat
-            raise _refuse(path, st)
-        os.set_blocking(fd, True)
-        return os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def read_regular(path: Path) -> bytes:
-    """The bytes of a regular file, read as open_regular opens it."""
-    with open_regular(path) as handle:
-        return handle.read()
-
-
 def _fsync_dir(folder: Path) -> None:
     """Make a create, rename or delete inside folder durable."""
     fd = os.open(folder, os.O_RDONLY)
@@ -435,18 +280,6 @@ def _fsync_dir(folder: Path) -> None:
 
 def _dump(obj: object) -> bytes:
     return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def _reject_constant(token: str) -> float:
-    raise ValueError(f"{token} is not valid JSON")
-
-
-def parse_json(raw: bytes) -> object:
-    """Parse JSON, rejecting NaN and Infinity; any failure is an InvalidError."""
-    try:
-        return json.loads(raw, parse_constant=_reject_constant)
-    except (ValueError, RecursionError) as exc:
-        raise InvalidError("invalid JSON") from exc
 
 
 def _valid_flags(flags: object) -> bool:
@@ -655,7 +488,6 @@ class Store:
         # held
         self.hints_listener: Callable[[str], None] | None = None
         self.sounds_listener: Callable[[str], None] | None = None
-        self._bad_marks: dict[Path, int] = {}  # last malformed marks.json mtime logged, per file
         for tmp in list(self.data.rglob(".tmp-*")):
             if tmp.is_dir() and not tmp.is_symlink():
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -715,22 +547,19 @@ class Store:
     def _write_sheet(self, sheet: Sheet) -> None:
         _atomic_write(self.sheets / sheet["id"] / "sheet.json", _dump(sheet))
 
+    def _placed(self, sheet: Sheet) -> PlacedItems:
+        """What is placed on the sheet's pages, read anew; the lock is held while it is used."""
+        return PlacedItems(self._sheet_dir(sheet["id"]), (p["id"] for p in sheet["pages"]))
+
     def _full(self, sheet: Sheet) -> SheetView:
         folder = self._folder_of(sheet, self._known_folders())
-        recorders = self._load_recorders(sheet)
-        cameras = self._cameras(sheet)
-        panels = [(r["page"], r["x"], r["y"], *RECORDER_FOOTPRINT) for r in recorders]
-        panels += [(c["page"], c["x"], c["y"], *CAMERA_FOOTPRINT) for c in cameras]
+        placed = self._placed(sheet)
         return {
             **sheet,
             "folder": folder,
             "public": sheet.get("public") is True,
-            "marks": _clear_panels(self._load_marks(sheet), panels),
-            "audio": self._load_audio(sheet),
-            "recorders": [self._recorder_view(sheet["id"], r) for r in recorders],
-            "cameras": cameras,
-            "hints": self._load_hints(sheet),
-            "sounds": _playable(self._load_sounds(sheet)),
+            "marks": _clear_panels(self._load_marks(sheet), placed.panels()),
+            **placed.owner_view(),
             "position": self._load_position(sheet),
         }
 
@@ -742,12 +571,12 @@ class Store:
         except FileNotFoundError:
             return None
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return None
         page = data.get("page") if isinstance(data, dict) else None
         y = data.get("y") if isinstance(data, dict) else None
         if not _hex_id(page) or not _fraction(y):
-            self._warn_malformed(path, "bad page or y")
+            warn_malformed(path, "bad page or y")
             return None
         if all(p["id"] != page for p in sheet["pages"]):
             return None
@@ -763,73 +592,10 @@ class Store:
             body = {"page": page, "y": y, "updated": _now()}
             _atomic_write(self.sheets / sheet_id / "position.json", _dump(body))
 
-    @staticmethod
-    def _audio_name(folder: Path, item_id: str, kind: str = "audio") -> str | None:
-        """The item's file name (audio-<itemId>.mp3 or .m4a, or sound-) if it is on disk."""
-        for ext in AUDIO_EXTS:
-            name = f"{kind}-{item_id}.{ext}"
-            if regular(folder / name):
-                return name
-        return None
-
-    def _load_audio(self, sheet: Sheet) -> list[AudioItem]:
-        """The sheet's audio.json; an item without its file on disk is dropped (agent ADR 0027)."""
-        folder = self.sheets / sheet["id"]
-
-        def with_file(raw: object, pages: set[str]) -> AudioItem | None:
-            spot = _valid_audio_item(raw, pages)
-            name = self._audio_name(folder, spot["id"]) if spot else None
-            return None if spot is None or name is None else {**spot, "file": name}
-
-        return self._load_placed(sheet, "audio.json", with_file)
-
-    def _load_recorders(self, sheet: Sheet) -> list[RecorderSpot]:
-        """The sheet's recorders.json; lang is `de` or `en`, default `de` (spec #113). A
-        dropped recorder's recording and transcript stay on disk."""
-
-        def with_lang(raw: object, pages: set[str]) -> RecorderSpot | None:
-            spot = _valid_audio_item(raw, pages)
-            lang = raw.get("lang", RECORDER_DEFAULT_LANG) if isinstance(raw, dict) else None
-            if spot is None or lang not in ("de", "en"):
-                return None
-            return {**spot, "lang": "en" if lang == "en" else "de"}  # narrows to the Literal
-
-        return self._load_placed(sheet, "recorders.json", with_lang)
-
-    def _cameras(self, sheet: Sheet) -> list[Camera]:
-        """The sheet's placed cameras, each with its listed photos in upload order."""
-        photos = self._photos(sheet["id"])
-        return [
-            {**spot, "photos": [p for cam, p in photos if cam == spot["id"]]}
-            for spot in self._load_camera_spots(sheet)
-        ]
-
-    def _load_camera_spots(self, sheet: Sheet) -> list[AudioSpot]:
-        """The sheet's cameras.json placements, without photos."""
-        return self._load_placed(sheet, "cameras.json", _valid_audio_item)
-
-    def _load_hints(self, sheet: Sheet) -> list[Hint]:
-        """The sheet's hints.json (spec #200)."""
-        return self._load_placed(sheet, "hints.json", _valid_hint, HINTS_MAX_PER_PAGE)
-
-    def _load_sounds(self, sheet: Sheet) -> list[Sound]:
-        """Every valid item of the sheet's sounds.json, with its clip or still without one; only
-        the replies leave out what cannot play (spec #207, review B2)."""
-        folder = self.sheets / sheet["id"]
-
-        def with_clip(raw: object, pages: set[str]) -> Sound | None:
-            sound = _valid_sound(raw, pages)
-            name = self._audio_name(folder, sound["id"], "sound") if sound else None
-            if sound is None or (name is None and "say" not in sound):
-                return None
-            return sound if name is None else {**sound, "file": name}
-
-        return self._load_placed(sheet, "sounds.json", with_clip, SOUNDS_MAX_PER_PAGE)
-
     def sounds(self, sheet_id: str) -> list[Sound]:
         """Every valid sound of the sheet, those still without a clip too."""
         with self._lock:
-            return self._load_sounds(self._read_sheet(sheet_id))
+            return self._placed(self._read_sheet(sheet_id)).sounds()
 
     def unspoken(self, sheet_id: str) -> list[Sound]:
         """The sheet's sounds that have words but no clip yet, for the voice (spec #207)."""
@@ -841,8 +607,8 @@ class Store:
         folder = self._sheet_dir(sheet_id)
         return [
             s
-            for s in self._load_sounds(self._read_sheet(sheet_id))
-            if not any(os.path.lexists(folder / f"sound-{s['id']}.{ext}") for ext in AUDIO_EXTS)
+            for s in self._placed(self._read_sheet(sheet_id)).sounds()
+            if not any(os.path.lexists(folder / name) for name in clip_names(s["id"]))
         ]
 
     def save_clip(self, sheet_id: str, sound: Sound, clip: bytes) -> bool:
@@ -863,75 +629,12 @@ class Store:
             return True
 
     def _camera(self, sheet_id: str, camera_id: str) -> Camera:
-        """A camera still placed in the sheet's cameras.json, with its photos; the lock is held."""
-        sheet = self._read_sheet(sheet_id)
-        found = next((c for c in self._cameras(sheet) if c["id"] == camera_id), None)
-        if found is None:
-            raise NotFoundError("not found")
-        return found
-
-    def _photo_records(self, sheet_id: str) -> list[Json]:
-        """photos.json's items as written (only the server writes it); malformed means none."""
-        path = self.sheets / sheet_id / "photos.json"
-        try:
-            data = parse_json(read_regular(path))
-        except FileNotFoundError:
-            return []
-        except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
-            return []
-        items = data.get("items") if isinstance(data, dict) else None
-        return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
-
-    def _split_records(
-        self, sheet_id: str, going: Callable[[Json], bool]
-    ) -> tuple[list[Json], list[Json]]:
-        """photos.json's records that go to the trash, and the ones that stay."""
-        records = self._photo_records(sheet_id)
-        return [r for r in records if going(r)], [r for r in records if not going(r)]
-
-    def _photos(self, sheet_id: str) -> list[tuple[str, Photo]]:
-        """(camera id, photo) for each record whose JPEG is on disk as a regular file: a record
-        without its file, or a file without a record, is not listed (spec #164, review S1)."""
-        folder = self.sheets / sheet_id
-        found: list[tuple[str, Photo]] = []
-        for r in self._photo_records(sheet_id):
-            cam, pid, uploaded, w, h = (r.get(k) for k in ("camera", "id", "uploaded", "w", "h"))
-            if not (_hex_id(cam) and _hex_id(pid) and isinstance(uploaded, str)):
-                continue
-            if not (type(w) is int and type(h) is int and w > 0 and h > 0):
-                continue
-            name = photo_name(str(cam), str(pid))
-            if regular(folder / name):
-                found.append(
-                    (str(cam), {"id": str(pid), "file": name, "uploaded": uploaded, "w": w, "h": h})
-                )
-        return found
-
-    def _recorder_view(self, sheet_id: str, spot: RecorderSpot) -> Recorder:
-        """A recorder with its recording's state; a recording without a readable transcript
-        reads as failed (spec #113)."""
-        folder = self.sheets / sheet_id
-        view = cast("Recorder", {**spot, "state": "none"})
-        name = _recording_name(folder, spot["id"])
-        if name is None:
-            return view
-        record = _read_transcript(folder / f"transcript-{spot['id']}.json")
-        if record is None:
-            view["state"] = "failed"
-            view["recording"] = {"file": name, "error": DAMAGED_TRANSCRIPT}
-        else:
-            view["state"], rest = record
-            view["recording"] = cast("Recording", {"file": name, **rest})
-        return view
+        """A camera still placed on the sheet, with its photos; the lock is held."""
+        return self._placed(self._read_sheet(sheet_id)).camera(camera_id)
 
     def _recorder(self, sheet_id: str, recorder_id: str) -> RecorderSpot:
-        """A recorder still placed in the sheet's recorders.json; the lock is held."""
-        sheet = self._read_sheet(sheet_id)
-        found = next((r for r in self._load_recorders(sheet) if r["id"] == recorder_id), None)
-        if found is None:
-            raise NotFoundError("not found")
-        return found
+        """A recorder still placed on the sheet; the lock is held."""
+        return self._placed(self._read_sheet(sheet_id)).recorder(recorder_id)
 
     def save_recording(
         self,
@@ -1006,7 +709,7 @@ class Store:
                         "camera": camera_id,
                         **{k: photo[k] for k in ("id", "uploaded", "w", "h")},
                     }
-                    items = [*self._photo_records(sheet_id), record]
+                    items = [*photo_records(folder), record]
                     _atomic_write(folder / "photos.json", _dump({"items": items}))
             finally:
                 tmp.unlink(missing_ok=True)  # an upload refused part way leaves nothing behind
@@ -1026,10 +729,10 @@ class Store:
             photo = next((p for p in photos if p["id"] == photo_id), None)
             if photo is None:
                 raise NotFoundError("not found")
-            gone, kept = self._split_records(
-                sheet_id, lambda r: r.get("camera") == camera_id and r.get("id") == photo_id
-            )
             folder = self.sheets / sheet_id
+            gone, kept = split_photos(
+                folder, lambda r: r.get("camera") == camera_id and r.get("id") == photo_id
+            )
             dest = self.trash / f"{_trash_stamp()}-{sheet_id}-photo-{photo_id}"
             dest.mkdir()
             _atomic_write(dest / "photo.json", _dump(gone[0]))
@@ -1050,8 +753,8 @@ class Store:
         except StoreError:  # the sheet, page, recorder or the whole space has gone
             return None
         folder = self.sheets / sheet_id
-        name = _recording_name(folder, recorder_id)
-        found = _read_transcript(folder / f"transcript-{recorder_id}.json")
+        name = recording_name(folder, recorder_id)
+        found = read_transcript(folder / f"transcript-{recorder_id}.json")
         if name is None or found is None:
             return None
         state, rest = found
@@ -1093,53 +796,13 @@ class Store:
     def _trash_recording(self, sheet_id: str, recorder_id: str) -> None:
         """Move a recorder's recording and transcript to the trash; the lock is held."""
         folder = self.sheets / sheet_id
-        found = [n for n in _recording_files(recorder_id) if os.path.lexists(folder / n)]
+        found = [n for n in recording_files(recorder_id) if os.path.lexists(folder / n)]
         if not found:
             return
         dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{recorder_id}-recording"
         dest.mkdir()
         for name in found:  # a link moves as itself, never followed
             (folder / name).replace(dest / name)
-
-    def _load_placed[T: Placed](
-        self,
-        sheet: Sheet,
-        name: str,
-        check: Callable[[object, set[str]], T | None],
-        cap: int = PLACED_MAX_PER_PAGE,
-    ) -> list[T]:
-        """Items placed on pages (audio.json, recorders.json and the like), each kept
-        as `check` returns it for the raw item and the sheet's page ids, or dropped alone on None
-        or a duplicate id (the first item with an id wins, valid or not); at most `cap` per page,
-        file order kept. A malformed file means no items (logged)."""
-        path = self.sheets / sheet["id"] / name
-        try:
-            data = parse_json(read_regular(path))
-        except FileNotFoundError:
-            return []
-        except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
-            return []
-        items = data.get("items") if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            self._warn_malformed(path, "no items list")
-            return []
-        known = {page["id"] for page in sheet["pages"]}
-        kept: list[T] = []
-        seen: set[str] = set()
-        per_page: dict[str, int] = {}
-        for raw in items:
-            raw_id = raw.get("id") if isinstance(raw, dict) else None
-            if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
-                if raw_id in seen:
-                    continue
-                seen.add(raw_id)
-            item = check(raw, known)
-            if item is None or per_page.get(item["page"], 0) >= cap:
-                continue
-            per_page[item["page"]] = per_page.get(item["page"], 0) + 1
-            kept.append(item)
-        return kept
 
     def _known_folders(self) -> set[str]:
         """Folder ids that exist. A damaged folders.json (logged) must not fail a sheet request."""
@@ -1190,11 +853,11 @@ class Store:
         except FileNotFoundError:
             return {}
         except (OSError, InvalidError) as exc:
-            self._warn_malformed(path, str(exc))
+            warn_malformed(path, str(exc))
             return {}
         pages = data.get("pages") if isinstance(data, dict) else None
         if not isinstance(pages, dict):
-            self._warn_malformed(path, "no pages object")
+            warn_malformed(path, "no pages object")
             return {}
         known = {page["id"] for page in sheet["pages"]}
         marks: dict[str, list[Json]] = {}
@@ -1204,16 +867,6 @@ class Store:
                 if kept:
                     marks[page_id] = kept
         return marks
-
-    def _warn_malformed(self, path: Path, why: str) -> None:
-        """Log a malformed marks or audio file once per version; the live push rereads it."""
-        try:
-            mtime = os.lstat(path).st_mtime_ns
-        except OSError:
-            mtime = -1
-        if self._bad_marks.get(path) != mtime:
-            self._bad_marks[path] = mtime
-            log.warning("ignoring malformed marks %s: %s", path, why)
 
     # -- sheets -------------------------------------------------------------
 
@@ -1610,8 +1263,8 @@ class Store:
         }
 
     def public_view(self, sheet_id: str) -> Json:
-        """A public sheet as a member sees it: pages, backgrounds, audio, hints and sounds,
-        nothing written."""
+        """A public sheet as a member sees it: pages, backgrounds and what the sheet maker placed
+        on them, nothing written."""
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             return {
@@ -1624,11 +1277,7 @@ class Store:
                 "public": True,
                 "readOnly": True,
                 "marks": {},
-                "audio": self._load_audio(sheet),
-                "recorders": self._load_recorders(sheet),  # placements only, never a recording
-                "cameras": self._load_camera_spots(sheet),  # placements only, never a photo
-                "hints": self._load_hints(sheet),
-                "sounds": _playable(self._load_sounds(sheet)),
+                **self._placed(sheet).public_view(),
                 "position": None,
             }
 
@@ -1636,36 +1285,26 @@ class Store:
         self, sheet_id: str, target: "Store", folder: str | None = None, notebook: object = None
     ) -> SheetView:
         """Copy a public sheet into another space as a snapshot: new sheet and page ids,
-        backgrounds, audio items and files, sounds with the clips there are, recorders.json,
-        cameras.json, hints.json and instructions.md with page ids mapped, and the sheet's Ask
-        AI guide as guide.md; nothing written on it (ink, marks, requests, session, position,
-        recordings, transcripts, photos) and no source file. Only the reading of sheet.json, the
-        placement files, instructions.md and the guide holds this store's lock: the files are
-        copied after it, so a copy never stalls the admin's saves; a file gone meanwhile (the
-        page was replaced or deleted) fails the copy with OSError. Without a folder the copy
-        lands at the top of `notebook` in the target (None: its open notebook)."""
+        backgrounds, the placed items with their clips and instructions.md, page ids mapped, and
+        the sheet's Ask AI guide as guide.md; nothing written on it (ink, marks, requests,
+        session, position, recordings, transcripts, photos) and no source file. Only the reading
+        of sheet.json, the placed items, instructions.md and the guide holds this store's lock:
+        the files are copied after it, so a copy never stalls the admin's saves; a file gone
+        meanwhile (the page was replaced or deleted) fails the copy with OSError. Without a
+        folder the copy lands at the top of `notebook` in the target (None: its open notebook)."""
         landing = target.landing(notebook) if folder is None else None
         with self._lock:
             sheet = self._public_sheet(sheet_id)
             origin = self.sheets / sheet_id
             ids = {p["id"]: _new_id() for p in sheet["pages"]}
-            items = self._load_audio(sheet)
-            sounds = self._load_sounds(sheet)
-            # placements only: recordings, transcripts and photos are the writer's own
-            placed: dict[str, Sequence[Placed]] = {
-                "recorders.json": self._load_recorders(sheet),
-                "cameras.json": self._load_camera_spots(sheet),
-                "hints.json": self._load_hints(sheet),
-                "sounds.json": sounds,
-            }
+            placed = self._placed(sheet).copied(ids)
             answers = origin / "instructions.md"
             try:
                 text: str | None = read_regular(answers).decode("utf-8")
             except (FileNotFoundError, NotRegularError):  # a link or FIFO is never carried over
                 text = None
             guide = self._sheet_guide(sheet_id).encode("utf-8")  # a snapshot (ticket #188)
-        clips = [item["file"] for item in items] + [s["file"] for s in sounds if "file" in s]
-        files: list[tuple[str, str]] = [(name, name) for name in clips]
+        files = [(name, name) for name in placed.files]
         pages: list[Page] = []
         for page in sheet["pages"]:
             new_page, background = ids[page["id"]], page["background"]
@@ -1684,19 +1323,8 @@ class Store:
                     with open_regular(origin / source) as src, (building / name).open("xb") as dst:
                         shutil.copyfileobj(src, dst)
                 _write_copy_texts(building, text, guide, ids)
-                spots = [
-                    {k: v for k, v in item.items() if k != "file"} | {"page": ids[item["page"]]}
-                    for item in items
-                ]
-                if spots:
-                    _atomic_write(building / "audio.json", _dump({"items": spots}))
-                for name, rows in placed.items():
-                    mapped = [
-                        {k: v for k, v in row.items() if k != "file"} | {"page": ids[row["page"]]}
-                        for row in rows
-                    ]
-                    if mapped:
-                        _atomic_write(building / name, _dump({"items": mapped}))
+                for name, rows in placed.lists.items():
+                    _atomic_write(building / name, _dump({"items": rows}))
                 now = _now()
                 copy: Sheet = {
                     "id": new_id,
@@ -1766,9 +1394,9 @@ class Store:
             return True
 
     def public_file(self, sheet_id: str, filename: str) -> Path:
-        """A public sheet's background, audio file or sound clip; a recording or a photo is
-        only ever its owner's."""
-        if RECORDING_RE.fullmatch(filename) or PHOTO_RE.fullmatch(filename):
+        """A public sheet's background or a file of the sheet maker's; the writer's own files are
+        only ever the owner's."""
+        if whose(filename) == "writer":
             raise NotFoundError("not found")
         with self._lock:
             sheet = self._public_sheet(sheet_id)
@@ -2219,28 +1847,17 @@ class Store:
         dest.mkdir()
         marks = self._load_marks(sheet).get(page_id, [])
         page_json = {"sheetId": sheet_id, "index": index, "page": page, "marks": marks}
-        cameras = {c["id"] for c in self._cameras(sheet) if c["page"] == page_id}
-        photos, kept = self._split_records(sheet_id, lambda r: r.get("camera") in cameras)
-        if photos:
-            page_json["photos"] = photos
-        _atomic_write(dest / "page.json", _dump(page_json))
+        placed = self._placed(sheet).leaving(page_id)  # asked while the page is still listed
+        _atomic_write(dest / "page.json", _dump(page_json | placed.record))
         names = [f"{page_id}.ink.json", f"{page_id}.png"]
         if isinstance(page["background"], str) and BG_RE.fullmatch(page["background"]):
             names.append(page["background"])
-        names.extend(i["file"] for i in self._load_audio(sheet) if i["page"] == page_id)
-        for sound in self._load_sounds(sheet):
-            if sound["page"] == page_id:
-                names.extend(f"sound-{sound['id']}.{ext}" for ext in AUDIO_EXTS)
-        for spot in self._load_recorders(sheet):
-            if spot["page"] == page_id:
-                names.extend(_recording_files(spot["id"]))
-        for camera in cameras:
-            names.extend(p.name for p in folder.glob(f"photo-{camera}-*.jpg"))
+        names.extend(placed.files)
         for name in names:
             if os.path.lexists(folder / name):  # a link moves as itself, never followed
                 (folder / name).replace(dest / name)
-        if photos:
-            _atomic_write(folder / "photos.json", _dump({"items": kept}))
+        for name, rest in placed.lists.items():
+            _atomic_write(folder / name, _dump(rest))
         del sheet["pages"][index]
         sheet["updated"] = _now()
         self._write_sheet(sheet)
@@ -2293,7 +1910,7 @@ class Store:
     def _plan_hints(self, sheet: Sheet, ops: list[Json]) -> list[Hint] | None:
         """The sheet's hints as the ops leave them, None when no op changes them (spec #200); a
         breach fails the file. The hints of a page this file adds carry its stand-in id."""
-        shown = self._load_hints(sheet)
+        shown = self._placed(sheet).hints()
         changed = False
         for n, op in enumerate(ops):
             kind, page = op["op"], op.get("page", _new_page(n))
@@ -2319,7 +1936,7 @@ class Store:
 
     def _plan_sounds(self, sheet: Sheet, ops: list[Json]) -> list[Sound] | None:
         """The sheet's sounds as the ops leave them, by the rules of _plan_hints (spec #207)."""
-        shown = self._load_sounds(sheet)
+        shown = self._placed(sheet).sounds()
         changed = False
         for n, op in enumerate(ops):
             kind, page = op["op"], op.get("page", _new_page(n))
@@ -2343,10 +1960,10 @@ class Store:
         """Replace sounds.json, then move the clips no sound uses any more beside the old file in
         the trash; the clips of a page that is gone went with it. The lock is held."""
         kept = {s["id"] for s in sounds}
-        dropped = [s["id"] for s in self._load_sounds(sheet) if s["id"] not in kept]
+        dropped = [s["id"] for s in self._placed(sheet).sounds() if s["id"] not in kept]
         dest = self._replace_placed(sheet, "sounds", sounds)
         folder = self._sheet_dir(sheet["id"])
-        for name in (f"sound-{ident}.{ext}" for ident in dropped for ext in AUDIO_EXTS):
+        for name in (name for ident in dropped for name in clip_names(ident)):
             if os.path.lexists(folder / name):  # a link moves as itself, never followed
                 (folder / name).replace(dest / name)
 
@@ -2363,11 +1980,7 @@ class Store:
             else:  # it never held an item: it moves as itself, never followed (agent ADR 0038)
                 path.replace(dest / path.name)
         pages = {p["id"] for p in sheet["pages"]}
-        rows = [
-            {k: v for k, v in item.items() if k != "file"}
-            for item in items
-            if item["page"] in pages
-        ]
+        rows = [stored(item) for item in items if item["page"] in pages]
         _atomic_write(path, _dump({"items": rows}))
         return dest
 
@@ -2461,7 +2074,7 @@ class Store:
                         )
                     else:
                         if cameras is None:
-                            cameras = self._cameras(sheet)
+                            cameras = self._placed(sheet).cameras()
                         whole[base] = (self._photo_picture(sheet, cameras, source), True)
                 picture, marked = whole[base]
                 crop = item["crop"]
@@ -2676,53 +2289,21 @@ class Store:
             raise CorruptError("late-ops.json is damaged")
         _atomic_write(path, _dump([*late, op]))
 
-    def background_path(self, sheet_id: str, filename: str) -> Path:
-        _check_id(sheet_id)
-        path = self.sheets / sheet_id / filename
-        if not BG_RE.fullmatch(filename) or not regular(path):
-            raise NotFoundError("not found")
-        return path
-
     def media_path(self, sheet_id: str, filename: str) -> Path:
-        """A sheet's background, audio file, sound clip or recording, by its name."""
-        if filename.startswith("recording-"):
-            return self.recording_path(sheet_id, filename)
-        if filename.startswith("photo-"):
-            return self.photo_path(sheet_id, filename)
-        if filename.startswith(("audio-", "sound-")):
-            return self.audio_path(sheet_id, filename)
-        return self.background_path(sheet_id, filename)
-
-    def audio_path(self, sheet_id: str, filename: str) -> Path:
+        """A sheet's background or a file of a placed item, by its name; always a regular file
+        (agent ADR 0038). The writer's own file only while its item is placed and it is current;
+        a clip needs neither the lock nor a readable sheet.json."""
         _check_id(sheet_id)
         path = self.sheets / sheet_id / filename
-        known = AUDIO_RE.fullmatch(filename) or SOUND_RE.fullmatch(filename)
-        if not known or not regular(path):
+        if whose(filename) == "writer":
+            with self._lock:
+                found = self._placed(self._read_sheet(sheet_id)).serves(filename)
+        else:
+            known = BG_RE.fullmatch(filename) or whose(filename) == "maker"
+            found = bool(known) and regular(path)
+        if not found:
             raise NotFoundError("not found")
         return path
-
-    def recording_path(self, sheet_id: str, filename: str) -> Path:
-        """A placed recorder's current recording, a regular file (agent ADR 0038)."""
-        match = RECORDING_RE.fullmatch(filename)
-        if match is None:
-            raise NotFoundError("not found")
-        with self._lock:
-            self._recorder(sheet_id, match[1])
-        folder = self.sheets / sheet_id
-        if _recording_name(folder, match[1]) != filename:
-            raise NotFoundError("not found")
-        return folder / filename
-
-    def photo_path(self, sheet_id: str, filename: str) -> Path:
-        """A photo listed for a camera still placed (photos.json and cameras.json)."""
-        match = PHOTO_RE.fullmatch(filename)
-        if match is None:
-            raise NotFoundError("not found")
-        with self._lock:
-            camera = self._camera(sheet_id, match[1])
-        if filename not in {p["file"] for p in camera["photos"]}:
-            raise NotFoundError("not found")
-        return self.sheets / sheet_id / filename
 
     # -- inbox import -------------------------------------------------------
 
@@ -3509,7 +3090,7 @@ def _layout_item(item: object) -> Json:
 
 
 def _hint_text(value: object) -> str:
-    if not isinstance(value, str) or not _valid_hint_text(value):
+    if not isinstance(value, str) or not valid_hint_text(value):
         raise _fail(
             f"a hint's text must be 1 to {HINT_TEXT_MAX} characters with at most"
             f" {HINT_BREAKS_MAX} line breaks and no other control characters"
@@ -3602,7 +3183,7 @@ def _set_hints_op(op: Json) -> Json:
         boxes = hint.get("boxes")
         if not isinstance(boxes, list) or not 1 <= len(boxes) <= HINT_BOXES_MAX:
             raise _fail(f"a hint needs 1 to {HINT_BOXES_MAX} boxes")
-        if not all(map(_valid_box, boxes)):
+        if not all(map(valid_box, boxes)):
             raise _fail(
                 "a hint's box must be [x, y, w, h] inside the page,"
                 f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
@@ -3620,7 +3201,7 @@ def _sound_side(sound: Json) -> str:
 
 def _spoken(sound: Json, say: object) -> Json:
     """What a new sound says, in which language and on which side its speaker stands."""
-    if not isinstance(say, str) or not _valid_say(say):
+    if not isinstance(say, str) or not valid_say(say):
         raise _fail(
             f"a sound's say must be 1 to {SOUND_SAY_MAX} characters on one line, with a letter or"
             " digit and no control or unassigned characters"
@@ -3675,7 +3256,7 @@ def _sound_entry(sound: object) -> Json:
     if not isinstance(sound, dict):
         raise _fail("a sound must be an object")
     keeps = "id" in sound
-    if ("box" in sound or not keeps) and not _valid_box(sound.get("box")):
+    if ("box" in sound or not keeps) and not valid_box(sound.get("box")):
         raise _fail(
             "a sound's box must be [x, y, w, h] inside the page,"
             f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
@@ -3937,11 +3518,6 @@ def sniff_recording(head: bytes) -> str | None:
     return None
 
 
-def photo_name(camera_id: str, photo_id: str) -> str:
-    """A photo's file in the sheet folder; PHOTO_RE matches exactly these."""
-    return f"photo-{camera_id}-{photo_id}.jpg"
-
-
 def sniff_photo(head: bytes) -> str | None:
     """The picture type the first bytes show: jpeg, png or webp (review B3)."""
     if head[:3] == b"\xff\xd8\xff":
@@ -4011,54 +3587,8 @@ def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
     return pic.size
 
 
-def _recording_files(recorder_id: str) -> list[str]:
-    """Every file a recorder's recording may leave in the sheet folder."""
-    return [
-        *(f"recording-{recorder_id}.{ext}" for ext in RECORDING_EXTS),
-        f"transcript-{recorder_id}.json",
-    ]
-
-
-def _recording_name(folder: Path, recorder_id: str) -> str | None:
-    """The recorder's recording on disk, a regular file; m4a wins, then webm, then ogg."""
-    for ext in RECORDING_EXTS:
-        if regular(folder / f"recording-{recorder_id}.{ext}"):
-            return f"recording-{recorder_id}.{ext}"
-    return None
-
-
-def _read_transcript(path: Path) -> tuple[RecorderState, dict[str, Any]] | None:
-    """A transcript record's state and its fields, or None when missing or damaged."""
-    try:
-        record = parse_json(read_regular(path))
-    except (OSError, InvalidError):
-        return None
-    if not isinstance(record, dict):
-        return None
-    state, lang, recorded = record.get("state"), record.get("lang"), record.get("recorded")
-    if state not in TRANSCRIPT_STATES or lang not in ("de", "en") or not isinstance(recorded, str):
-        return None
-    rest: dict[str, Any] = {"lang": lang, "recorded": recorded}
-    for key, kinds in (("seconds", (int, float)), ("text", str), ("error", str)):
-        value = record.get(key)
-        if value is not None:
-            if not isinstance(value, kinds) or isinstance(value, bool):
-                return None
-            rest[key] = value
-    return cast("RecorderState", state), rest
-
-
 def _trash_stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-
-
-def _is_number(value: object) -> bool:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def _valid_page(page: object) -> bool:
@@ -4108,117 +3638,6 @@ def _valid_points(points: object, width: int) -> TypeGuard[list[list[float]]]:
     )
 
 
-def _has_control(text: str) -> bool:
-    """A control, format, surrogate or line or paragraph separator character: not plain text."""
-    return any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
-
-
-def _in_page(v: object, top: int) -> TypeGuard[float]:
-    return isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= top
-
-
-def _valid_audio_item(item: object, pages: set[str]) -> AudioSpot | None:
-    """One audio.json item without its file, or None when any field is wrong (agent ADR 0027)."""
-    if not isinstance(item, dict):
-        return None
-    item_id, page, x, y, label = (item.get(k) for k in ("id", "page", "x", "y", "label"))
-    if not (
-        isinstance(item_id, str)
-        and ID_RE.fullmatch(item_id)
-        and isinstance(page, str)
-        and page in pages
-    ):
-        return None
-    if not (_in_page(x, PAGE_W) and _in_page(y, PAGE_H)):
-        return None
-    if label is not None and not (
-        isinstance(label, str) and 1 <= len(label) <= AUDIO_LABEL_MAX and not _has_control(label)
-    ):
-        return None
-    spot: AudioSpot = {"id": item_id, "page": page, "x": x, "y": y, "label": label}
-    return spot
-
-
-def _valid_hint(item: object, pages: set[str]) -> Hint | None:
-    """One hints.json item, its text trimmed, or None when any field is wrong (spec #200)."""
-    if not isinstance(item, dict):
-        return None
-    item_id, page, boxes, text = (item.get(k) for k in ("id", "page", "boxes", "text"))
-    if not (_hex_id(item_id) and isinstance(page, str) and page in pages):
-        return None
-    if not (isinstance(boxes, list) and 1 <= len(boxes) <= HINT_BOXES_MAX):
-        return None
-    if not (all(map(_valid_box, boxes)) and isinstance(text, str) and _valid_hint_text(text)):
-        return None
-    return {"id": item_id, "page": page, "boxes": boxes, "text": text.strip()}
-
-
-def _valid_sound(item: object, pages: set[str]) -> Sound | None:
-    """One sounds.json item without its clip, its words trimmed, or None when any field is wrong
-    (spec #207)."""
-    if not isinstance(item, dict):
-        return None
-    item_id, page, box, say = (item.get(k) for k in ("id", "page", "box", "say"))
-    lang, side = item.get("lang", "de"), item.get("side", "right")
-    if not (_hex_id(item_id) and isinstance(page, str) and page in pages and _valid_box(box)):
-        return None
-    if lang not in ("de", "en") or side not in ("left", "right"):
-        return None
-    sound: Sound = {"id": item_id, "page": page, "box": box, "lang": lang, "side": side}
-    if say is not None:
-        if not (isinstance(say, str) and _valid_say(say)):
-            return None
-        sound["say"] = say.strip()
-    return sound
-
-
-def _valid_say(say: str) -> bool:
-    """1 to 300 characters once trimmed, on one line, with a letter or digit to speak, and no
-    control or format character but the joiners. Code points that are no character (Cn) are out
-    too: the voice's request is XML, which forbids some, and the service's answer to a broken
-    one could count as an outage and pause the voice for everyone."""
-    say = say.strip()
-    plain = re.sub("[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", say)
-    if any(unicodedata.category(c) == "Cn" for c in plain):
-        return False
-    return len(say) <= SOUND_SAY_MAX and any(map(str.isalnum, plain)) and not _has_control(plain)
-
-
-def _playable(sounds: list[Sound]) -> list[SoundView]:
-    """The sounds with a clip, as replies carry them."""
-    return [
-        {"id": s["id"], "page": s["page"], "box": s["box"], "side": s["side"], "file": s["file"]}
-        for s in sounds
-        if "file" in s
-    ]
-
-
-def _valid_box(box: object) -> TypeGuard[list[float]]:
-    """[x, y, w, h] in page units, inside the page and at least 8 by 8."""
-    if not (isinstance(box, list) and len(box) == 4 and all(map(_is_number, box))):
-        return False
-    x, y, w, h = box
-    inside = x >= 0 and y >= 0 and x + w <= PAGE_W and y + h <= PAGE_H
-    return bool(inside and min(w, h) >= HINT_BOX_MIN)
-
-
-def _valid_hint_text(text: str) -> bool:
-    """1 to 300 characters once trimmed, at most 6 line breaks, and no control or format character
-    but the line break and the joiners, which Bengali spelling needs."""
-    text = text.strip()
-    plain = re.sub("[\n\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]", "", text)
-    return (
-        len(text) <= HINT_TEXT_MAX
-        and plain.strip() != ""  # joiners alone show nothing
-        and text.count("\n") <= HINT_BREAKS_MAX
-        and not _has_control(plain)
-    )
-
-
-# The room a recorder or camera panel takes, in page units right of and below its x, y, at the
-# iPad's narrowest page (docs/page-app.md); the page app keeps each panel inside the page.
-RECORDER_FOOTPRINT = (560.0, 340.0)
-CAMERA_FOOTPRINT = (560.0, 220.0)
 PANEL_GAP = 12.0  # between a panel and the marks moved off it
 MARK_SIZE_DEFAULT, MARK_WIDTH_DEFAULT = 32.0, 4.0  # what the page app draws when a mark omits them
 
@@ -4400,10 +3819,6 @@ def _apply(ink: Ink, op: Json) -> bool:
         raise InvalidError("page is full: erase some ink or start a new page")
     ink["strokes"].append(stroke)  # a restored stroke is drawn last, on every device too
     return True
-
-
-def _hex_id(value: object) -> TypeGuard[str]:
-    return isinstance(value, str) and bool(ID_RE.fullmatch(value))
 
 
 def _fraction(value: object) -> bool:

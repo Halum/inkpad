@@ -31,20 +31,22 @@ from zoneinfo import ZoneInfo
 
 from inkpad import speak, transcribe
 from inkpad.agent import Agent, LimitError
-from inkpad.store import (
-    MB,
-    UPDATE_SCAN_SECONDS,
+from inkpad.base import (
     CorruptError,
     InvalidError,
     Json,
-    Limits,
     NotFoundError,
     NotRegularError,
-    Photo,
     QuotaError,
-    Store,
     StoreError,
     UnauthorizedError,
+)
+from inkpad.placed import Photo
+from inkpad.store import (
+    MB,
+    UPDATE_SCAN_SECONDS,
+    Limits,
+    Store,
     _atomic_write,
     _dump,
     _new_id,

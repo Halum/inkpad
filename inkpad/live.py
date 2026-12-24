@@ -15,19 +15,18 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 from websockets.sync.server import Server, ServerConnection, serve
 
-from inkpad.members import Members, Spaces
-from inkpad.server import host_allowed, origin_ok, session_token
-from inkpad.store import (
+from inkpad.base import (
     ID_RE,
     InvalidError,
     Json,
     NotFoundError,
     QuotaError,
-    Store,
     StoreError,
-    parse_draw,
     parse_json,
 )
+from inkpad.members import Members, Spaces
+from inkpad.server import host_allowed, origin_ok, session_token
+from inkpad.store import Store, parse_draw
 
 log = logging.getLogger("inkpad")
 
