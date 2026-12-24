@@ -1,0 +1,44 @@
+name: simulator trial
+on:
+  push:
+    branches: [feature/sim-ci-trial]
+permissions:
+  contents: read
+jobs:
+  ipad:
+    name: ipad ${{ matrix.ios }}
+    runs-on: xcode-27
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ios: "27-0", xcode: "27.1" }
+          - { ios: "27-2", xcode: "27.2" }
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - run: |
+          python -m venv .venv
+          .venv/bin/pip install websockets==17.4 Pillow==13.0.0
+      - name: Build
+        run: xcodebuild build-for-testing -project ios/InkPad.xcodeproj -scheme InkPadUITests -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO | tail -30
+      - name: Boot
+        run: |
+          id=$(xcrun simctl create "iPad Pro 11-inch (M1)" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation com.apple.CoreSimulator.SimRuntime.iOS-${{ matrix.ios }})
+          time xcrun simctl bootstatus "$id" -b
+          for i in 1 2 3 4 5 6; do sysctl -n vm.loadavg; sleep 20; done
+      - name: Simulator suite
+        run: |
+          (while sleep 60; do sysctl -n vm.loadavg; done) &
+          ios/sim-test.sh -resultBundlePath "$RUNNER_TEMP/r.xcresult"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ matrix.ios }}
+          path: ${{ runner.temp }}/r.xcresult
+          if-no-files-found: ignore
