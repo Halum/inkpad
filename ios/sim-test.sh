@@ -30,4 +30,11 @@ printf '{"items":[{"id":"b00000000001","page":"%s","x":300,"y":700,"label":"Frag
 mv "$SPACE/sheets/$ID/.tmp-recorders.json" "$SPACE/sheets/$ID/recorders.json"
 export TEST_RUNNER_INKPAD_SERVER="http://127.0.0.1:$PORT" TEST_RUNNER_INKPAD_AUDIO_SHEET="$ID" TEST_RUNNER_INKPAD_DATA="$DATA" TEST_RUNNER_INKPAD_KEY="$KEY" TEST_RUNNER_INKPAD_SPACE="$SPACE"
 xcodebuild test -project ios/InkPad.xcodeproj -scheme InkPadUITests -sdk iphonesimulator \
-  -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO "$@"
+  -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath ios/build -resultBundlePath "$DATA/result.xcresult" \
+  CODE_SIGNING_ALLOWED=NO "$@"
+# xcodebuild calls a run with no tests, or with skipped ones, a success
+xcrun xcresulttool get test-results summary --path "$DATA/result.xcresult" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print("sim-test:", s["passedTests"], "passed,", s["skippedTests"], "skipped,", s["failedTests"], "failed")
+sys.exit("sim-test: FAILED, no test ran or some were skipped" if not s["passedTests"] or s["skippedTests"] else 0)'
