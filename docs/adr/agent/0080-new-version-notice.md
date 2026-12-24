@@ -12,9 +12,13 @@ A device that keeps the app open runs the old code until it is reloaded. The pag
 
 **Reload loads new code** because `index.html` is sent with `no-cache` and a new hash is a new address, which no browser or proxy cache holds yet.
 
-**In the bar, not over the page.** On an iPad in portrait the page fills the width, so a floating note like the other two would cover paper. The title gives the notice its room; no control moves.
+**In the bar, not over the page.** On an iPad in portrait the page fills the width, so a floating note like the other two would cover paper. The title gives the notice its room, so on a tablet no other control moves. A phone's bar has no room to give: there controls may shift, a folder's bar may take one more row, and a sheet's page still stays where it is.
 
-**Reload asks about an unsent recording itself**, with the question for leaving a sheet, because the iPad shell shows no `beforeunload` question. The set of unsent recordings is then emptied, so browsers that do show one do not ask twice.
+**Reload asks the server first.** An installed web app has no way back from the browser's error page, so without a good answer nothing is touched, the leave warnings included, and a short note says so (LEAD's ruling on the review of #221).
+
+**Reload asks the leave question itself**, because the iPad shell shows no `beforeunload` question. What was unsent is then forgotten, so browsers that do show one do not ask twice. It also asks when ink could not be stored on the device and lives in memory only: the button invites a reload that would lose it.
+
+**A photo still uploading asks too**, on every reload and on leaving the sheet, not only at this button (LEAD's ruling on #221). The issue took that warning for granted, but only unsent recordings had one, and a button that invites a reload makes the loss likelier.
 
 ## Considered options
 

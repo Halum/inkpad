@@ -131,7 +131,9 @@ button.size, button.pen { width: var(--touch); height: var(--touch); padding: 0;
 #new-version:empty { position: absolute; padding: 0; } /* stays in the bar, taking no room, so the live region is heard */
 #new-version button { padding: 0 var(--s2); border-color: transparent; background: none; }
 #new-version button:first-of-type { color: var(--accent); }
-@media (max-width: 560px) {
+/* The list's title is the notebook button: it never goes. */
+#bar h1:has(button.notebook):has(+ #new-version:not(:empty)) { min-width: var(--touch); }
+@media (max-width: 743px) {
   #new-version { gap: 0; padding: 0; }
   #new-version button { padding: 0 var(--s1); }
   #new-version span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

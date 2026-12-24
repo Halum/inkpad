@@ -10,6 +10,8 @@ from playwright.sync_api import Browser, Locator, Page, Route, expect
 import tests.conftest
 from tests.conftest import App
 from tests.e2e.conftest import AXE, Ink
+from tests.e2e.test_camera_panel import C1, LEAVE_TEXT, _pick, _png
+from tests.e2e.test_camera_panel import _sheet as _camera_sheet
 from tests.e2e.test_offline_queue import OP_KEYS_JS, STROKE_A, Socket, wait_pill
 from tests.e2e.test_recorder_panel import R1, _open, _record, _sheet
 
@@ -153,7 +155,11 @@ def test_the_notice_moves_nothing_and_stays_off_the_page(
         assert min(target["width"], target["height"]) >= 44
 
 
-def test_in_the_list_only_the_title_gives_way(page: Page, app: App, web: Path) -> None:
+@pytest.mark.parametrize("width", [500, 561, 600, 743, 744, 820])
+def test_in_the_list_the_notebook_button_keeps_its_place(
+    page: Page, app: App, web: Path, width: int
+) -> None:
+    page.set_viewport_size({"width": width, "height": 1000})
     page.goto("/")
     expect(page.get_by_role("button", name="New sheet")).to_be_visible()
     title = page.locator("#bar h1")
@@ -161,8 +167,9 @@ def test_in_the_list_only_the_title_gives_way(page: Page, app: App, web: Path) -
     before = page.evaluate(others)
     release(web)
     check(page)
-    expect(notice(page).get_by_text("New version")).to_be_visible()
-    assert page.evaluate(others) == before
+    expect(notice(page).get_by_role("button", name="Reload")).to_be_visible()
+    if width >= 600:  # narrower, the bar scrolls sideways
+        assert page.evaluate(others) == before
     assert (title.bounding_box() or {"width": 0})["width"] >= 44  # still there to tap
 
 
@@ -231,17 +238,113 @@ def test_reload_with_an_unsent_recording_asks_once(
     release(web)
     check(page)
     page.evaluate(
-        "window.ask = window.confirm; window.confirm = () => { window.asked = true; return false; }"
-    )  # Cancel
+        "() => { window.ask = window.confirm;"
+        " window.confirm = () => { window.asked = true; return false; }; }"  # Cancel
+    )
+    assert page.evaluate("window.asked") is None
     notice(page).get_by_role("button", name="Reload").click()
-    assert page.evaluate("window.asked") is True
+    page.wait_for_function("window.asked === true")
     expect(page.locator(".recorder").get_by_role("button", name="Submit")).to_be_visible()
-    page.evaluate("window.confirm = window.ask")
+    page.evaluate("() => { window.confirm = window.ask; }")
     asked: list[str] = []
     page.on("dialog", lambda d: asked.append(d.type))  # the page fixture accepts it
     notice(page).get_by_role("button", name="Reload").click()
     page.wait_for_function("window.newCode === true")
     assert asked == ["confirm"]
+
+
+def test_reload_asks_when_ink_is_only_in_memory(
+    page: Page, app: App, ink: Ink, sock: Socket, web: Path
+) -> None:
+    """Storage full or refused: a reload would lose the stroke."""
+    page.add_init_script(
+        "const set = Storage.prototype.setItem;"
+        "Storage.prototype.setItem = function (k, v) {"
+        "  if (k.startsWith('inkpad:op:')) throw new Error('quota');"
+        "  return set.call(this, k, v);"
+        "};"
+    )
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    wait_pill(ink, "Saved")
+    release(web)
+    check(page)
+    sock.cut()
+    ink.draw(STROKE_A)
+    wait_pill(ink, "Not saved on this device")
+    page.evaluate(
+        "() => { window.asked = [];"
+        " window.confirm = (t) => { window.asked.push(t); return false; }; }"  # Cancel
+    )
+    notice(page).get_by_role("button", name="Reload").click()
+    page.wait_for_function("window.asked.length > 0")
+    asked = page.evaluate("window.asked")
+    assert asked == ["Some ink could not be stored on this device and will be lost. Reload anyway?"]
+    sock.allow = True
+    wait_pill(ink, "Saved")
+    ink.wait_strokes(sheet, 1)
+
+
+@pytest.mark.parametrize("answer", ["offline", "error"])
+def test_reload_without_an_answer_leaves_everything_as_it_is(
+    page: Page, app: App, ink: Ink, web: Path, answer: str
+) -> None:
+    """An installed web app has no way back from the browser's error page."""
+    sheet = _camera_sheet(app, [{"id": C1, "x": 100, "y": 200}])
+    ink.open_sheet(sheet)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    page.route("**/cameras/*/photos", hold)
+    _pick(page, "a.png", _png(200, 100))
+    ink.wait_for(lambda: len(held) == 1)
+    release(web)
+    check(page)
+    asked: list[str] = []
+    page.on("dialog", lambda d: asked.append(d.type))
+    page.evaluate("window.samePage = true")
+
+    def down(route: Route) -> None:
+        if answer == "offline":
+            route.abort()
+        else:
+            route.fulfill(status=502, body="Bad gateway")
+
+    base = f"http://127.0.0.1:{app.port}/"
+    page.route(base, down)
+    notice(page).get_by_role("button", name="Reload").click()
+    expect(page.locator("#notice")).to_have_text("No answer from the server. Try again later.")
+    assert page.evaluate("window.samePage") is True
+    assert asked == []
+    unload = "window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+    assert page.evaluate(unload) is False  # the photo still has its leave warning
+    page.unroute(base)
+    notice(page).get_by_role("button", name="Reload").click()
+    page.wait_for_function("window.newCode === true")
+    assert asked == ["confirm"]
+
+
+def test_reload_with_a_photo_on_its_way_asks_once(
+    page: Page, app: App, ink: Ink, web: Path
+) -> None:
+    ink.open_sheet(_camera_sheet(app, [{"id": C1, "x": 100, "y": 200}]))
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    page.route("**/cameras/*/photos", hold)
+    _pick(page, "a.png", _png(200, 100))
+    ink.wait_for(lambda: len(held) == 1)
+    release(web)
+    check(page)
+    asked: list[tuple[str, str]] = []
+    page.on("dialog", lambda d: asked.append((d.type, d.message)))  # the page fixture accepts it
+    notice(page).get_by_role("button", name="Reload").click()
+    page.wait_for_function("window.newCode === true")
+    assert asked == [("confirm", LEAVE_TEXT)]
 
 
 def test_the_login_page_has_no_notice(browser: Browser, app: App, web: Path) -> None:

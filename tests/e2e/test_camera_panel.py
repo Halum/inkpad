@@ -5,6 +5,7 @@ import io
 import json
 from typing import Any
 
+import pytest
 from PIL import Image
 from playwright.sync_api import Page, Route, expect
 
@@ -14,6 +15,7 @@ from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
 
 C1 = "c00000000001"
 FORMAT_TEXT = "This photo's format can't be read in this browser. Pick a JPEG or PNG."
+LEAVE_TEXT = "A photo is still uploading and may be lost. Leave anyway?"
 FULL_TEXT = "5 photos is the most a camera holds. Delete one to add another."
 
 
@@ -90,6 +92,43 @@ def test_uploading_shows_and_an_error_reply_shows_its_text(page: Page, app: App,
     held[0].fulfill(status=413, json={"error": "Your space is full."})
     expect(note).to_have_text("Not sent: Your space is full.")
     expect(page.locator(".camera .thumb")).to_have_count(0)
+
+
+@pytest.mark.parametrize("ends", ["saved", "refused"])
+def test_leaving_asks_while_a_photo_uploads_and_not_after(
+    page: Page, app: App, ink: Ink, ends: str
+) -> None:
+    sheet = _sheet(app, [{"id": C1, "x": 100, "y": 200}])
+    ink.open_sheet(sheet)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    page.route("**/cameras/*/photos", hold)
+    page.evaluate(
+        "() => { window.asked = [];"
+        " window.confirm = (t) => { window.asked.push(t); return false; }; }"
+    )
+    unload = "window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+    assert page.evaluate(unload) is True  # nothing to lose yet
+    _pick(page, "a.png", _png(200, 100))
+    ink.wait_for(lambda: len(held) == 1)
+    assert page.evaluate(unload) is False  # the browser asks before a reload or close
+    page.evaluate("location.hash = '#/'")
+    page.wait_for_function("window.asked.length === 1")
+    assert page.evaluate("window.asked") == [LEAVE_TEXT]
+    assert page.evaluate("location.hash") == f"#/sheet/{sheet['id']}"  # Cancel stays
+    if ends == "saved":
+        held[0].continue_()
+        expect(page.locator(".camera .thumb")).to_have_count(1, timeout=15000)
+    else:
+        held[0].fulfill(status=413, json={"error": "Your space is full."})
+        expect(page.locator(".camera .note")).to_have_text("Not sent: Your space is full.")
+    assert page.evaluate(unload) is True
+    page.evaluate("location.hash = '#/'")
+    expect(page.get_by_role("button", name="New sheet")).to_be_visible()
+    assert page.evaluate("window.asked.length") == 1
 
 
 def test_axe_finds_no_serious_violations_on_the_camera(page: Page, app: App, ink: Ink) -> None:

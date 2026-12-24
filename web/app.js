@@ -235,10 +235,15 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void checkVersion();
 });
 
-function reloadPage() {
-  if (unsentTakes.size && !confirm(LEAVE_TEXT)) return;
-  unsentTakes.clear(); // asked here, because the iPad shell shows no beforeunload question; so not twice elsewhere
+/** Reload once the server answers: an installed web app has no way back from the browser's error page. */
+async function reloadPage() {
+  const reply = await fetch("/", { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch(() => null);
+  if (!reply?.ok) return notify("No answer from the server. Try again later.");
   closeText(true); // the answer being typed is queued like any ink
+  const lost = [unpersisted.size ? "Some ink could not be stored on this device and will be lost. Reload anyway?" : "", leaveText()];
+  if (lost.some((text) => text && !confirm(text))) return;
+  unsentTakes.clear();
+  unsentPhotos.clear(); // asked here, because the iPad shell shows no beforeunload question; so not twice elsewhere
   location.reload();
 }
 
@@ -1108,6 +1113,14 @@ const LANG_NAMES = { en: "English", de: "German" };
 const LEAVE_TEXT = "A recording has not been sent and will be lost. Leave anyway?";
 /** @type {Set<string>} recorders on the open sheet with a take that has not reached the server (recording, stopped or failed) */
 const unsentTakes = new Set();
+/** @type {Map<File, string>} picked photos whose upload has not ended, with their sheet: another sheet's go on after this one is left */
+const unsentPhotos = new Map();
+/** The question before what is unsent is lost, "" when nothing is. @param {string} [sheet] count only this sheet's photos */
+function leaveText(sheet) {
+  if (unsentTakes.size) return LEAVE_TEXT;
+  const photos = [...unsentPhotos.values()].some((id) => !sheet || id === sheet);
+  return photos ? "A photo is still uploading and may be lost. Leave anyway?" : "";
+}
 
 /** audio/mp4 when the browser can record it (so a laptop's recording replays on the iPad), else the first it can. */
 function recordFormat() {
@@ -1557,6 +1570,7 @@ function buildCamera(s, p, item) {
       }
       if (dropped) return;
       if (reply?.status === 401) {
+        unsentPhotos.clear(); // nothing more can be sent, so no question
         location.reload(); // the login lapsed: the login page
         return;
       }
@@ -1581,7 +1595,8 @@ function buildCamera(s, p, item) {
     input.value = ""; // the same file can be picked again
     for (const file of files) {
       sending++;
-      queue = queue.then(() => send(file)).catch(() => {});
+      unsentPhotos.set(file, p.sheetId);
+      queue = queue.then(() => send(file)).catch(() => {}).finally(() => unsentPhotos.delete(file));
     }
     render();
   });
@@ -4776,7 +4791,8 @@ async function showMembers(token) {
 // ---------------------------------------------------------------------- router
 
 function navigate() {
-  if (current && unsentTakes.size && location.hash !== "#/sheet/" + current.id && !confirm(LEAVE_TEXT)) {
+  const unsent = current && location.hash !== "#/sheet/" + current.id ? leaveText(current.id) : "";
+  if (current && unsent && !confirm(unsent)) {
     history.replaceState(null, "", "#/sheet/" + current.id); // stay: no hashchange, nothing reloads
     return;
   }
@@ -4827,6 +4843,6 @@ migrateV1();
 refreshStatus();
 window.addEventListener("hashchange", navigate);
 window.addEventListener("beforeunload", (e) => {
-  if (unsentTakes.size) e.preventDefault(); // the browser asks before a reload or close loses a recording
+  if (leaveText()) e.preventDefault(); // the browser asks before a reload or close loses a recording or a photo
 });
 navigate();
