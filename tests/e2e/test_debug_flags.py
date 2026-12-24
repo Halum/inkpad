@@ -33,6 +33,18 @@ HIDE_JS = """
   document.dispatchEvent(new Event('visibilitychange'));
 }
 """
+# Counts the uploads that failed in the page: its retry timer starts only then.
+COUNT_FAILED_JS = """
+() => {
+  window.__failed = 0;
+  const real = window.fetch.bind(window);
+  window.fetch = (url, init) => {
+    const reply = real(url, init);
+    if (String(url).includes('debug-log')) reply.catch(() => window.__failed++);
+    return reply;
+  };
+}
+"""
 BEACONS_JS = """
 async () => Promise.all(window.__beacons.map(async (b) => (
   { size: b.size, type: b.type, body: JSON.parse(await b.text()) }
@@ -202,11 +214,14 @@ def test_a_failed_upload_is_retried_twice_and_a_4xx_is_not(page: Page, app: App,
 
     page.route("**/api/debug-log", flaky)
     debug_on(page, app, ink)
+    page.evaluate(COUNT_FAILED_JS)
     page.get_by_role("button", name="Flag", exact=True).click()
     page.clock.run_for(10100)
-    ink.wait_for(lambda: len(calls) == 1, timeout=5)
+    page.wait_for_function("window.__failed === 1")
+    assert len(calls) == 1
     page.clock.run_for(10100)
-    ink.wait_for(lambda: len(calls) == 2, timeout=5)
+    page.wait_for_function("window.__failed === 2")
+    assert len(calls) == 2
     page.clock.run_for(10100)
     wait_files(ink, app, 1)
     assert len(calls) == 3
