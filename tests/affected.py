@@ -3,7 +3,7 @@
 A test is affected when its file changed, or when it names something on the changed lines: a string
 such as a route, a label or an id, the Python function they are in, or the CSS selector. Where that
 finds nothing (or a shared file changed) it says so and adds a smoke set; CI runs the whole suite.
-Agent ADR 0077 has the comparison with a coverage map.
+Agent ADR 0078 has the comparison with a coverage map.
 """
 
 import ast
