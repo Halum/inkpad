@@ -9,9 +9,12 @@ from playwright.sync_api import Page, expect
 
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
-from tests.e2e.test_camera_panel import _pick, _png
+from tests.e2e.test_camera_panel import _photo_paths, _pick, _png, _upload
+from tests.e2e.test_hints import change, set_hints, tap
 from tests.e2e.test_live_marks_and_android_pen import HIDE_JS, SHOW_JS
 from tests.e2e.test_recorder_panel import HELD_REPLY
+from tests.e2e.test_sounds import LOW, WORD
+from tests.e2e.test_sounds import place as place_sounds
 
 A1, R1, C1 = "a00000000001", "b00000000001", "c00000000001"
 
@@ -106,3 +109,93 @@ def test_an_older_reply_undoes_neither_an_upload_nor_a_delete_made_here(
     expect(thumbs).to_have_count(0, timeout=15000)
     _release(page)
     expect(thumbs).to_have_count(0)
+
+
+def test_a_message_wins_over_an_older_reply_for_cameras_and_sounds(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    first = sheet["pages"][0]["id"]
+    _place(app, sheet["id"], "cameras", [{"id": C1, "page": first, "x": 100, "y": 900}])
+    _upload(app, sheet)
+    place_sounds(app, sheet, {"box": WORD}, {"box": LOW})
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    _sleep(page)
+    _wake_with_a_held_reply(page)
+    assert app.client.delete(_photo_paths(app, sheet)[0]).status == 200
+    kept = {"box": WORD, "say": "Hund"}
+    change(app, sheet, {"op": "set_sounds", "page": first, "sounds": [kept]})
+    expect(page.locator(".camera .thumb")).to_have_count(0, timeout=15000)
+    expect(page.locator("button.sound")).to_have_count(1, timeout=15000)
+    _release(page)
+    expect(page.locator(".camera .thumb")).to_have_count(0)
+    expect(page.locator("button.sound")).to_have_count(1)
+
+
+def test_an_older_reply_never_replaces_a_later_one(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    _sleep(page)
+    _wake_with_a_held_reply(page)  # read while there were no sounds
+    _sleep(page)
+    place_sounds(app, sheet, {"box": WORD})
+    _wake(page)
+    expect(page.locator("button.sound")).to_have_count(1, timeout=15000)
+    _release(page)
+    expect(page.locator("button.sound")).to_have_count(1)
+
+
+def test_a_reply_counts_when_the_read_after_it_failed(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    _sleep(page)
+    place_sounds(app, sheet, {"box": WORD})
+    _wake_with_a_held_reply(page)
+    _sleep(page)
+    page.route(f"**/api/sheets/{sheet['id']}", lambda route: route.abort())
+    with page.expect_event("requestfailed"):
+        _wake(page)
+    expect(page.locator("button.sound")).to_have_count(0)
+    _release(page)
+    expect(page.locator("button.sound")).to_have_count(1)
+
+
+# A photo's upload starts only at __send() (a Playwright route loses a Blob body in WebKit).
+HELD_UPLOAD = """() => {
+  const real = window.fetch;
+  window.fetch = async (...args) => {
+    if (String(args[0]).endsWith('/photos')) await new Promise((go) => { window.__send = go; });
+    return real(...args);
+  };
+}"""
+
+
+def test_an_open_viewer_and_hint_and_an_upload_under_way_survive_a_reread(
+    page: Page, app: App, ink: Ink
+) -> None:
+    sheet = app.new_sheet()
+    first = sheet["pages"][0]["id"]
+    _place(app, sheet["id"], "cameras", [{"id": C1, "page": first, "x": 100, "y": 900}])
+    change(app, sheet, set_hints(sheet, (WORD, "the cup")))
+    _upload(app, sheet, 2)
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    tap(page, 300, 415)
+    page.evaluate(HELD_UPLOAD)
+    _pick(page, "a.png", _png(200, 100))
+    page.wait_for_function("() => window.__send")
+    page.get_by_role("button", name="Photo 1 of 2").click()
+    _sleep(page)
+    assert app.client.delete(_photo_paths(app, sheet)[1]).status == 200
+    _wake(page)
+    thumbs = page.locator(".camera .thumb")
+    expect(thumbs).to_have_count(1, timeout=15000)  # the reread is in
+    expect(page.locator(".viewer")).to_be_visible()
+    expect(page.locator(".hint-text")).to_have_count(1)
+    expect(page.locator(".camera .note")).to_have_text("Uploading…")
+    page.evaluate("window.__send()")
+    expect(thumbs).to_have_count(2, timeout=15000)
+    expect(page.locator(".viewer")).to_be_visible()

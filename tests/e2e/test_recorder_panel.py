@@ -371,3 +371,60 @@ def test_an_older_sheet_reply_does_not_bring_transcribing_back(
     page.evaluate("window.__go()")
     page.wait_for_timeout(1000)
     expect(transcript).to_contain_text("bytes")
+
+
+@pytest.mark.parametrize("app", ["hold"], indirect=True)
+def test_a_transcripts_end_wins_over_an_older_reread(
+    page: Page, app: App, ink: Ink, tmp_path: Path
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    assert upload(app.client, sheet["id"], recorder=R1).status == 202
+    ink.open_sheet(sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    page.evaluate(HIDE_JS)
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    page.evaluate(HELD_REPLY)
+    page.evaluate(SHOW_JS)
+    page.wait_for_function("() => window.__go")  # read while it was transcribing
+    (tmp_path / "gate").touch()
+    transcript = page.locator(".recorder .transcript")
+    expect(transcript).to_contain_text("bytes", timeout=15000)
+    page.evaluate("window.__go()")
+    page.wait_for_timeout(500)
+    expect(transcript).to_contain_text("bytes")
+
+
+@pytest.mark.parametrize("take", ["recording", "paused", "stopped"])
+def test_a_take_survives_a_reread_that_changes_its_recorder(
+    page: Page, app: App, ink: Ink, take: str
+) -> None:
+    sheet = _sheet(app, [{"id": R1, "x": 100, "y": 200}])
+    _open(page, ink, sheet)
+    page.wait_for_selector("body[data-live='yes']", state="attached")
+    panel = page.locator(".recorder")
+    panel.get_by_role("button", name="Record").click()
+    expect(panel.locator(".time")).not_to_have_text("0:00", timeout=3000)
+    if take == "paused":
+        panel.get_by_role("button", name="Pause recording").click()
+    if take == "stopped":
+        panel.get_by_role("button", name="Stop recording").click()
+        expect(panel.get_by_role("button", name="Submit")).to_be_visible()
+    page.evaluate(HIDE_JS)
+    page.wait_for_selector("body[data-live='no']", state="attached")
+    assert upload(app.client, sheet["id"], recorder=R1).status == 202  # another device's answer
+    ink.wait_for(lambda: _state(app, sheet) == "done")
+    (theirs,) = app.client.get(f"/api/sheets/{sheet['id']}").json["recorders"]
+    page.evaluate(SHOW_JS)
+    expect(panel.locator(".transcript")).to_contain_text("bytes", timeout=15000)  # the reread is in
+    if take == "paused":
+        panel.get_by_role("button", name="Resume recording").click()
+    if take != "stopped":
+        panel.get_by_role("button", name="Stop recording").click()
+    panel.get_by_role("button", name="Submit").click()
+
+    def sent() -> bool:
+        (mine,) = app.client.get(f"/api/sheets/{sheet['id']}").json["recorders"]
+        return bool(mine["recording"]["recorded"] != theirs["recording"]["recorded"])
+
+    ink.wait_for(sent)
+    expect(panel.locator(".transcript")).to_contain_text("bytes", timeout=15000)
