@@ -40,6 +40,7 @@ from inkpad.base import (
     QuotaError,
     StoreError,
     UnauthorizedError,
+    _new_id,
 )
 from inkpad.placed import Photo
 from inkpad.store import (
@@ -49,7 +50,6 @@ from inkpad.store import (
     Store,
     _atomic_write,
     _dump,
-    _new_id,
     _trash_stamp,
 )
 

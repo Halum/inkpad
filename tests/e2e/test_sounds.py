@@ -123,6 +123,33 @@ def test_the_end_of_the_clip_returns_the_button_and_the_next_play_is_slow(
     wait_playing(page, 0.65)
 
 
+def test_only_a_repeat_within_three_seconds_of_the_end_is_slow(
+    page: Page, sheet: dict[str, Any]
+) -> None:
+    def at(ms: int) -> None:
+        # only Date.now: page.clock would also freeze the clock that tells a tap from a glide
+        page.evaluate("(ms) => { Date.now = () => ms; }", 1_800_000_000_000 + ms)
+
+    at(0)
+    tap(page, *ICON)
+    wait_playing(page, 1)
+    at(60_000)  # a long clip: the time counts from its end
+    tap(page, *ICON)
+    expect(rest(page)).to_be_visible()
+    at(62_900)
+    tap(page, *ICON)
+    wait_playing(page, 0.65)
+    tap(page, *ICON)
+    expect(rest(page)).to_be_visible()
+    tap(page, *ICON)
+    wait_playing(page, 1)
+    tap(page, *ICON)
+    expect(rest(page)).to_be_visible()
+    at(66_000)  # 3.1 s later: a new listen, not a repeat
+    tap(page, *ICON)
+    wait_playing(page, 1)
+
+
 def test_a_clip_that_fails_to_load_returns_the_button_and_the_next_play_is_normal(
     page: Page, app: App, sheet: dict[str, Any]
 ) -> None:

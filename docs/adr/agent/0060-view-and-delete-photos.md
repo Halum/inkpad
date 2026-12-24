@@ -11,3 +11,5 @@ Status: agent decision, awaiting review. Spec: GitHub issue #164 (Delete endpoin
 **The viewer.** A native modal `<dialog>` (focus trap and Escape from the browser) with `aria-modal`. The page gives focus back itself, since Safari does not focus a tapped button: to the thumbnail, or to Add photo when the photo is gone. A 404 to its delete counts as deleted (another device was first). A viewer closes when its photo is deleted elsewhere, its page is removed or the sheet is left.
 
 Tests: `tests/integration/test_cameras.py` (trash layout, 404s, a full camera after a delete, the message and its order, page removal by the page delete and a changes file) and `tests/e2e/test_camera_panel.py` (open, close, focus, axe, delete on two devices, a refused and a cancelled delete, 5 photos, a device that was away, a late upload reply, leaving the sheet).
+
+Amended by 0079: the reread after a socket open covers every kind of placed item, and an upload or delete of this device counts as news like a message.

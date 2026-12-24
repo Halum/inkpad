@@ -8,7 +8,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
 import re
 import secrets
@@ -20,14 +19,14 @@ import tempfile
 import threading
 import time
 import unicodedata
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple, NotRequired, TypedDict, TypeGuard, cast
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
+from inkpad import changes
 from inkpad.base import (
     ID_RE,
     PAGE_H,
@@ -38,12 +37,15 @@ from inkpad.base import (
     Json,
     NotFoundError,
     NotRegularError,
+    Page,
     QuotaError,
     StoreError,
     UnsupportedError,
     _has_control,
     _hex_id,
+    _is_int,
     _is_number,
+    _new_id,
     open_regular,
     parse_json,
     read_regular,
@@ -51,15 +53,7 @@ from inkpad.base import (
     warn_malformed,
 )
 from inkpad.placed import (
-    HINT_BOX_MIN,
-    HINT_BOXES_MAX,
-    HINT_BREAKS_MAX,
-    HINT_TEXT_MAX,
-    HINTS_MAX_PER_PAGE,
-    SOUND_SAY_MAX,
-    SOUNDS_MAX_PER_PAGE,
     Camera,
-    Hint,
     OwnerItems,
     Photo,
     Placed,
@@ -74,19 +68,14 @@ from inkpad.placed import (
     recording_name,
     split_photos,
     stored,
-    valid_box,
-    valid_hint_text,
-    valid_say,
     whose,
 )
 from inkpad.render import (
-    HEX_RE,
-    draw_layout,
+    MAX_PIXELS,
+    PHOTO_QUALITY,
+    PHOTO_SIDE,
+    decode_picture,
     draw_page,
-    fit_background,
-    layout_color,
-    recolor,
-    text_extent,
 )
 
 log = logging.getLogger("inkpad")
@@ -100,12 +89,6 @@ class PublicTree(NamedTuple):
     folders: list[tuple[str, str, str]]  # (folder id, parent id, name), top down
     sheets: list[tuple[str, str]]  # (sheet id, folder id), in tree order
     order: dict[str, list[str]]  # each level's saved order
-
-
-class Page(TypedDict):
-    id: str
-    background: str | None  # sheet.json from before the server PNG may also hold pngStale
-    photo: NotRequired[bool]  # its background holds a photo, the writer's own (agent ADR 0061)
 
 
 class Sheet(TypedDict):
@@ -186,11 +169,8 @@ DEBUG_KEEP = 50  # debug log files kept in data/debug
 DEBUG_FLAGS_KEEP = 200  # flagged logs kept in data/debug/flags
 DEBUG_MAX_FLAGS = 50
 BG_RE = re.compile(r"bg-[0-9a-f]{12}\.(png|jpg)")
-HINT_GROUP_MAX = 20  # characters of the name that joins hints of one layout
 RECORDING_CHUNK = 64 * 1024
 MAX_PHOTOS = 5  # per camera
-PHOTO_SIDE = 2400  # px: the long side of a stored photo, at most
-PHOTO_QUALITY = 85
 COLORS = ("black", "blue", "red")
 MAX_STROKES = 20000
 MAX_POINTS_PER_STROKE = 5000
@@ -203,10 +183,10 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 IMPORT_EXTS = (".pdf", ".png", ".jpg", ".jpeg")
 FRESH_SECONDS = 2
 MAX_PDF_PAGES = 200
-MAX_PIXELS = 25_000_000
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 UPDATE_DIR = re.compile(r"update-([0-9a-f]{12})-([A-Za-z0-9-]{1,40})")  # inbox update folder
 UPDATE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # a file an update names
+UPDATE_OPS_MAX = 50  # its own: update.json and a run's changes.json are two formats
 UPDATE_JSON_MAX = 256 * 1024
 UPDATE_FILE_MAX = 50 * 1024 * 1024
 UPDATE_SCAN_SECONDS = 2.0  # how often the server looks for update folders
@@ -222,7 +202,6 @@ MAX_REMEMBERED = 10_000  # erased ids and applied op ids kept per page; the olde
 OP_TYPES = ("add", "erase", "restore")
 DRAW_MAX_POINTS = 32  # new points in one draw message: a frame of coalesced pen samples
 REV_KEY = "inkpad-rev"  # tEXt chunk in each page PNG: the ink rev it shows
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
 class Limits(NamedTuple):
@@ -249,10 +228,6 @@ def _folder_bytes(folder: Path) -> int:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _new_id() -> str:
-    return secrets.token_hex(6)
 
 
 def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
@@ -1803,15 +1778,18 @@ class Store:
             self._insert_page(sheet, after)
             return self._full(sheet)
 
-    def _insert_page(self, sheet: Sheet, after: object, image: Path | None = None) -> Page:
-        """Add a page (blank, or with the image as background) and write sheet.json; lock held."""
+    def _insert_page(
+        self, sheet: Sheet, after: object, image: Path | None = None, *, page_id: str | None = None
+    ) -> Page:
+        """Add a page (blank, or with the image as background) and write sheet.json; lock held. It
+        gets a new id unless a plan has made one for it."""
         if after is None:
             at = len(sheet["pages"])
         elif isinstance(after, str):
             at = self._find_page(sheet, after)[0] + 1
         else:
             raise NotFoundError("not found")
-        page: Page = {"id": _new_id(), "background": None}
+        page: Page = {"id": page_id or _new_id(), "background": None}
         if image is not None:  # the file is in place before any device can list the page
             filename = f"bg-{page['id']}{image.suffix}"
             shutil.move(image, self._sheet_dir(sheet["id"]) / filename)
@@ -1867,94 +1845,35 @@ class Store:
     def apply_changes(self, sheet_id: str, raw: bytes) -> int:
         """Apply a run's changes.json to its own sheet, all or nothing; returns how many ops.
 
-        The whole file is checked first (shape, limits, page ids of this sheet, the last page
-        staying); an invalid file raises InvalidError and changes nothing. Ink is never touched.
-        When the sheet's hints or sounds changed, their listener is told once the lock is free.
+        The file is checked, planned and drawn first (inkpad/changes.py): one that is refused
+        raises InvalidError and changes nothing. Ink is never touched. When the sheet's hints or
+        sounds changed, their listener is told once the lock is free.
         """
         with self._lock:
             sheet = self._read_sheet(sheet_id)
-            ops = _parse_changes(raw, [p["id"] for p in sheet["pages"]])
+            checked = changes.check(raw, sheet["pages"])
             self._room_for_changes()
-            # Every background is drawn first: a drawing that fails changes nothing. A page's
-            # working image carries one op's result into the next op on that page.
-            hints = self._plan_hints(sheet, ops)
-            sounds = self._plan_sounds(sheet, ops)
-            drawn = self._draw_changes(sheet, ops)
-            added: dict[str, str] = {}  # an add_page op's stand-in page id -> the new page's
-            for n, (op, (image, photo)) in enumerate(zip(ops, drawn, strict=True)):
-                match op["op"]:
-                    case "add_page":
-                        page = self._insert_page(sheet, op.get("after"))
-                        added[_new_page(n)] = page["id"]
-                        if image is not None:
-                            self._set_background(sheet, page, image, photo=photo)
-                    case "set_background" | "draw_on" | "recolor":
-                        page = self._find_page(sheet, op["page"])[1]
-                        self._set_background(sheet, page, image, photo=photo)
-                    case "delete_page":
-                        self._remove_page(sheet, op["page"])
-            if hints is not None:
-                for hint in hints:
-                    hint["page"] = added.get(hint["page"], hint["page"])
-                self._replace_placed(sheet, "hints", hints)
-            if sounds is not None:
-                for sound in sounds:
-                    sound["page"] = added.get(sound["page"], sound["page"])
-                self._write_sounds(sheet, sounds)
-        if hints is not None and self.hints_listener:
+            plan = checked.plan(self._sheet_dir(sheet_id))
+            for step in plan.steps:
+                match step:
+                    case changes.AddPage():
+                        page = self._insert_page(sheet, step.after, page_id=step.page)
+                        if step.background:
+                            self._set_background(sheet, page, step.background)
+                    case changes.SetBackground():
+                        page = self._find_page(sheet, step.page)[1]
+                        self._set_background(sheet, page, step.background)
+                    case changes.DeletePage():
+                        self._remove_page(sheet, step.page)
+            if plan.hints is not None:
+                self._replace_placed(sheet, "hints", plan.hints)
+            if plan.sounds is not None:
+                self._write_sounds(sheet, plan.sounds)
+        if plan.hints is not None and self.hints_listener:
             self.hints_listener(sheet_id)
-        if sounds is not None and self.sounds_listener:
+        if plan.sounds is not None and self.sounds_listener:
             self.sounds_listener(sheet_id)
-        return len(ops)
-
-    def _plan_hints(self, sheet: Sheet, ops: list[Json]) -> list[Hint] | None:
-        """The sheet's hints as the ops leave them, None when no op changes them (spec #200); a
-        breach fails the file. The hints of a page this file adds carry its stand-in id."""
-        shown = self._placed(sheet).hints()
-        changed = False
-        for n, op in enumerate(ops):
-            kind, page = op["op"], op.get("page", _new_page(n))
-            if kind not in (*LAYOUT_OPS, "set_hints"):  # a deleted page's are dropped on read
-                continue
-            with _at(f"op {n + 1}"):
-                given = op["hints"] if kind == "set_hints" else _layout_hints(op)
-            here = [h for h in shown if h["page"] == page]
-            after = list(here) if kind == "draw_on" else []
-            spare = list(here) if kind == "set_hints" else []  # an equal hint keeps its id
-            for boxes, text in given:
-                same = next((h for h in spare if h["boxes"] == boxes and h["text"] == text), None)
-                if same:
-                    spare.remove(same)
-                ident = same["id"] if same else _new_id()
-                after.append({"id": ident, "page": page, "boxes": boxes, "text": text})
-            if len(after) > HINTS_MAX_PER_PAGE:
-                raise _fail(f"op {n + 1}: at most {HINTS_MAX_PER_PAGE} hints per page")
-            if after != here:
-                shown = [h for h in shown if h["page"] != page] + after
-                changed = True
-        return shown if changed else None
-
-    def _plan_sounds(self, sheet: Sheet, ops: list[Json]) -> list[Sound] | None:
-        """The sheet's sounds as the ops leave them, by the rules of _plan_hints (spec #207)."""
-        shown = self._placed(sheet).sounds()
-        changed = False
-        for n, op in enumerate(ops):
-            kind, page = op["op"], op.get("page", _new_page(n))
-            if kind not in (*LAYOUT_OPS, "set_sounds"):
-                continue
-            here = [s for s in shown if s["page"] == page]
-            with _at(f"op {n + 1}"):
-                if kind == "set_sounds":
-                    after = _replaced_sounds(page, here, op["sounds"])
-                else:
-                    after = list(here) if kind == "draw_on" else []
-                    after += [_new_sound(page, given) for given in _layout_sounds(op)]
-                if len(after) > SOUNDS_MAX_PER_PAGE:
-                    raise _fail(f"at most {SOUNDS_MAX_PER_PAGE} sounds per page")
-            if after != here:
-                shown = [s for s in shown if s["page"] != page] + after
-                changed = True
-        return shown if changed else None
+        return plan.ops
 
     def _write_sounds(self, sheet: Sheet, sounds: list[Sound]) -> None:
         """Replace sounds.json, then move the clips no sound uses any more beside the old file in
@@ -1991,132 +1910,7 @@ class Store:
         except QuotaError as exc:
             raise InvalidError(str(exc)) from exc
 
-    def _draw_changes(self, sheet: Sheet, ops: list[Json]) -> list[tuple[bytes | None, bool]]:
-        """Each op's new background, encoded, and whether it holds a photo (None for an op that
-        makes none). Image sources are read first, as this file found them (agent ADR 0061)."""
-        working: dict[str, Image.Image] = {}  # page id -> its background as the ops so far leave it
-        photo = {p["id"]: p.get("photo") is True for p in sheet["pages"]}  # the same, for the mark
-        size = (PAGE_W, PAGE_H)
-        pictures = self._image_sources(sheet, ops)
-
-        def current(page_id: str) -> Image.Image | None:
-            if page_id not in working:
-                name = self._find_page(sheet, page_id)[1]["background"]
-                if not name:
-                    return None
-                try:
-                    with open_regular(self._sheet_dir(sheet["id"]) / name) as handle:
-                        working[page_id] = fit_background(size, handle)
-                except (FileNotFoundError, NotRegularError):
-                    return None
-            return working[page_id]
-
-        def carries(layout: list[Json]) -> bool:
-            return any(i["kind"] == "image" and pictures[_source_key(i)][1] for i in layout)
-
-        def encode(page_id: str) -> tuple[bytes | None, bool]:
-            return _encode(working[page_id], photo=photo[page_id]), photo[page_id]
-
-        drawn: list[tuple[bytes | None, bool]] = []
-        for op in ops:
-            kind = op["op"]
-            layout = [
-                i | {"picture": pictures[_source_key(i)][0]} if i["kind"] == "image" else i
-                for i in op.get("layout", [])
-            ]
-            if kind == "add_page":
-                if "layout" in op:
-                    marked = carries(layout)
-                    drawn.append((_encode(draw_layout(size, layout), photo=marked), marked))
-                else:
-                    drawn.append((None, False))
-            elif kind == "set_background":
-                working[op["page"]] = draw_layout(size, layout)
-                photo[op["page"]] = carries(layout)
-                drawn.append(encode(op["page"]))
-            elif kind == "draw_on":
-                base = current(op["page"]) or Image.new("RGB", size, "white")
-                working[op["page"]] = draw_layout(size, layout, base)
-                photo[op["page"]] = photo[op["page"]] or carries(layout)
-                drawn.append(encode(op["page"]))
-            elif kind == "recolor":
-                image = current(op["page"])
-                if image is None:
-                    raise _fail("nothing to recolor: the page has no background")
-                image = image.copy()
-                if not recolor(image, op["boxes"], op["from"], op["to"]):
-                    raise _fail("nothing to recolor: no pixel in the boxes has that colour")
-                working[op["page"]] = image
-                drawn.append(encode(op["page"]))
-            else:
-                drawn.append((None, False))
-        return drawn
-
-    def _image_sources(self, sheet: Sheet, ops: list[Json]) -> dict[str, tuple[Image.Image, bool]]:
-        """Every image item's source, cropped, and whether it carries a photo: each read once,
-        before any op applies, so a file never reads its own half-made result; a source that
-        is not there, or a crop outside it, fails the file. The lock is held."""
-        found: dict[str, tuple[Image.Image, bool]] = {}
-        whole: dict[str, tuple[Image.Image, bool]] = {}
-        cameras = None
-        for op in ops:
-            for item in op.get("layout", []):
-                if item["kind"] != "image" or _source_key(item) in found:
-                    continue
-                source = item["source"]
-                base = json.dumps(source, sort_keys=True)
-                if base not in whole:
-                    if "page" in source:
-                        page = self._find_page(sheet, source["page"])[1]
-                        whole[base] = (
-                            self._shown_background(sheet, page),
-                            page.get("photo") is True,
-                        )
-                    else:
-                        if cameras is None:
-                            cameras = self._placed(sheet).cameras()
-                        whole[base] = (self._photo_picture(sheet, cameras, source), True)
-                picture, marked = whole[base]
-                crop = item["crop"]
-                if crop is not None:
-                    x, y, w, h = crop
-                    if x + w > picture.width or y + h > picture.height:
-                        raise _fail("crop is outside the source")
-                    box = (round(x), round(y), round(x + w), round(y + h))
-                    if box[2] <= box[0] or box[3] <= box[1]:
-                        raise _fail("crop is smaller than one pixel")
-                    picture = picture.crop(box)
-                found[_source_key(item)] = (picture, marked)
-        return found
-
-    def _shown_background(self, sheet: Sheet, page: Page) -> Image.Image:
-        """A page's background as the page shows it, 1240 x 1754 (white when it has none)."""
-        size = (PAGE_W, PAGE_H)
-        name = page["background"]
-        if not name:
-            return fit_background(size, None)
-        try:
-            with open_regular(self._sheet_dir(sheet["id"]) / name) as handle:
-                return fit_background(size, handle)
-        except (FileNotFoundError, NotRegularError):
-            return fit_background(size, None)
-
-    def _photo_picture(self, sheet: Sheet, cameras: list[Camera], source: Json) -> Image.Image:
-        """A listed photo of a camera placed on a page of this sheet, decoded like an upload."""
-        camera = next((c for c in cameras if c["id"] == source["camera"]), None)
-        if camera is None:
-            raise _fail("an image's camera is not a camera on a page of this sheet")
-        listed = next((p for p in camera["photos"] if p["id"] == source["photo"]), None)
-        if listed is None:
-            raise _fail("an image's photo is not a photo of that camera")
-        try:
-            return _decode_picture(self._sheet_dir(sheet["id"]) / listed["file"])
-        except InvalidError as exc:
-            raise _fail(f"photo {listed['id']}: {exc}") from exc
-
-    def _set_background(
-        self, sheet: Sheet, page: Page, image: bytes | None, *, photo: bool = False
-    ) -> None:
+    def _set_background(self, sheet: Sheet, page: Page, picture: changes.Picture) -> None:
         """Make the picture the page's background (JPEG when it holds a photo, else PNG); the
         replaced file goes to the trash.
 
@@ -2124,15 +1918,15 @@ class Store:
         and loads the new picture (a reused name would change nothing it can notice).
         """
         sheet_id, folder = sheet["id"], self._sheet_dir(sheet["id"])
-        name = f"bg-{_new_id()}.{'jpg' if photo else 'png'}"
+        name = f"bg-{_new_id()}.{'jpg' if picture.photo else 'png'}"
         old = page["background"]
         if isinstance(old, str) and BG_RE.fullmatch(old) and os.path.lexists(folder / old):
             dest = self.trash / f"{_trash_stamp()}-{sheet_id}-{page['id']}-background"
             dest.mkdir()
             (folder / old).replace(dest / old)  # moved as it is: a link is never followed
-        _atomic_write(folder / name, image or b"")
+        _atomic_write(folder / name, picture.data)
         page["background"] = name
-        if photo:
+        if picture.photo:
             page["photo"] = True
         else:
             page.pop("photo", None)
@@ -2699,8 +2493,8 @@ def _read_update(folder: Path) -> list[Json]:
         raise InvalidError("update.json is over 256 KiB")
     body = parse_json(path.read_bytes())
     raw = body.get("ops") if isinstance(body, dict) else None
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_OPS:
-        raise InvalidError(f"ops must be a list of 1 to {MAX_OPS}")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= UPDATE_OPS_MAX:
+        raise InvalidError(f"ops must be a list of 1 to {UPDATE_OPS_MAX}")
     return [_update_op(folder, op) for op in raw]
 
 
@@ -2991,520 +2785,9 @@ def _image_background(src: Path, work: Path) -> Path:
     return out
 
 
-MAX_OPS = 50
-LAYOUT_OPS = ("add_page", "set_background", "draw_on")  # these may carry a layout
-# On one page there is:
-PAGE_OPS = ("set_background", "draw_on", "recolor", "set_hints", "set_sounds", "delete_page")
-MAX_LAYOUT_ITEMS = 200
-MAX_BOXES = 50
-MAX_RECOLOR_AREA = 2 * 1240 * 1754  # per file: the pixel loop runs under the store lock
-MAX_LINE_POINTS = 500
-TEXT_MAX = 200
-MAX_MEASURED_HINTS = 600  # hints on text items per changes file: each lays its line out again
-MAX_SOUNDS = 600  # per changes file, set_sounds entries too: each may be a request to the voice
-MAX_IMAGES = 10  # image items per changes file: each source is decoded under the store lock
-
-
-def _is_int(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _fail(why: str) -> InvalidError:
-    return InvalidError(f"changes.json: {why}")
-
-
-@contextlib.contextmanager
-def _at(where: str) -> Iterator[None]:
-    """Name the op or item a refusal inside is about, so the next run can find it."""
-    try:
-        yield
-    except InvalidError as exc:
-        raise _fail(f"{where}: {str(exc).removeprefix('changes.json: ')}") from exc
-
-
-def _coord(value: object, high: float) -> float:
-    if not _is_number(value) or not 0 <= value <= high:  # type: ignore[operator]
-        raise _fail("a coordinate is outside the page")
-    return float(value)  # type: ignore[arg-type]
-
-
-def _layout_item(item: object) -> Json:
-    """One background item, rebuilt from known fields only; anything odd fails the whole file."""
-    if not isinstance(item, dict):
-        raise _fail("a layout item must be an object")
-    kind = item.get("kind")
-    color = layout_color(item.get("color", "black"))
-    if color is None:
-        raise _fail("unknown color, or too close to the marks red")
-    width = item.get("width", 2)
-    if not _is_int(width) or not 1 <= width <= 20:
-        raise _fail("width must be a whole number from 1 to 20")
-    if kind == "text":
-        text, size = item.get("text"), item.get("size")
-        if not isinstance(text, str) or not 1 <= len(text) <= TEXT_MAX:
-            raise _fail(f"text must be 1 to {TEXT_MAX} characters")
-        if text.splitlines() != [text]:
-            raise _fail("text must be one line, without line breaks")
-        if not _is_int(size) or not 8 <= size <= 200:
-            raise _fail("text size must be a whole number from 8 to 200")
-        return {
-            "kind": "text",
-            "x": _coord(item.get("x"), PAGE_W),
-            "y": _coord(item.get("y"), PAGE_H),
-            "text": text,
-            "size": size,
-            "color": color,
-            "hints": _item_hints(item.get("hints", []), text),
-            "sounds": _item_sounds(item.get("sounds", []), text),
-        }
-    if "hints" in item or "sounds" in item:
-        raise _fail("only a text item takes hints and sounds")
-    if kind == "line":
-        points = item.get("points")
-        if not isinstance(points, list) or not 2 <= len(points) <= MAX_LINE_POINTS:
-            raise _fail(f"a line needs 2 to {MAX_LINE_POINTS} points")
-        pts = []
-        for p in points:
-            if not isinstance(p, list) or len(p) != 2:
-                raise _fail("a line point must be [x, y]")
-            pts.append([_coord(p[0], PAGE_W), _coord(p[1], PAGE_H)])
-        return {"kind": "line", "points": pts, "width": width, "color": color}
-    if kind == "rect":
-        x, y = _coord(item.get("x"), PAGE_W), _coord(item.get("y"), PAGE_H)
-        w, h = _coord(item.get("w"), PAGE_W), _coord(item.get("h"), PAGE_H)
-        if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
-            raise _fail("a rectangle must lie inside the page")
-        return {
-            "kind": "rect",
-            "x": x,
-            "y": y,
-            "w": w,
-            "h": h,
-            "width": width,
-            "color": color,
-            "fill": item.get("fill") is True,
-        }
-    if kind == "image":
-        return _image_item(item)
-    raise _fail("a layout item is a text, line, rect or image")
-
-
-def _hint_text(value: object) -> str:
-    if not isinstance(value, str) or not valid_hint_text(value):
-        raise _fail(
-            f"a hint's text must be 1 to {HINT_TEXT_MAX} characters with at most"
-            f" {HINT_BREAKS_MAX} line breaks and no other control characters"
-        )
-    return value.strip()
-
-
-def _item_hints(value: object, printed: str) -> list[Json]:
-    """The hints of a text item that prints `printed`: on, text (None when left out) and group."""
-    if not isinstance(value, list):
-        raise _fail("hints must be a list")
-    clean: list[Json] = []
-    for hint in value:
-        if not isinstance(hint, dict):
-            raise _fail("a hint must be an object")
-        on, group = hint.get("on"), hint.get("group")
-        if not isinstance(on, str) or not on.strip() or on not in printed:
-            raise _fail("a hint's on must be a part of its item's text")
-        if group is not None and not (isinstance(group, str) and 1 <= len(group) <= HINT_GROUP_MAX):
-            raise _fail(f"a hint's group must be 1 to {HINT_GROUP_MAX} characters")
-        text = _hint_text(hint["text"]) if "text" in hint else None
-        clean.append({"on": on, "text": text, "group": group})
-    return clean
-
-
-def _layout_hints(op: Json) -> list[tuple[list[list[float]], str]]:
-    """The hints on an op's layout as (boxes, text), measured with the font that draws the
-    words (spec #200). Hints that share a group are one: their boxes, the first one's text."""
-    made: list[tuple[list[list[float]], str]] = []
-    groups: dict[str, list[list[float]]] = {}
-    for i, item in enumerate(op.get("layout", []), 1):
-        for hint in item.get("hints", []):
-            where = f"layout item {i}"
-            boxes = groups.get(hint["group"]) if hint["group"] else None
-            if boxes is None:
-                if hint["text"] is None:
-                    raise _fail(f"{where}: a hint needs a text, or a group whose first hint has it")
-                boxes = []
-                made.append((boxes, hint["text"]))
-                if hint["group"]:
-                    groups[hint["group"]] = boxes
-            if len(boxes) == HINT_BOXES_MAX or len(made) > HINTS_MAX_PER_PAGE:
-                raise _fail(
-                    f"{where}: at most {HINT_BOXES_MAX} hints in a group"
-                    f" and {HINTS_MAX_PER_PAGE} on a page"
-                )
-            box = _words_box(item, hint["on"])
-            if box is None:
-                raise _fail(f"{where}: a hint's words are drawn outside the page")
-            boxes.append(box)
-    return made
-
-
-def _words_box(item: Json, on: str) -> list[float] | None:
-    """Where the first `on` of a text item is drawn, as a box inside the page, or None when all
-    of it lies outside."""
-    start = item["text"].index(on)
-    left, top, right, bottom = text_extent(
-        item["text"], start, start + len(on), (item["x"], item["y"]), item["size"]
-    )
-    across, down = _on_page(left, right, PAGE_W), _on_page(top, bottom, PAGE_H)
-    if across is None or down is None:
-        return None
-    return [across[0], down[0], across[1], down[1]]
-
-
-def _on_page(low: float, high: float, edge: int) -> tuple[int, int] | None:
-    """One side of a measured box as (start, length) in whole units: at least 8 long, widened
-    around its middle, and inside the page. None when all of it lies outside."""
-    if high <= 0 or low >= edge:
-        return None
-    start, end = math.floor(low), math.ceil(high)
-    if end - start < HINT_BOX_MIN:
-        start -= (HINT_BOX_MIN - (end - start)) // 2
-        end = start + HINT_BOX_MIN
-    start, end = max(0, start), min(edge, end)
-    start = min(start, edge - HINT_BOX_MIN)  # a sliver at the edge still gets its 8 units
-    return start, max(end, start + HINT_BOX_MIN) - start
-
-
-def _set_hints_op(op: Json) -> Json:
-    """A set_hints op from known fields: every hint a page has from now on (spec #200)."""
-    hints = op.get("hints")
-    if not isinstance(hints, list) or len(hints) > HINTS_MAX_PER_PAGE:
-        raise _fail(f"hints must be a list of at most {HINTS_MAX_PER_PAGE} hints")
-    clean = []
-    for hint in hints:
-        if not isinstance(hint, dict):
-            raise _fail("a hint must be an object")
-        boxes = hint.get("boxes")
-        if not isinstance(boxes, list) or not 1 <= len(boxes) <= HINT_BOXES_MAX:
-            raise _fail(f"a hint needs 1 to {HINT_BOXES_MAX} boxes")
-        if not all(map(valid_box, boxes)):
-            raise _fail(
-                "a hint's box must be [x, y, w, h] inside the page,"
-                f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
-            )
-        clean.append((boxes, _hint_text(hint.get("text"))))
-    return {"op": "set_hints", "page": op["page"], "hints": clean}
-
-
-def _sound_side(sound: Json) -> str:
-    side = sound.get("side", "right")
-    if side not in ("left", "right"):
-        raise _fail("a sound's side must be left or right")
-    return str(side)
-
-
-def _spoken(sound: Json, say: object) -> Json:
-    """What a new sound says, in which language and on which side its speaker stands."""
-    if not isinstance(say, str) or not valid_say(say):
-        raise _fail(
-            f"a sound's say must be 1 to {SOUND_SAY_MAX} characters on one line, with a letter or"
-            " digit and no control or unassigned characters"
-        )
-    lang = sound.get("lang", "de")
-    if lang not in ("de", "en"):
-        raise _fail("a sound's lang must be de or en")
-    return {"say": say.strip(), "lang": lang, "side": _sound_side(sound)}
-
-
-def _item_sounds(value: object, printed: str) -> list[Json]:
-    """The sounds of a text item that prints `printed`; without a say they speak their `on`."""
-    if not isinstance(value, list):
-        raise _fail("sounds must be a list")
-    clean: list[Json] = []
-    for sound in value:
-        if not isinstance(sound, dict):
-            raise _fail("a sound must be an object")
-        on = sound.get("on")
-        if not isinstance(on, str) or not on.strip() or on not in printed:
-            raise _fail("a sound's on must be a part of its item's text")
-        clean.append({"on": on, **_spoken(sound, sound.get("say", on))})
-    return clean
-
-
-def _layout_sounds(op: Json) -> list[Json]:
-    """The sounds on an op's layout with their boxes, measured as for hints (spec #207)."""
-    made: list[Json] = []
-    for i, item in enumerate(op.get("layout", []), 1):
-        for sound in item.get("sounds", []):
-            box = _words_box(item, sound["on"])
-            if box is None:
-                raise _fail(f"layout item {i}: a sound's words are drawn outside the page")
-            made.append({**sound, "box": box})
-    return made
-
-
-def _set_sounds_op(op: Json) -> Json:
-    """A set_sounds op from known fields: every sound a page has from now on, each new or, by its
-    id, one the page has (spec #207, review B1)."""
-    sounds = op.get("sounds")
-    if not isinstance(sounds, list) or len(sounds) > SOUNDS_MAX_PER_PAGE:
-        raise _fail(f"sounds must be a list of at most {SOUNDS_MAX_PER_PAGE} sounds")
-    clean = []
-    for n, sound in enumerate(sounds, 1):
-        with _at(f"sound {n}"):
-            clean.append(_sound_entry(sound))
-    return {"op": "set_sounds", "page": op["page"], "sounds": clean}
-
-
-def _sound_entry(sound: object) -> Json:
-    if not isinstance(sound, dict):
-        raise _fail("a sound must be an object")
-    keeps = "id" in sound
-    if ("box" in sound or not keeps) and not valid_box(sound.get("box")):
-        raise _fail(
-            "a sound's box must be [x, y, w, h] inside the page,"
-            f" at least {HINT_BOX_MIN} by {HINT_BOX_MIN}"
-        )
-    if not keeps:
-        return {"box": sound["box"], **_spoken(sound, sound.get("say"))}
-    if not _hex_id(sound["id"]):
-        raise _fail("a sound's id must be the id of a sound of this page")
-    if "say" in sound or "lang" in sound:
-        raise _fail("a sound kept by its id takes only box and side; other words need a new sound")
-    entry: Json = {"id": sound["id"]}
-    if "box" in sound:
-        entry["box"] = sound["box"]
-    if "side" in sound:
-        entry["side"] = _sound_side(sound)
-    return entry
-
-
-def _new_sound(page: str, given: Json) -> Sound:
-    return {
-        "id": _new_id(),
-        "page": page,
-        "box": given["box"],
-        "say": given["say"],
-        "lang": given["lang"],
-        "side": given["side"],
-    }
-
-
-def _replaced_sounds(page: str, here: list[Sound], given: list[Json]) -> list[Sound]:
-    """A page's sounds after a set_sounds. An entry with an id keeps that sound, with its words
-    and clip; one equal to a sound no id names keeps it too, each at most once."""
-    old = {s["id"]: s for s in here}
-    named = {entry.get("id") for entry in given}
-    # those with a recording first: of two equal ones, that is the one to keep
-    spare = sorted((s for s in here if s["id"] not in named), key=lambda s: "file" not in s)
-    after: list[Sound] = []
-    for n, entry in enumerate(given, 1):
-        if "id" in entry:
-            kept = old.pop(entry["id"], None)
-            if kept is None:
-                raise _fail(f"sound {n}: its id is not a sound of this page, or is used twice")
-            box, side = entry.get("box", kept["box"]), entry.get("side", kept["side"])
-            after.append({**kept, "box": box, "side": side})
-            continue
-        new = _new_sound(page, entry)
-        same = next((s for s in spare if _same_sound(s, new)), None)
-        if same:
-            spare.remove(same)
-        after.append(same or new)
-    return after
-
-
-def _same_sound(a: Sound, b: Sound) -> bool:
-    return (a["box"], a.get("say"), a["lang"], a["side"]) == (
-        b["box"],
-        b.get("say"),
-        b["lang"],
-        b["side"],
-    )
-
-
-def _new_page(n: int) -> str:
-    """Stands for the page the n-th op adds until it has an id; no page id looks like it."""
-    return f"new page {n}"
-
-
-def _image_item(item: Json) -> Json:
-    """An image item's shape (agent ADR 0061); its source is looked up when the file is applied."""
-    source = item.get("source")
-    if isinstance(source, dict) and source.keys() == {"photo", "camera"}:
-        if not (_hex_id(source["photo"]) and _hex_id(source["camera"])):
-            raise _fail("an image's photo and camera must be ids")
-        clean: Json = {"photo": source["photo"], "camera": source["camera"]}
-    elif isinstance(source, dict) and source.keys() == {"page"} and _hex_id(source["page"]):
-        clean = {"page": source["page"]}
-    else:
-        raise _fail('an image source is {"photo", "camera"} or {"page"}')
-    x, y = _coord(item.get("x"), PAGE_W), _coord(item.get("y"), PAGE_H)
-    w, h = _coord(item.get("w"), PAGE_W), _coord(item.get("h"), PAGE_H)
-    if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
-        raise _fail("an image box must lie inside the page")
-    crop = item.get("crop")
-    if crop is not None:
-        if not (isinstance(crop, list) and len(crop) == 4 and all(_is_number(c) for c in crop)):
-            raise _fail("crop must be [x, y, w, h] in source pixels")
-        if crop[0] < 0 or crop[1] < 0 or crop[2] <= 0 or crop[3] <= 0:
-            raise _fail("crop is outside the source")
-        crop = [float(c) for c in crop]
-    fit = item.get("fit", "contain")
-    if fit not in ("contain", "cover"):
-        raise _fail("fit must be contain or cover")
-    return {
-        "kind": "image",
-        "source": clean,
-        "x": x,
-        "y": y,
-        "w": w,
-        "h": h,
-        "crop": crop,
-        "fit": fit,
-    }
-
-
-def _layout(value: object) -> list[Json]:
-    if not isinstance(value, list) or len(value) > MAX_LAYOUT_ITEMS:
-        raise _fail(f"a layout is a list of at most {MAX_LAYOUT_ITEMS} items")
-    items = []
-    for n, item in enumerate(value, 1):
-        with _at(f"layout item {n}"):
-            items.append(_layout_item(item))
-    return items
-
-
 def _without_photo_pages(sheet: Sheet) -> Sheet:
     """The sheet as other members may see it: its photo pages left out (agent ADR 0061)."""
     return {**sheet, "pages": [p for p in sheet["pages"] if p.get("photo") is not True]}
-
-
-def _encode(image: Image.Image, *, photo: bool) -> bytes:
-    """A drawn background as JPEG when it holds a photo (review N2), else PNG."""
-    out = io.BytesIO()
-    if photo:
-        image.save(out, "JPEG", quality=PHOTO_QUALITY)
-    else:
-        image.save(out, "PNG")
-    return out.getvalue()
-
-
-def _source_key(item: Json) -> str:
-    """An image item's source and crop as one key: each is read and cut once per file."""
-    return json.dumps([item["source"], item["crop"]], sort_keys=True)
-
-
-def _recolor_op(op: Json) -> Json:
-    """A recolor op from known fields: 1 to 50 boxes inside the page, two #rrggbb colours."""
-    boxes = op.get("boxes")
-    if not isinstance(boxes, list) or not 1 <= len(boxes) <= MAX_BOXES:
-        raise _fail(f"boxes must be a list of 1 to {MAX_BOXES} boxes")
-    clean = []
-    for box in boxes:
-        if not isinstance(box, list) or len(box) != 4:
-            raise _fail("a box must be [x, y, w, h]")
-        x, y = _coord(box[0], PAGE_W), _coord(box[1], PAGE_H)
-        w, h = _coord(box[2], PAGE_W), _coord(box[3], PAGE_H)
-        if w <= 0 or h <= 0 or x + w > PAGE_W or y + h > PAGE_H:
-            raise _fail("a box must lie inside the page")
-        clean.append([x, y, w, h])
-    src, dst = op.get("from"), op.get("to")
-    if not isinstance(src, str) or not HEX_RE.fullmatch(src) or src.lower() == "#ffffff":
-        raise _fail("from must be a #rrggbb colour other than white")
-    if layout_color(dst) is None or not HEX_RE.fullmatch(str(dst)):
-        raise _fail("to must be a #rrggbb colour, not too close to the marks red")
-    return {
-        "op": "recolor",
-        "page": op["page"],
-        "boxes": clean,
-        "from": src.lower(),
-        "to": str(dst).lower(),
-    }
-
-
-def _parse_changes(raw: bytes, page_ids: list[str]) -> list[Json]:
-    """The ops of a changes.json, checked as a whole against this sheet's pages.
-
-    Shape: { "ops": [ { "op": "add_page", "after"?: id, "layout"?: [...] },
-    { "op": "set_background", "page": id, "layout": [...] },
-    { "op": "draw_on", "page": id, "layout": [...] },
-    { "op": "recolor", "page": id, "boxes": [[x, y, w, h]], "from": "#rrggbb", "to": "#rrggbb" },
-    { "op": "set_hints", "page": id, "hints": [ { "boxes": [[x, y, w, h]], "text" } ] },
-    { "op": "set_sounds", "page": id, "sounds": [ { "box": [x, y, w, h], "say", "lang"?,
-    "side"? } or { "id", "box"?, "side"? } ] },
-    { "op": "delete_page", "page": id } ] }. A text item of a layout may carry hints and sounds.
-    Page ids must be pages of this sheet; the sheet keeps at least one page. Raises InvalidError.
-    """
-    doc = parse_json(raw)
-    ops = doc.get("ops") if isinstance(doc, dict) else None
-    if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
-        raise _fail(f"ops must be a list of 1 to {MAX_OPS} operations")
-    ids: list[str | None] = [*page_ids]  # None stands for a page this file adds: no id matches it
-
-    def known(value: object) -> bool:
-        return isinstance(value, str) and value in ids
-
-    checked: list[Json] = []
-    recolored = 0.0
-    for n, op in enumerate(ops, 1):
-        with _at(f"op {n}"):
-            if not isinstance(op, dict):
-                raise _fail("an op must be an object")
-            kind, page = op.get("op"), op.get("page")
-            if kind in PAGE_OPS and not known(page):
-                raise _fail("page is not a page of this sheet")
-            if kind == "add_page":
-                after = op.get("after")
-                if after is not None and not known(after):
-                    raise _fail("after is not a page of this sheet")
-                item: Json = {"op": "add_page"}
-                if after is not None:
-                    item["after"] = after
-                if "layout" in op:
-                    item["layout"] = _layout(op["layout"])
-                ids.insert(ids.index(after) + 1 if after is not None else len(ids), None)
-            elif kind in ("set_background", "draw_on"):
-                item = {"op": kind, "page": page, "layout": _layout(op.get("layout"))}
-            elif kind == "recolor":
-                item = _recolor_op(op)
-                recolored += sum(w * h for _, _, w, h in item["boxes"])
-                if recolored > MAX_RECOLOR_AREA:
-                    raise _fail("recolor area too large: at most two page areas per file")
-            elif kind == "set_hints":
-                item = _set_hints_op(op)
-            elif kind == "set_sounds":
-                item = _set_sounds_op(op)
-            elif kind == "delete_page":
-                if len(ids) == 1:
-                    raise _fail("a sheet needs at least one page")
-                ids.remove(page)
-                item = {"op": kind, "page": page}
-            else:
-                raise _fail("unknown op")
-            checked.append(item)
-    _check_layouts(checked, page_ids)
-    return checked
-
-
-def _check_layouts(ops: list[Json], page_ids: list[str]) -> None:
-    """What the checked ops of a file may hold in all: each picture is decoded and each hint and
-    sound on a text item measured under the store lock."""
-    images = hints = sounds = 0
-    for n, op in enumerate(ops, 1):
-        layout = op.get("layout", [])
-        sounds += len(op.get("sounds", [])) + sum(len(i.get("sounds", [])) for i in layout)
-        if sounds > MAX_SOUNDS:
-            raise _fail(f"op {n}: at most {MAX_SOUNDS} sounds per file")
-        for item in layout:
-            with _at(f"op {n}"):
-                hints += len(item.get("hints", []))
-                if hints > MAX_MEASURED_HINTS:
-                    raise _fail(f"at most {MAX_MEASURED_HINTS} hints on text items per file")
-                if item["kind"] != "image":
-                    continue
-                images += 1
-                if images > MAX_IMAGES:
-                    raise _fail(f"at most {MAX_IMAGES} image items per file")
-                source_page = item["source"].get("page")
-                if source_page is not None and source_page not in page_ids:  # as before this file
-                    raise _fail("an image's page is not a page of this sheet")
 
 
 def sniff_recording(head: bytes) -> str | None:
@@ -3551,27 +2834,11 @@ def _receive(body: io.BufferedIOBase, length: int, tmp: Path, short: str) -> byt
     return head
 
 
-def _decode_picture(src: Path) -> Image.Image:
-    """A picture decoded safely, upright: its size is checked against MAX_PIXELS before a pixel
-    is decoded and a big JPEG decodes smaller (review S4). InvalidError when it cannot be read."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(src) as im:
-                if im.width * im.height > MAX_PIXELS:
-                    raise InvalidError(f"a photo can have at most {MAX_PIXELS} pixels")
-                if im.format == "JPEG":
-                    im.draft("RGB", (PHOTO_SIDE, PHOTO_SIDE))
-                return ImageOps.exif_transpose(im)
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Warning) as exc:
-        raise InvalidError("the photo could not be read") from exc
-
-
 def _photo_jpeg(src: Path, out: Path) -> tuple[int, int]:
     """Decode an uploaded picture and write it upright, at most PHOTO_SIDE on its long side, as a
     JPEG with no EXIF, GPS, XMP or ICC data (review S4); its size."""
     unreadable = "the photo could not be read"
-    pic = _decode_picture(src)
+    pic = decode_picture(src)
     try:
         alpha = "A" in pic.mode or "transparency" in pic.info
         pic = pic.convert("RGBA" if alpha else "RGB")

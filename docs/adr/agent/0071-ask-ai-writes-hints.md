@@ -15,3 +15,5 @@ Status: agent decision, awaiting review. Spec: GitHub issue #200 (its "Review de
 **The prompt says how many, never what.** Make and update describe hints and list the number per page, at most 100 pages, with hints.json to open with Read: the prompt is one argument of at most 128 KiB. A refusal's reason names the op, the layout item and the rule, never the hint. A check's prompt does not mention hints, and its changes file is ignored as before.
 
 Tests: `tests/integration/test_agent_hints.py` (the fake agent's changes files; the boxes against the pixels drawn) and the live part of `tests/e2e/test_hints.py`.
+
+Amended by 0079: the counter and the reread are one module for every kind of placed item.

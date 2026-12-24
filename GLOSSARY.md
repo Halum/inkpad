@@ -101,7 +101,7 @@ Anything a sheet maker or an Ask AI run puts at a spot of a page from a list fil
 A listening file placed on a page: an item in the sheet's `audio.json` (id, page, x, y, optional label) with its file `audio-<id>.mp3` or `.m4a` in the sheet folder, shown as a small player bar at its spot on the page. A page can hold several. Dropped in by whoever sets the sheet up; not part of sheet.json. _Avoid_: sound (a term of its own)
 
 **Sound**:
-A word or a sentence of a page to hear: an item in the sheet's `sounds.json` (id, page, box around the words, what is said, language, side), placed by the sheet maker or by an Ask AI make or update, with its recording `sound-<id>.mp3` or `.m4a`, recorded by the sheet maker or made once by the server's text-to-speech voice when speech is on, shown as a small speaker at the upper corner of the words once the recording is there. A finger tap or mouse click plays it, another stops it, and the next play is slow; what was played is recorded nowhere. _Avoid_: audio item, clip, pronunciation
+A word or a sentence of a page to hear: an item in the sheet's `sounds.json` (id, page, box around the words, what is said, language, side), placed by the sheet maker or by an Ask AI make or update, with its recording `sound-<id>.mp3` or `.m4a`, recorded by the sheet maker or made once by the server's text-to-speech voice when speech is on, shown as a small speaker at the upper corner of the words once the recording is there. A finger tap or mouse click plays it, another stops it, and a repeat within 3 seconds is slow; what was played is recorded nowhere. _Avoid_: audio item, clip, pronunciation
 
 **Recorder**:
 A control panel placed on a page for one spoken answer: an item in the sheet's `recorders.json` (id, page, x, y, optional label, default language `de` or `en`), placed by the sheet maker next to its question. A page can hold several. _Avoid_: voice note, dictation
@@ -134,6 +134,9 @@ Claude reading a sheet's pages and giving feedback on them, in the terminal and 
 
 **Agent request**:
 A press of Ask Claude, kept as a file in the sheet's requests folder and answered by one agent run that writes marks; a sheet has at most one run at a time, on any device. _Avoid_: Job, task, prompt
+
+**Changes file**:
+What an Ask Claude make or update writes to change its own sheet: a list of ops (add, redraw or delete a page, set its hints or sounds). The server checks it whole and applies all of it or nothing. _Avoid_: patch, diff, update file (that is the inbox's `update.json`)
 
 **Reply**:
 What the agent printed as its final answer (stdout of the run, at most 2000 characters), plus the reason when the server refused its changes file; kept in the request's result file and, for a sheet's last run, in memory, and sent to every device on the sheet in the `agent` message until the next request. _Avoid_: Response, output, answer (a typed answer is the writer's)

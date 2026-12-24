@@ -93,6 +93,7 @@ Write `$SPACE/sheets/<sheetId>/instructions.md` (what each page asks, the answer
 - A transcript that ends `failed` with "bubblewrap is not installed" or "the transcription model is not installed": the server setup in docs/deploy.md is missing; tell the user.
 - `refusing <path>: not a regular file` in the server log: a link, FIFO or socket sits in a sheet folder (agent ADR 0038). The server ignores it; tell the user, do not follow or remove it.
 - A transcript that ends `failed` with `transcription timed out`, `longer than 10 minutes` or `cut off twice by a restart`: tell the writer to record again, shorter. A recording upload refused with 429: the member already has 5 transcriptions waiting.
+- A shipped feature is missing on a device: it still runs the old page. Tell the writer to press Reload in the bar (the "New version" notice, checked when a sheet opens and when the app comes back to the front). No notice there: reload the page, or close the installed app fully and open it again.
 - A stroke vanished: the admin turns on Debug in the app (other members have no Debug button) and presses Flag; read the newest `$INK/data/debug/<member id>/flags/<UTC stamp>.json` and the debug log entries with `t` from the flag's `t` minus 30000 to plus 10000 (fields: the repo's `docs/data-layout.md`).
 
 ## Find a sheet
@@ -154,7 +155,7 @@ Each audio is an item placed at a spot of your choice on a page; a page can hold
 2. Copy the file (`.mp3` or `.m4a`, lowercase extension) into the sheet folder under a name starting with a dot, then rename it to `$SPACE/sheets/<sheetId>/audio-<itemId>.mp3` (or `.m4a`; `.mp3` wins when both exist).
 3. Write the whole `$SPACE/sheets/<sheetId>/audio.json` (carry over existing items: the current ones come back from `GET $API/api/sheets/<id>` as `audio`), as a `.tmp-` file renamed over `audio.json`, like marks:
    `{ "items": [ { "id": "<itemId>", "page": "<pageId>", "x": 80, "y": 300, "label": "Listening 1" } ] }` (label optional, 1 to 60 characters on one line).
-4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Devices see it on their next sheet open, not live.
+4. Done when `curl -s -b "$JAR" $API/api/sheets/<id>` lists the item under `audio` with its `file`. Invalid items are dropped one by one (bad id, unknown page, off the page, bad label, duplicate id, no file), so compare counts. Not live: a device shows a new item when it next opens the sheet or wakes up with it open, a moved, renamed or removed one only when it next opens the sheet.
 
 To move an item, change its `x`, `y` in audio.json. To remove one, drop it from audio.json and move its file to `$SPACE/trash/` (ask the user first). Deleting a page moves its items' files to the trash. If a proxy or CDN in front of the server caches audio in the browser, replacing a file under the same name can keep playing the old one, so give new audio a new item id.
 
@@ -198,7 +199,7 @@ When the page tests the very thing a hint would tell, write a clue, not the answ
 
 ## Add sounds to a page (hear a word or a sentence)
 
-A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, the next play is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
+A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, a repeat within 3 seconds is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
 
 1. Measure the words as for a hint, as one box `[x, y, w, h]`; for a sentence that wraps, only its part on the last line. The speaker takes about 25 units beside the box, at its top: right of it, or left of it with `"side": "left"` when print follows right behind the words.
 2. Pick a sound id: 12 lowercase hex (`openssl rand -hex 6`).
