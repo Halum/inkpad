@@ -52,19 +52,19 @@ def test_footer_buttons_say_which_page_they_act_on(page: Page, app: App, ink: In
     _says(footers.nth(2).locator("button").nth(1), "Delete page 3")
 
 
-def test_the_buttons_are_on_the_left_and_the_page_label_on_the_right(
+def test_the_page_label_is_on_the_left_and_the_buttons_on_the_right(
     page: Page, app: App, ink: Ink
 ) -> None:
     _two_pages(app, ink)
     footer = page.locator(".caption").first
     card = footer.bounding_box()
-    add = footer.get_by_role("button", name="Add page below").bounding_box()
+    ask = footer.get_by_role("button", name="Ask AI").bounding_box()
     label = footer.get_by_text("Page 1 of 2", exact=True).bounding_box()
     assert card
-    assert add
+    assert ask
     assert label
-    assert add["x"] - card["x"] < 20, (add, card)
-    assert card["x"] + card["width"] - label["x"] - label["width"] < 20, (label, card)
+    assert label["x"] - card["x"] < 20, (label, card)
+    assert card["x"] + card["width"] - ask["x"] - ask["width"] < 20, (ask, card)
 
 
 def test_narrow_footer_stays_inside_the_card(page: Page, app: App, ink: Ink) -> None:
@@ -76,10 +76,10 @@ def test_narrow_footer_stays_inside_the_card(page: Page, app: App, ink: Ink) -> 
     fits = "[...document.querySelectorAll('.caption')].every((c) => c.scrollWidth <= c.clientWidth)"
     assert page.evaluate(fits)
     card = footer.bounding_box()
-    label = footer.get_by_text("Page 2 of 2", exact=True).bounding_box()
+    ask = footer.get_by_role("button", name="Ask AI").bounding_box()
     assert card
-    assert label
-    assert card["x"] + card["width"] - label["x"] - label["width"] < 20, (label, card)
+    assert ask
+    assert card["x"] + card["width"] - ask["x"] - ask["width"] < 20, (ask, card)
 
 
 PEN_PRESS_JS = """

@@ -3242,7 +3242,7 @@ function addPageEl(s, p, list, prev) {
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
   add.inert = del.inert = footerLocked;
-  const caption = h("div", { class: "caption" }, actions, h("span"));
+  const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   renderLayer(s, p);
   attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
