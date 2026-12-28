@@ -285,6 +285,24 @@ def test_the_icon_wins_over_a_hint_then_the_word_opens_it_then_the_nearest_count
     assert plays(page) == 1
 
 
+@pytest.mark.parametrize("kind", ["touch", "mouse"])
+def test_a_tap_on_a_speaker_plays_and_closes_the_open_hint(
+    page: Page, app: App, ink: Ink, kind: str
+) -> None:
+    page.add_init_script(PLAYERS)
+    sheet = app.new_sheet()
+    place(app, sheet, {"box": WORD}, {"box": LOW})
+    place_hints(app, sheet, ([WORD], "the cup"))
+    ink.open_sheet(sheet)
+    for n, icon in ((1, ICON), (2, LOW_ICON)):  # beside the hint's own word, and far from it
+        steps(page, *press(kind, [300, 415]))
+        expect(label(page)).to_be_visible()
+        steps(page, *press(kind, icon))
+        expect(on(page, n)).to_be_visible()
+        expect(label(page)).to_have_count(0)
+    assert plays(page) == 2
+
+
 def test_a_finger_reaches_22_px_beside_the_icon_and_the_nearer_of_word_and_icon_wins(
     page: Page, app: App, ink: Ink
 ) -> None:

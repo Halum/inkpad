@@ -68,7 +68,6 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {Hint | null} openHint the open one, at most one on the whole sheet (toggleHint)
  * @property {Sound[]} sounds this page's sounds in file order
  * @property {{ el: HTMLElement, sizes: ResizeObserver } | null} layer what shows the hints and sounds, null when the page has none
- * @property {Map<number, Press>} presses fingers and the mouse down on this page, by pointer id
  * @property {Set<string>} panels the audio bars, recorder and camera panels this page has, as kind and id (addPanels)
  * @property {(() => void)[]} recorders what lets go of this page's recorder and camera panels (a recording, the microphone, uploads)
  */
@@ -104,8 +103,8 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ item: HintItem, button: HTMLButtonElement, label: HTMLElement }} Hint */
 /** @typedef {{ id: string, page: string, box: [number, number, number, number], side: "left" | "right", file: string }} SoundItem */
 /** @typedef {{ item: SoundItem, button: HTMLButtonElement }} Sound */
-/** A finger or mouse press on a page; `hold`: a mouse pen press on a hint or a sound, no ink until it has `moved`; `barred`: never a tap. */
-/** @typedef {{ x: number, y: number, t: number, moved: boolean, hold: boolean, barred: boolean }} Press */
+/** A finger or mouse press; `page`: the page it is on, null for a panel or anywhere else; `hold`: a mouse pen press on a hint or a sound, no ink until it has `moved`; `barred`: never a tap. */
+/** @typedef {{ page: PageState | null, x: number, y: number, t: number, moved: boolean, hold: boolean, barred: boolean }} Press */
 /** @typedef {{ page: string, y: number }} Position */
 /** @typedef {"de" | "en"} RecorderLang */
 /** @typedef {{ file: string, lang?: RecorderLang, recorded?: string, seconds?: number, text?: string, error?: string }} Recording */
@@ -2692,7 +2691,7 @@ function toggleHint(s, p, hint) {
 
 /**
  * Put the page's hints and sounds from the session between its background and its ink (agent ADRs 0070 and 0072): the
- * hints closed but for one that was open under the same id, a sound still playing if it is still there. The layer takes no pointer: attachTaps reads the taps from the page's own events.
+ * hints closed but for one that was open under the same id, a sound still playing if it is still there. The layer takes no pointer: the document's listeners below read the taps.
  * @param {Session} s @param {PageState} p
  */
 function renderLayer(s, p) {
@@ -2809,49 +2808,60 @@ function targetAt(s, p, el, x, y, finger) {
   return best;
 }
 
-/**
- * A finger tap or a mouse click toggles a hint or a sound; the Pencil never does. A mouse press on one with a pen is only
- * told apart from a stroke here (`hold` and `moved`): attachDrawing draws it.
- * @param {Session} s @param {PageState} p @param {HTMLElement} el
- */
-function attachTaps(s, p, el) {
-  const far = (/** @type {Press} */ press, /** @type {PointerEvent} */ e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX;
-  el.addEventListener("pointerdown", (e) => {
-    p.presses.delete(e.pointerId); // one whose end never came
-    if (e.pointerType === "pen" || onAudioBar(e) || (e.pointerType === "mouse" && e.button !== 0)) return;
-    const finger = e.pointerType === "touch";
-    p.presses.set(e.pointerId, {
-      x: e.clientX, y: e.clientY, t: e.timeStamp, moved: false,
-      hold: !finger && s.tool !== "eraser" && s.tool !== "text" && targetAt(s, p, el, e.clientX, e.clientY, false) !== null,
-      barred: finger && (penBusy() || performance.now() - scrolledAt < GLIDE_STOP_MS),
-    });
+/** Fingers and the mouse that are down anywhere, by pointer id. @type {Map<number, Press>} */
+const presses = new Map();
+/** The shown page whose own surface an event is on, not one of its panels or the open typed answer. @param {Event} e */
+const pageUnder = (e) => {
+  const el = e.target instanceof Element && !e.target.closest(".audio-bar, .page input") ? e.target.closest(".page") : null;
+  return (el && current?.pages.find((p) => p.el === el)) || null;
+};
+const far = (/** @type {Press} */ press, /** @type {PointerEvent} */ e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_PX;
+
+// The one place that decides about taps on hints and sounds (agent ADRs 0070 and 0072): a finger tap or a mouse click
+// toggles the hint or sound it is for, and closes the open hint when it is for anything else, wherever it lands; the
+// Pencil does neither. On the document and in the capture phase: panels keep their events to themselves, and a page's
+// drawing code must find the press (`hold` and `moved` tell a click on a hint from a stroke) and a prevented pointerup.
+document.addEventListener("pointerdown", (e) => {
+  presses.delete(e.pointerId); // one whose end never came
+  if (!current || e.pointerType === "pen" || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const finger = e.pointerType === "touch";
+  const { tool } = current;
+  const page = pageUnder(e);
+  presses.set(e.pointerId, {
+    page, x: e.clientX, y: e.clientY, t: e.timeStamp, moved: false,
+    hold: !finger && tool !== "eraser" && tool !== "text" && page?.el != null && targetAt(current, page, page.el, e.clientX, e.clientY, false) !== null,
+    barred: finger && (penBusy() || performance.now() - scrolledAt < GLIDE_STOP_MS),
   });
-  el.addEventListener("pointermove", (e) => {
-    const press = p.presses.get(e.pointerId);
-    if (!press || press.moved) return;
-    const samples = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
-    press.moved = [e, ...samples].some((ev) => far(press, ev));
-  });
-  el.addEventListener("pointercancel", (e) => p.presses.delete(e.pointerId));
-  el.addEventListener("pointerup", (e) => {
-    const press = p.presses.get(e.pointerId);
-    if (!press) return;
-    p.presses.delete(e.pointerId);
-    if (far(press, e)) press.moved = true;
-    const finger = e.pointerType === "touch";
-    if (!finger && s.tool === "eraser") return;
-    // A mouse press was judged where it began; a finger, like the Text tool's, where it lifts.
-    const target = finger ? targetAt(s, p, el, e.clientX, e.clientY, true) : targetAt(s, p, el, press.x, press.y, false);
-    if (!target) return;
-    prevent(e, "pointerup (hint or sound)"); // also when it is refused as a tap: the Text tool never types there
-    if (press.moved || (finger && (e.timeStamp - press.t > TAP_MS || press.barred || penBusy() || fingersTogether))) {
-      dlog("hint or sound tap rejected");
-      return;
-    }
-    if ("label" in target) toggleHint(s, p, target);
-    else toggleSound(s, p, target);
-  });
-}
+}, true);
+document.addEventListener("pointermove", (e) => {
+  const press = presses.get(e.pointerId);
+  if (!press || press.moved) return;
+  const samples = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+  press.moved = [e, ...samples].some((ev) => far(press, ev));
+}, true);
+document.addEventListener("pointercancel", (e) => presses.delete(e.pointerId), true);
+document.addEventListener("pointerup", (e) => {
+  const press = presses.get(e.pointerId);
+  presses.delete(e.pointerId);
+  const s = current;
+  if (!press || !s) return;
+  if (far(press, e)) press.moved = true;
+  const finger = e.pointerType === "touch";
+  const p = press.page;
+  // A mouse press was judged where it began; a finger, like the Text tool's, where it lifts.
+  const target = !p?.el ? null : finger ? targetAt(s, p, p.el, e.clientX, e.clientY, true) : targetAt(s, p, p.el, press.x, press.y, false);
+  const toggles = target !== null && (finger || s.tool !== "eraser"); // the mouse eraser only erases
+  if (toggles) prevent(e, "pointerup (hint or sound)"); // also when it is refused as a tap: the Text tool never types there
+  if (press.moved || (finger && (e.timeStamp - press.t > TAP_MS || press.barred || penBusy() || fingersTogether))) {
+    if (toggles) dlog("hint or sound tap rejected");
+    return;
+  }
+  const open = s.pages.find((q) => q.openHint);
+  if (open?.openHint && open.openHint !== target) toggleHint(s, open, open.openHint);
+  if (!p || !toggles) return;
+  if ("label" in target) toggleHint(s, p, target);
+  else toggleSound(s, p, target);
+}, true);
 
 /** @param {Session} s @param {PageState} p @param {HTMLElement} el */
 function attachDrawing(s, p, el) {
@@ -3076,7 +3086,7 @@ function attachDrawing(s, p, el) {
     }
     /** @type {Stroke} */
     const stroke = { id: newId(), color: s.color, width: PEN_SIZES[penSize], points: [point(e)] };
-    const press = p.presses.get(e.pointerId);
+    const press = presses.get(e.pointerId);
     active = { id: e.pointerId, stroke, held: press?.hold ? press : null };
     if (!active.held) begin(stroke);
   });
@@ -3234,7 +3244,6 @@ function addPageEl(s, p, list, prev) {
   if (s.readOnly) {
     p.el = el;
     renderLayer(s, p);
-    attachTaps(s, p, el);
     addPanels(s, p);
     list.append(h("div", { class: "slot" }, el));
     s.observer?.observe(el);
@@ -3254,7 +3263,6 @@ function addPageEl(s, p, list, prev) {
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   renderLayer(s, p);
-  attachTaps(s, p, el); // also on an empty layer, it may fill live; before attachDrawing: its listeners decide first whether a press is a tap
   addPanels(s, p);
   p.caption = caption;
   const slot = h("div", { class: "slot" }, el, caption);
@@ -3363,7 +3371,7 @@ function newPage(raw, sheetId) {
   return {
     id: raw.id, sheetId, background: raw.background, strokes: [], editing: null, erased: new Set(), loaded: false,
     loading: null, buffer: null, active: null, prov: new Map(), onGone: null, dropped: false, el: null, canvas: null, img: null, caption: null,
-    audio: [], recorders: [], panels: new Set(), hints: [], openHint: null, sounds: [], layer: null, presses: new Map(),
+    audio: [], recorders: [], panels: new Set(), hints: [], openHint: null, sounds: [], layer: null,
   };
 }
 
