@@ -313,6 +313,11 @@ final class InkPadUITests: XCTestCase {
         let scratchBefore = pressed("Scratch out to erase")
         tap(web, "Scratch out to erase")
         XCTAssertNotEqual(pressed("Scratch out to erase"), scratchBefore, "Scratch did not flip")
+        // The lock is saved on the device: put it back
+        let lockBefore = pressed("Lock page buttons")
+        tap(web, "Lock page buttons")
+        XCTAssertNotEqual(pressed("Lock page buttons"), lockBefore, "Lock did not flip")
+        tap(web, "Lock page buttons")
         tap(web, "Undo") // nothing to undo: must not break
         tap(web, "Debug")
         XCTAssertTrue(el(web, "Flag").waitForExistence(timeout: 10), "Debug did not open its panel")
@@ -436,14 +441,48 @@ final class InkPadUITests: XCTestCase {
 
         let playShort = el(web, "Play sound 2"), stopShort = el(web, "Stop sound 2")
         let second = spot(playShort)
-        for (speed, seconds) in [("normal", 11.0), ("slow", 17.0)] { // 12 s, then 12 s at 0.65 speed
+        func playToItsEnd() -> TimeInterval {
             let start = Date()
             second.tap()
-            XCTAssertTrue(stopShort.waitForExistence(timeout: 10), "the \(speed) play did not start")
+            XCTAssertTrue(stopShort.waitForExistence(timeout: 15), "the short clip did not start")
             XCTAssertTrue(playShort.waitForExistence(timeout: 60), "the clip never ended: it was not playing")
-            XCTAssertGreaterThan(Date().timeIntervalSince(start), seconds, "the \(speed) play ended too early")
+            return Date().timeIntervalSince(start)
         }
+        XCTAssertGreaterThan(playToItsEnd(), 11, "the normal play ended too early") // 12 s
+        // 12 s at 0.65 speed, but only when the tap comes within 3 s of the end (#241): one that comes late plays at normal
+        // speed, and the next can be slow again
+        XCTAssertTrue((1...3).contains { _ in playToItsEnd() > 17 }, "no repeat played slowly")
         XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a tap on a sound drew a stroke")
+    }
+
+    /// A tap on another speaker while one plays stops the first and really plays the second: both share one player, and
+    /// iOS must accept its new clip in the middle of the old one.
+    func testATapOnAnotherSoundWhileOnePlaysGoesOverToIt() throws {
+        try XCTSkipIf(audioSheet.isEmpty || space.isEmpty, "no space folder (run ios/sim-test.sh)")
+        let s = newSheet("Sound Change")
+        let folder = "\(space)/sheets/\(s.id)"
+        let clip = try Data(contentsOf: URL(fileURLWithPath: "\(space)/sheets/\(audioSheet)/audio-a00000000001.mp3"))
+        let long = Data((0..<10).map { _ in clip }.joined()) // 2 minutes: neither ends by itself during the test
+        var items: [[String: Any]] = []
+        for n in 1...2 {
+            try long.write(to: URL(fileURLWithPath: "\(folder)/sound-e0000000000\(n).mp3"))
+            items.append(["id": "e0000000000\(n)", "page": s.pages[0], "box": [300, 300 + 200 * n, 200, 40]])
+        }
+        try JSONSerialization.data(withJSONObject: ["items": items]).write(to: URL(fileURLWithPath: "\(folder)/sounds.json"), options: .atomic)
+        let (_, web) = launch("#/sheet/\(s.id)")
+        XCTAssertTrue(el(web, "Play sound 2").waitForExistence(timeout: 30), "no speakers on the page")
+        let origin = web.frame.origin
+        let spots = (1...2).map { n -> XCUICoordinate in
+            let at = el(web, "Play sound \(n)").frame
+            return web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX - origin.x, dy: at.midY - origin.y))
+        }
+        for n in [1, 2, 1, 2] {
+            spots[n - 1].tap()
+            XCTAssertTrue(el(web, "Stop sound \(n)").waitForExistence(timeout: 15), "sound \(n) did not start")
+            XCTAssertTrue(el(web, "Play sound \(3 - n)").exists, "sound \(3 - n) did not stop")
+            sleep(2)
+            XCTAssertTrue(el(web, "Stop sound \(n)").exists, "sound \(n) did not keep playing")
+        }
     }
 
     // MARK: 7: audio

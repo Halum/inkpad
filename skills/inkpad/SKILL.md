@@ -199,7 +199,7 @@ When the page tests the very thing a hint would tell, write a clue, not the answ
 
 ## Add sounds to a page (hear a word or a sentence)
 
-A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, the next play is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
+A sound is a small speaker at the upper corner of words of the page; a finger tap plays a recording of them, a repeat within 3 seconds is slow. Use it for single words and sentences, and an audio item for a listening track. The Pencil writes over it, and it is not in the page PNG. At most 60 per page.
 
 1. Measure the words as for a hint, as one box `[x, y, w, h]`; for a sentence that wraps, only its part on the last line. The speaker takes about 25 units beside the box, at its top: right of it, or left of it with `"side": "left"` when print follows right behind the words.
 2. Pick a sound id: 12 lowercase hex (`openssl rand -hex 6`).

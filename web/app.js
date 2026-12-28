@@ -79,7 +79,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
  * @property {Record<string, Mark[]>} marks
  * @property {Placed} placed the audio items, recorders, cameras, hints and sounds on the pages, in step with the server (agent ADR 0079)
  * @property {number} speed the playback speed of every audio bar on the sheet, 1 whenever it is opened
- * @property {{ id: string, slow: boolean } | null} heard the sound played last: played again, it changes its speed
+ * @property {{ id: string, slow: boolean, until: number } | null} heard the sound played last and when it stopped (ms): played again soon, it changes its speed
  * @property {PenColor | "eraser" | "text"} tool
  * @property {PenColor} color the selected pen colour, also while the eraser or Text is chosen
  * @property {boolean} marksOn
@@ -373,14 +373,12 @@ function askWhat() {
 }
 
 /**
- * Press of an Ask Claude control: choose check, make or update with a note, then send it for one
+ * Send what an Ask Claude control's dialog chose (check, make or update, with a note) for one
  * page (or the whole sheet). The login session lets the device ask. The working state comes back
  * over the socket, never from this reply, so a fast run cannot leave it stuck.
- * @param {string} sheetId @param {string | null} pageId
+ * @param {string} sheetId @param {string | null} pageId @param {{ kind: string, note: string }} choice
  */
-async function askClaude(sheetId, pageId) {
-  const choice = await askWhat();
-  if (!choice) return;
+async function askClaude(sheetId, pageId, choice) {
   /** @type {Record<string, string>} */
   const body = { kind: choice.kind };
   if (pageId && choice.kind !== "make") body.page = pageId; // a make is about the whole sheet
@@ -409,9 +407,11 @@ function wireAsk(sheetId, pageId, b) {
   b.disabled = agentState === "working";
   askButtons.add(b);
   b.addEventListener("click", async () => {
+    const choice = await askWhat(); // the open dialog keeps a second press off; disabled in the middle of its press, a button can stay lit on an iPad
+    if (!choice) return;
     b.disabled = true; // no second press while this one is in flight
     try {
-      await askClaude(sheetId, pageId());
+      await askClaude(sheetId, pageId(), choice);
     } finally {
       b.disabled = agentState === "working";
     }
@@ -557,6 +557,9 @@ const ICONS = {
   record: ["M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"],
   discard: ["M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"],
   eraser: ["M8 20l-4-4a2 2 0 0 1 0-2.8L13.2 4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8L11 20", "M8 20h12", "M9 8.2l6.8 6.8"],
+  addPage: ["M6 3h12v18H6z", "M12 9v6M9 12h6"],
+  deletePage: ["M6 3h12v18H6z", "M9 12h6"],
+  lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -1046,7 +1049,8 @@ function dropAudio(p) {
 
 // ------------------------------------------------------------------ sounds (spec #207, agent ADR 0072)
 
-const SLOW = 0.65; // the speed of every second play of the same sound, its pitch kept
+const SLOW = 0.65; // the speed of a sound repeated soon, its pitch kept; repeated again, it is back to normal
+const REPEAT_MS = 3000; // soon: this long after the sound ended or was stopped
 /** One element for all sounds, without a file until one is tapped: a page may hold 60. */
 const soundPlayer = new Audio();
 soundPlayer.preservesPitch = true;
@@ -1072,6 +1076,7 @@ function stopSound(failed = false) {
   if (!was) return;
   sounding = null;
   if (failed) was.s.heard = null;
+  else if (was.s.heard) was.s.heard.until = Date.now(); // not performance.now(), which may stand still while the device sleeps
   soundPlayer.pause();
   showSound(was.p, was.id);
 }
@@ -1090,8 +1095,8 @@ function toggleSound(s, p, { item }) {
   stopSound();
   if (playingAudio !== soundPlayer) playingAudio?.pause();
   playingAudio = soundPlayer;
-  const slow = s.heard?.id === item.id && !s.heard.slow;
-  s.heard = { id: item.id, slow };
+  const slow = s.heard?.id === item.id && !s.heard.slow && Date.now() - s.heard.until < REPEAT_MS;
+  s.heard = { id: item.id, slow, until: 0 };
   const mine = { s, p, id: item.id };
   sounding = mine;
   soundPlayer.src = "/files/" + p.sheetId + "/" + item.file;
@@ -2046,6 +2051,26 @@ try {
 } catch {
   /* storage blocked: on */
 }
+
+const FOOTER_LOCK_KEY = "inkpad.footerLock";
+let footerLocked = false; // the buttons under the pages take no touch, so a resting palm cannot press them; saved per device
+try {
+  footerLocked = localStorage.getItem(FOOTER_LOCK_KEY) === "1";
+} catch {
+  /* storage blocked: unlocked */
+}
+document.body.classList.toggle("footer-locked", footerLocked);
+
+/**
+ * The button under a page that a pen or mouse press just began on: while locked, only that press may click it, once.
+ * Any other press forgets it, a touch anywhere included: iOS can move a finger's click to a button beside its pointerdown
+ * and calls that click a mouse one, and a palm that rested first can lift while the pen writes.
+ * @type {Element | null}
+ */
+let footerPress = null;
+document.addEventListener("pointerdown", (e) => {
+  footerPress = e.pointerType !== "touch" && e.target instanceof Element ? e.target.closest(".caption button") : null;
+}, true);
 
 /** @typedef {keyof typeof PEN_SIZES} PenSize */
 const PEN_SIZE_KEY = "inkpad.penSize";
@@ -3161,11 +3186,14 @@ function renumber(s) {
     const label = p.caption?.querySelector("span");
     if (label) label.textContent = "Page " + (i + 1) + " of " + s.pages.length;
     const [add, del] = p.caption?.querySelectorAll("button") ?? [];
-    add?.setAttribute("aria-label", "Add page below page " + (i + 1));
+    if (add) {
+      add.title = "Add page below page " + (i + 1);
+      add.setAttribute("aria-label", add.title);
+    }
     p.caption?.querySelector("button.ask")?.setAttribute("aria-label", "Ask AI about page " + (i + 1));
     if (del) {
-      del.setAttribute("aria-label", "Delete page " + (i + 1));
-      del.textContent = "Delete page " + (i + 1);
+      del.title = "Delete page " + (i + 1);
+      del.setAttribute("aria-label", del.title);
       /** @type {HTMLButtonElement} */ (del).disabled = s.pages.length === 1;
     }
   });
@@ -3212,13 +3240,17 @@ function addPageEl(s, p, list, prev) {
     s.observer?.observe(el);
     return;
   }
-  // Visible text starts the aria-label (axe label-content-name-mismatch); renumber adds the page number.
-  const del = h("button", { type: "button", class: "danger" }, "Delete page");
-  const add = h("button", { type: "button" }, "Add page below");
+  // renumber names both, with the page number.
+  const del = h("button", { type: "button", class: "icon danger" }, icon("deletePage"));
+  const add = h("button", { type: "button", class: "icon" }, icon("addPage"));
   const actions = h("div", { class: "actions" }, add, del);
   const ask = h("button", { type: "button" }, "Ask AI");
   wireAsk(p.sheetId, () => p.id, ask);
   actions.append(ask);
+  actions.addEventListener("click", (e) => {
+    if (footerLocked && e.detail !== 0 && footerPress !== e.target) e.stopPropagation(); // a keyboard click has detail 0
+    footerPress = null;
+  }, true); // capture: before the buttons' own listeners
   const caption = h("div", { class: "caption" }, h("span"), actions);
   p.el = el;
   renderLayer(s, p);
@@ -3725,6 +3757,18 @@ async function showSheet(id, token) {
     }
     s.refreshTools();
   });
+  const lock = h("button", { type: "button", class: "icon", "aria-label": "Lock page buttons", title: "Lock page buttons", "aria-pressed": String(footerLocked) }, icon("lock"));
+  lock.addEventListener("click", () => {
+    footerLocked = !footerLocked;
+    lock.setAttribute("aria-pressed", String(footerLocked));
+    document.body.classList.toggle("footer-locked", footerLocked);
+    try {
+      if (footerLocked) localStorage.setItem(FOOTER_LOCK_KEY, "1");
+      else localStorage.removeItem(FOOTER_LOCK_KEY);
+    } catch {
+      /* session only */
+    }
+  });
   const undo = h("button", { type: "button", "aria-label": "Undo", class: "glyph" }, "↶");
   const redo = h("button", { type: "button", "aria-label": "Redo", class: "glyph" }, "↷");
   const marks = h("button", { type: "button", "aria-pressed": "true" }, "Marks");
@@ -3757,7 +3801,7 @@ async function showSheet(id, token) {
   bar.className = "two-rows";
   bar.replaceChildren(
     h("div", { class: "row" }, back, h("h1", { title: data.name }, data.name), versionEl, marks, askSheet, hereEl, statusEl),
-    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
+    h("div", { class: "row tools" }, group(...pens), group(...sizes.map(([, b]) => b)), h("div", { class: "group modes" }, eraser, text, scratch, lock, penModeButton, ...(debugAllowed ? [debugButton] : [])), group(undo, redo)),
   );
   view.replaceChildren(list);
   s.refreshTools();
