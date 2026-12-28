@@ -1,0 +1,46 @@
+name: simulator
+
+# The iPad shell's UI tests (docs/ios-shell.md, agent ADR 0081). About 30 minutes, so a pull request waits
+# for it only when it changes the shell; the page's files start it on develop, after the merge.
+on:
+  push:
+    branches: [develop]
+    paths: ["ios/**", "web/**", ".github/workflows/simulator.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/simulator.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipad:
+    name: iPad simulator
+    # the only free image with the iPadOS 27 SDK
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Python packages
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install websockets==17.4 Pillow==13.0.0
+      - name: The simulator sim-test.sh asks for
+        # booted first: an app launch during the boot timed out
+        run: |
+          id=$(xcrun simctl create "iPad Pro 11-inch (M1)" \
+            com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation \
+            com.apple.CoreSimulator.SimRuntime.iOS-27-2)
+          xcrun simctl bootstatus "$id" -b > /dev/null
+      - name: Simulator suite
+        # the runner is overloaded and now and then loses a swipe or an app launch: a test is red when it fails twice in a row
+        run: ios/sim-test.sh -retry-tests-on-failure -test-iterations 2
