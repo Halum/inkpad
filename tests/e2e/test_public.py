@@ -244,6 +244,10 @@ def test_a_member_opens_the_hints_of_a_public_sheet_and_of_the_copy(member: Page
     expect(member.locator(".hint-text")).to_have_text(["the cup"])  # one open at a time
     member.mouse.click(*click_at(member, 300, 415))
     expect(label(member)).to_have_count(0)
+    tap(member, 300, 415)
+    expect(label(member)).to_be_visible()
+    tap(member, 800, 1000)  # nowhere near a hint
+    expect(label(member)).to_have_count(0)
     steps(member, *press("pen", [300, 415]))
     expect(label(member)).to_have_count(0)
     member.wait_for_timeout(650)  # the pen is no longer busy

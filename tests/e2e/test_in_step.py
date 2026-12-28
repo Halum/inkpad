@@ -191,7 +191,7 @@ def test_an_open_viewer_and_hint_and_an_upload_under_way_survive_a_reread(
     page.evaluate(HELD_UPLOAD)
     _pick(page, "a.png", _png(200, 100))
     page.wait_for_function("() => window.__send")
-    page.get_by_role("button", name="Photo 1 of 2").click()
+    page.get_by_role("button", name="Photo 1 of 2").press("Enter")  # a click would close the hint
     _sleep(page)
     assert app.client.delete(_photo_paths(app, sheet)[1]).status == 200
     _wake(page)
