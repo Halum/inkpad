@@ -86,6 +86,10 @@ final class InkPadUITests: XCTestCase {
         return (app, web)
     }
 
+    func isPressed(_ b: XCUIElement) -> Bool {
+        b.isSelected || (b.value as? String) == "1" || (b.value as? String) == "true"
+    }
+
     /// A control by its accessible name, whatever its role (a button with aria-pressed is exposed as a toggle).
     func el(_ web: XCUIElement, _ name: String) -> XCUIElement {
         web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
@@ -279,8 +283,7 @@ final class InkPadUITests: XCTestCase {
         let (_, web) = launch("#/sheet/\(s.id)")
         XCTAssertTrue(el(web, "Black pen").waitForExistence(timeout: 30))
         func pressed(_ name: String) -> Bool {
-            let b = el(web, name)
-            return b.isSelected || (b.value as? String) == "1" || (b.value as? String) == "true"
+            isPressed(el(web, name))
         }
         for pen in ["Blue pen", "Red pen", "Black pen"] {
             tap(web, pen)
@@ -363,6 +366,16 @@ final class InkPadUITests: XCTestCase {
         sleep(1)
         word.tap()
         XCTAssertTrue(label.waitForNonExistence(timeout: 10), "a second tap did not close the hint")
+        // a tap anywhere else closes it too, and a toolbar button still acts (issue #249)
+        for (name, spot) in [("the page", hint.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 8))), ("the toolbar", el(web, "Eraser").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))] {
+            sleep(1)
+            word.tap()
+            XCTAssertTrue(label.waitForExistence(timeout: 10), "a finger tap did not open the hint again")
+            sleep(1)
+            spot.tap()
+            XCTAssertTrue(label.waitForNonExistence(timeout: 10), "a tap on \(name) did not close the hint")
+        }
+        XCTAssertTrue(isPressed(el(web, "Eraser")), "the toolbar tap that closed the hint did not choose the eraser")
         XCTAssertTrue(strokes(s.id, s.pages[0]).isEmpty, "a tap on a hint drew a stroke")
     }
 
