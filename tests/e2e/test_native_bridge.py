@@ -9,10 +9,11 @@ import shutil
 from typing import Any
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from tests.conftest import FIXTURES, App
 from tests.e2e.conftest import Ink
+from tests.e2e.test_hints import WORD, label, place, tap
 
 HANDLER = """
 window.__posted = [];
@@ -83,6 +84,22 @@ def test_a_native_tap_in_text_mode_opens_the_typed_answer(
     page.evaluate(f"({PEN})('up', [])")
     page.get_by_label("Typed answer").wait_for()
     assert ink.strokes(sheet) == []
+
+
+def test_native_writing_leaves_an_open_hint_open(
+    page: Page, app: App, ink: Ink, sheet: dict[str, Any]
+) -> None:
+    place(app, sheet, ([WORD], "the cup"))
+    left, top, _, _ = native_sheet(page, ink, sheet)
+    tap(page, 300, 415)
+    expect(label(page)).to_be_visible()
+    pts = [[left + 150, top + 500, 0.3], [left + 250, top + 500, 0.3]]
+    for moves in (pts[1:], []):  # a line, then a dot
+        page.evaluate(f"({PEN})('down', {pts[:1]})")
+        page.evaluate(f"({PEN})('move', {moves})")
+        page.evaluate(f"({PEN})('up', [])")
+    ink.wait_strokes(sheet, 2)
+    expect(label(page)).to_be_visible()
 
 
 def test_the_page_sends_the_native_side_the_page_rectangles(
