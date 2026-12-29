@@ -45,6 +45,8 @@ def test_create_blank_sheet(app: App) -> None:
             "pageCount": 1,
             "folder": None,
             "public": False,
+            "state": "fresh",
+            "answeredPages": 0,
         }
     ]
 

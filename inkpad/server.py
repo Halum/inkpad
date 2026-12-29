@@ -309,6 +309,12 @@ def make_handler(
             wants_body=True,
         ),
         route(
+            "PUT",
+            f"/api/sheets/(?P<sheet>{ID})/done",
+            lambda m, b: (200, own().set_done(m["sheet"], _obj(b).get("done"))),
+            wants_body=True,
+        ),
+        route(
             "POST",
             f"/api/sheets/(?P<sheet>{ID})/copy",
             lambda m, b: (201, spaces.copy_sheet(ctx.member, m["sheet"], _sheet_fields(b)[1])),

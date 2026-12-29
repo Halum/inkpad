@@ -113,7 +113,7 @@ const SCRATCH_LOG_POINTS = 1000; // a scratch log line holds at most this many p
 /** @typedef {{ id: string, file: string, uploaded: string, w: number, h: number }} PhotoItem */
 /** @typedef {{ id: string, page: string, x: number, y: number, label: string | null, photos: PhotoItem[] }} CameraItem */
 /** @typedef {{ id: string, name: string, pages: PageReply[], marks?: Record<string, Mark[]>, audio?: AudioItem[], recorders?: RecorderItem[], cameras?: CameraItem[], hints?: HintItem[], sounds?: SoundItem[], folder?: string | null, position?: Position | null, readOnly?: boolean }} SheetReply */
-/** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean }} SheetSummary */
+/** @typedef {{ id: string, name: string, updated: string, pageCount: number, folder: string | null, public?: boolean, state?: string, answeredPages?: number }} SheetSummary */
 /** @typedef {{ id: string, name: string, created: string, public?: boolean, parent?: string }} FolderRow */
 /** The admin's public sheets and folders as a member's list shows them (agent ADR 0034). */
 /** @typedef {{ id: string, name: string, updated: string, pageCount: number }} PublicSheet */
@@ -559,6 +559,9 @@ const ICONS = {
   addPage: ["M6 3h12v18H6z", "M12 9v6M9 12h6"],
   deletePage: ["M6 3h12v18H6z", "M9 12h6"],
   lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
+  fresh: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z"],
+  progress: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M12 3a9 9 0 0 1 0 18z"],
+  done: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M7.8 12.4l2.9 2.9 5.5-6"],
   debug: ["M8 9h8v6a4 4 0 0 1-8 0z", "M9 9a3 3 0 0 1 6 0", "M4 13h4M16 13h4M5 7l3 3M19 7l-3 3M5 20l3-3M19 20l-3-3"],
 };
 
@@ -3449,7 +3452,10 @@ function flushSheet(id) {
         if (msg.type === "ack" || !msg.retry) settle(id, msg.op);
         if (msg.type === "error" && !msg.retry) for (const d of dependents(q, msg.op)) settle(id, /** @type {string} */ (d.op)); // a refused add: its erase must not go
         if (msg.type === "ack" || !msg.retry) for (const m of held) if (m.op && q.has(m.op) && !blocked(q, m)) sock.send(wireOp(m));
-        if (!q.size) stop();
+        if (!q.size) {
+          stop();
+          void relist();
+        }
       }
     };
     sock.onclose = () => {
@@ -4056,7 +4062,9 @@ function sheetRow(sheet, lists, token, admin = false) {
   const { folders } = lists;
   const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
-  const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, count + ", changed " + when));
+  // No state: the server was not restarted since the update, so the row says nothing about it.
+  const says = !sheet.state ? count : sheet.state === "progress" ? "Worked on " + sheet.answeredPages + " of " + count : (sheet.state === "done" ? "Done, " : "Not started, ") + count;
+  const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, says + ", changed " + when));
   const rename = h("button", { type: "button", "aria-label": "Rename " + sheet.name }, "Rename");
   const move = h("button", { type: "button", "aria-label": "Move " + sheet.name + " to a folder" }, "Move");
   const del = h("button", { type: "button", class: "danger", "aria-label": "Delete " + sheet.name }, "Delete");
@@ -4083,7 +4091,25 @@ function sheetRow(sheet, lists, token, admin = false) {
   // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADRs 0034, 0056).
   if (admin && !viaFolder) actions.prepend(publicSwitch(sheet.name, "Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
   const pub = sheet.public === true || viaFolder;
-  return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), open, actions);
+  return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), ...(sheet.state ? [stateButton(sheet, token)] : []), open, actions);
+}
+
+/**
+ * The circle of a sheet row (agent ADR 0082): empty, half full or filled with a check. A tap marks the sheet done or takes that away.
+ * @param {SheetSummary} sheet @param {number} token
+ */
+function stateButton(sheet, token) {
+  const done = sheet.state === "done";
+  const [shape, label] = done ? ["done", "done, mark as not done"] : sheet.state === "progress" ? ["progress", "in progress, mark as done"] : ["fresh", "not started, mark as done"];
+  const button = h("button", { type: "button", class: "state " + shape, "aria-label": sheet.name + ": " + label }, icon(shape));
+  button.addEventListener("click", guarded(async () => {
+    const focused = document.activeElement === button;
+    await api("PUT", "/api/sheets/" + sheet.id + "/done", { done: !done });
+    await refreshList(token);
+    // The list was drawn anew: a keyboard stays on the same circle.
+    if (focused) /** @type {HTMLElement | null} */ (view.querySelector('li[data-id="' + sheet.id + '"] .state'))?.focus();
+  }));
+  return button;
 }
 
 /**
@@ -4092,6 +4118,21 @@ function sheetRow(sheet, lists, token, admin = false) {
  */
 function holds(id, folders, sheets) {
   return counted(folders.filter((f) => f.parent === id).length, sheets.filter((s) => s.folder === id).length).join(", ");
+}
+
+/**
+ * How the sheets in a folder and in every folder below it stand: "2 done, 3 in progress, 4 fresh", zero parts left out.
+ * @param {string} id @param {FolderRow[]} folders @param {SheetSummary[]} sheets
+ */
+function standing(id, folders, sheets) {
+  const parent = new Map(folders.map((f) => [f.id, f.parent]));
+  const inside = (/** @type {string | null | undefined} */ at) => {
+    while (at && at !== id) at = parent.get(at);
+    return at === id;
+  };
+  const states = sheets.filter((s) => inside(s.folder)).map((s) => s.state);
+  const parts = /** @type {[string, string][]} */ ([["done", "done"], ["progress", "in progress"], ["fresh", "fresh"]]);
+  return parts.map(([state, word]) => ({ n: states.filter((s) => s === state).length, word })).filter(({ n }) => n).map(({ n, word }) => n + " " + word).join(", ");
 }
 
 /** ["2 folders", "1 sheet"], zero parts left out. @param {number} folders @param {number} sheets */
@@ -4121,6 +4162,8 @@ function folderRow(folder, lists, token, admin = false) {
   const count = holds(folder.id, lists.folders, lists.sheets);
   const viaParent = publicAbove(folder.parent, lists.folders); // public through a folder above it
   const open = h("a", { class: "open", href: "#/folder/" + folder.id }, h("span", { class: "name" }, folder.name), h("span", { class: "meta" }, count));
+  const stand = standing(folder.id, lists.folders, lists.sheets);
+  if (stand) open.append(h("span", { class: "standing" }, stand));
   const rename = h("button", { type: "button", "aria-label": "Rename folder " + folder.name }, "Rename");
   const move = h("button", { type: "button", "aria-label": "Move " + folder.name + " to a folder" }, "Move");
   move.addEventListener("click", guarded(async () => {
@@ -4413,6 +4456,34 @@ let inFolder = "";
 /** Draw the list screen again, in the folder it is showing or in the main list. */
 /** @param {number} token */
 const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showList(token));
+
+/** The route token of the list screen once it is drawn, 0 on any other screen. @type {Promise<number>} */
+let listed = Promise.resolve(0);
+
+/**
+ * Ink written just before leaving a sheet may reach the server after the list was read: read the list again and change what
+ * the rows on screen say. The rows themselves stay, and so do a drag, the keyboard focus and the scroll.
+ */
+async function relist() {
+  const token = await listed;
+  if (!token || token !== route) return;
+  const rows = /** @type {HTMLElement[]} */ ([...view.querySelectorAll(".mine > li")]); // a list drawn anew meanwhile is newer than this reply
+  const lists = await loadLists(shownNotebook, false).catch(() => null);
+  if (!lists || token !== route) return;
+  for (const li of rows) {
+    const sheet = lists.sheets.find((s) => s.id === li.dataset.id);
+    const folder = lists.folders.find((f) => f.id === li.dataset.id);
+    const now = sheet ? sheetRow(sheet, lists, token) : folder ? folderRow(folder, lists, token) : null;
+    if (!now) continue;
+    li.querySelector(".open")?.replaceChildren(...(now.querySelector(".open")?.childNodes ?? []));
+    const circle = li.querySelector(".state");
+    const next = /** @type {HTMLElement | null} */ (now.querySelector(".state"));
+    if (!circle || !next || circle.className === next.className) continue;
+    const focused = document.activeElement === circle;
+    circle.replaceWith(next);
+    if (focused) next.focus();
+  }
+}
 
 /** Who is logged in on this device, fetched once per page load. @type {Promise<{ name: string, admin: boolean }> | null} */
 let me = null;
@@ -4881,6 +4952,8 @@ function navigate() {
       : shared
         ? showPublicFolder(/** @type {string} */ (shared[1]), token)
         : showList(token);
+  const onList = location.hash !== "#/members" && !match && !shared;
+  listed = task.then(() => (onList ? token : 0), () => 0);
   task.catch((err) => {
     view.replaceChildren(h("p", { class: "empty" }, "Could not load: " + String(err instanceof Error ? err.message : err)));
   });

@@ -47,6 +47,18 @@ A snapshot of a public sheet (or of a public folder's whole tree, as a new top-l
 **Sheet**:
 One piece of work in the notebook, made of one or more pages in a fixed order. _Avoid_: document, board, worksheet
 
+**Sheet state**:
+How far a member is with one of their own sheets, shown in the list: Fresh, In progress or Done. Each member's own: a public sheet never shows it and a copy starts Fresh. An **answer** is ink, a recording or a photo that is on the sheet now; marks, hints, sounds and Ask Claude runs are none. _Avoid_: Status, progress, completion
+
+**Fresh**:
+The state of a sheet with no answer on it that is not Done; its row says "Not started". _Avoid_: New, empty, unread
+
+**In progress**:
+The state of a sheet with at least one answer on it that is not Done; its row says on how many of its pages. It comes and goes by itself with the answers. _Avoid_: Started, open
+
+**Done**:
+The state a member gives a sheet by hand, a Fresh one too, and takes away by hand; a new answer takes it away as well. _Avoid_: Finished, completed, checked (a check is Claude's)
+
 **Page**:
 One A4 portrait surface of a sheet, with an optional background and the ink on it. _Avoid_: Canvas, slide
 
