@@ -4062,7 +4062,8 @@ function sheetRow(sheet, lists, token, admin = false) {
   const { folders } = lists;
   const when = new Date(sheet.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const count = sheet.pageCount + (sheet.pageCount === 1 ? " page" : " pages");
-  const says = sheet.state === "progress" ? "Worked on " + sheet.answeredPages + " of " + count : (sheet.state === "done" ? "Done, " : "Not started, ") + count;
+  // No state: the server was not restarted since the update, so the row says nothing about it.
+  const says = !sheet.state ? count : sheet.state === "progress" ? "Worked on " + sheet.answeredPages + " of " + count : (sheet.state === "done" ? "Done, " : "Not started, ") + count;
   const open = h("a", { class: "open", href: "#/sheet/" + sheet.id }, h("span", { class: "name" }, sheet.name), h("span", { class: "meta" }, says + ", changed " + when));
   const rename = h("button", { type: "button", "aria-label": "Rename " + sheet.name }, "Rename");
   const move = h("button", { type: "button", "aria-label": "Move " + sheet.name + " to a folder" }, "Move");
@@ -4090,7 +4091,7 @@ function sheetRow(sheet, lists, token, admin = false) {
   // A sheet in a public folder is public through the folder, so its own switch is not shown (agent ADRs 0034, 0056).
   if (admin && !viaFolder) actions.prepend(publicSwitch(sheet.name, "Public " + sheet.name, sheet.public === true, "/api/sheets/" + sheet.id, token));
   const pub = sheet.public === true || viaFolder;
-  return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), stateButton(sheet, token), open, actions);
+  return h("li", { class: "sheet" + (pub ? " is-public" : ""), "data-id": sheet.id }, gripButton(sheet.name), ...(sheet.state ? [stateButton(sheet, token)] : []), open, actions);
 }
 
 /**
@@ -4459,10 +4460,29 @@ const refreshList = (token) => (inFolder ? showFolder(inFolder, token) : showLis
 /** The route token of the list screen once it is drawn, 0 on any other screen. @type {Promise<number>} */
 let listed = Promise.resolve(0);
 
-/** Ink written just before leaving a sheet may reach the server after the list was read: read the list again, unless a row is being dragged. */
+/**
+ * Ink written just before leaving a sheet may reach the server after the list was read: read the list again and change what
+ * the rows on screen say. The rows themselves stay, and so do a drag, the keyboard focus and the scroll.
+ */
 async function relist() {
   const token = await listed;
-  if (token && token === route && !document.body.classList.contains("sorting")) await refreshList(token).catch(() => {});
+  if (!token || token !== route) return;
+  const rows = /** @type {HTMLElement[]} */ ([...view.querySelectorAll(".mine > li")]); // a list drawn anew meanwhile is newer than this reply
+  const lists = await loadLists(shownNotebook, false).catch(() => null);
+  if (!lists || token !== route) return;
+  for (const li of rows) {
+    const sheet = lists.sheets.find((s) => s.id === li.dataset.id);
+    const folder = lists.folders.find((f) => f.id === li.dataset.id);
+    const now = sheet ? sheetRow(sheet, lists, token) : folder ? folderRow(folder, lists, token) : null;
+    if (!now) continue;
+    li.querySelector(".open")?.replaceChildren(...(now.querySelector(".open")?.childNodes ?? []));
+    const circle = li.querySelector(".state");
+    const next = /** @type {HTMLElement | null} */ (now.querySelector(".state"));
+    if (!circle || !next || circle.className === next.className) continue;
+    const focused = document.activeElement === circle;
+    circle.replaceWith(next);
+    if (focused) next.focus();
+  }
 }
 
 /** Who is logged in on this device, fetched once per page load. @type {Promise<{ name: string, admin: boolean }> | null} */

@@ -4,10 +4,11 @@ import re
 from typing import Any
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.conftest import App
 from tests.e2e.conftest import AXE, Ink
+from tests.e2e.test_drag_order import hover, lift, make, names
 from tests.e2e.test_nested_folders import make_folder
 from tests.integration.test_sheet_states import two_pages, write
 
@@ -52,25 +53,90 @@ def test_writing_on_a_sheet_shows_in_its_row_on_the_way_back(
     expect_row(page, sheet, "in progress, mark as done", "Worked on 1 of 2 pages")
 
 
-def test_an_answer_that_reaches_the_server_after_the_list_still_shows(
-    page: Page, app: App, ink: Ink
-) -> None:
-    sheet = app.new_sheet()
+# The sheet's own socket never sends an op, so the stroke is still queued when the list loads; the
+# socket that sends the queue afterwards waits until the test sets window.release.
+HOLD_OPS_JS = """
+() => {
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (location.hash.startsWith('#/sheet/')) return;
+    const wait = () => (window.release ? send.call(this, data) : setTimeout(wait, 20));
+    wait();
+  };
+}
+"""
+
+
+def leave_with_queued_ink(page: Page, ink: Ink, sheet: dict[str, Any]) -> None:
     ink.open_sheet(sheet)
-    # The stroke stays queued: the sheet's socket never sends an op, the one that flushes does.
-    page.evaluate(
-        """() => {
-          const send = WebSocket.prototype.send;
-          WebSocket.prototype.send = function (data) {
-            if (location.hash.startsWith('#/sheet/')) return;
-            setTimeout(() => send.call(this, data), 700);
-          };
-        }"""
-    )
+    page.evaluate(HOLD_OPS_JS)
     ink.draw(LINE)
     back(page)
     expect_row(page, sheet, "not started, mark as done", "Not started, 1 page")
+
+
+def test_an_answer_that_reaches_the_server_after_the_list_still_shows(
+    page: Page, app: App, ink: Ink
+) -> None:
+    folder = make_folder(app, "A1")
+    sheet, inside = app.new_sheet(), app.new_sheet("Inside")
+    file_in(app, inside, folder)
+    leave_with_queued_ink(page, ink, sheet)
+    write(app, inside)
+    page.get_by_role("button", name="Rename Test").focus()
+    page.evaluate("window.release = true")
     expect_row(page, sheet, "in progress, mark as done", "Worked on 1 of 1 page")
+    expect(li(page, folder).locator(".standing")).to_have_text("1 in progress")
+    expect(page.get_by_role("button", name="Rename Test")).to_be_focused()
+
+
+def test_late_ink_keeps_the_focus_on_the_circle(page: Page, app: App, ink: Ink) -> None:
+    sheet = app.new_sheet()
+    leave_with_queued_ink(page, ink, sheet)
+    circle(page, sheet).focus()
+    page.evaluate("window.release = true")
+    expect_row(page, sheet, "in progress, mark as done", "Worked on 1 of 1 page")
+    expect(circle(page, sheet)).to_be_focused()
+
+
+def test_late_ink_leaves_a_drag_alone_that_began_meanwhile(page: Page, app: App, ink: Ink) -> None:
+    sheet = make(app, "Alpha")
+    make(app, "Beta")
+    leave_with_queued_ink(page, ink, sheet)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+        if len(held) > 1:  # only the first one waits
+            route.continue_()
+
+    page.route("**/api/sheets*", hold)
+    page.evaluate("window.release = true")
+    ink.wait_for(lambda: len(held) == 1)  # the list is being read again
+    lift(page, "Beta")
+    hover(page, "Alpha", "bottom")
+    held[0].continue_()
+    expect_row(page, sheet, "in progress, mark as done", "Worked on 1 of 1 page")
+    page.mouse.up()
+    expect(names(page)).to_have_text(["Alpha", "Beta"])
+    order = app.client.get("/api/sheets").json["order"]["main"]
+    assert order[0] == sheet["id"]
+
+
+def test_a_server_that_does_not_know_states_yet_gets_plain_rows(page: Page, app: App) -> None:
+    sheet = app.new_sheet()
+
+    def older(route: Route) -> None:
+        reply = route.fetch()
+        body = reply.json()
+        for row in body["sheets"]:
+            del row["state"], row["answeredPages"]
+        route.fulfill(response=reply, json=body)
+
+    page.route("**/api/sheets", older)
+    page.goto("/")
+    expect(li(page, sheet).locator(".meta")).to_have_text(re.compile("^1 page, changed "))
+    expect(circle(page, sheet)).to_have_count(0)
 
 
 def test_the_circle_marks_done_and_takes_it_away_and_writing_does_too(

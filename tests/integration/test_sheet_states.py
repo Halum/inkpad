@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -171,17 +172,61 @@ def test_damaged_ink_counts_as_an_answer_and_the_list_still_loads(app: App) -> N
     assert ink.read_text() == "{not json"
 
 
+def test_ink_nested_too_deep_breaks_neither_the_list_nor_a_start(
+    start: Callable[..., App], tmp_path: Path
+) -> None:
+    app = start()
+    sheet = app.new_sheet()
+    ink = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
+    ink.write_text("[" * 200_000)
+    assert state(app, sheet) == ("progress", 1)
+    assert state(start(tmp_path / "data"), sheet) == ("progress", 1)
+    assert ink.stat().st_size == 200_000
+
+
+def test_the_list_reads_old_ink_in_a_folder_it_cannot_write_to(app: App) -> None:
+    sheet = app.new_sheet()
+    ink = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
+    ink.write_text(json.dumps({"strokes": [{k: v for k, v in stroke().items() if k != "id"}]}))
+    ink.parent.chmod(0o555)
+    try:
+        assert state(app, sheet) == ("progress", 1)
+    finally:
+        ink.parent.chmod(0o755)
+
+
+def test_ink_that_can_be_read_again_is_read_again(app: App) -> None:
+    sheet = app.new_sheet()
+    ink = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
+    ink.write_text('{"strokes": [], "erased": [], "ops": [], "rev": 1}')
+    ink.chmod(0)
+    assert state(app, sheet) == ("progress", 1)
+    ink.chmod(0o644)
+    assert state(app, sheet) == ("fresh", 0)
+
+
 def test_the_list_does_not_read_ink_again_that_has_not_changed(app: App) -> None:
     sheet = app.new_sheet()
-    write(app, sheet)
     ink = app.page_path(sheet["id"], sheet["pages"][0]["id"], ".ink.json")
-    before = ink.stat()
-    empty = b'{"strokes": [], "erased": [], "ops": [], "rev": 1}'
-    ink.write_bytes(empty.ljust(before.st_size))  # in place, and it looks untouched
-    os.utime(ink, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert state(app, sheet) == ("progress", 1)
-    os.utime(ink)
-    assert state(app, sheet) == ("fresh", 0)
+    ink.write_text(json.dumps({"strokes": [stroke()], "erased": [], "ops": [], "rev": 1}))
+    opened: list[str] = []
+    watching = True
+
+    def watch(event: str, args: tuple[Any, ...]) -> None:  # a hook stays for the whole process
+        if watching and event == "open" and str(args[0]) == str(ink):
+            opened.append(event)
+
+    sys.addaudithook(watch)
+    try:
+        assert state(app, sheet) == ("progress", 1)
+        assert len(opened) == 1
+        assert state(app, sheet) == ("progress", 1)
+        assert len(opened) == 1
+        os.utime(ink)
+        assert state(app, sheet) == ("progress", 1)
+        assert len(opened) == 2
+    finally:
+        watching = False
 
 
 # -- Done, said by hand --------------------------------------------------------------------------

@@ -254,16 +254,16 @@ def _fsync_dir(folder: Path) -> None:
         os.close(fd)
 
 
-_Stamp = tuple[int, int, int]
+_Stamp = tuple[int, int, int, int]
 
 
 def _stamp(path: Path) -> _Stamp | None:
-    """What changes whenever a file is written or replaced; None when there is none."""
+    """What changes whenever a file is written, replaced or made readable; None without one."""
     try:
         st = path.lstat()
     except OSError:
         return None
-    return st.st_ino, st.st_mtime_ns, st.st_size
+    return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
 
 
 def _dump(obj: object) -> bytes:
@@ -491,9 +491,9 @@ class Store:
         self._migrate_notebooks()
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
-        # (sheet, page) -> its ink file's stamp when last read or written, and whether it held ink:
+        # sheet -> page -> its ink file's stamp when last read or written, and whether it held ink:
         # what the list says without reading ink again (agent ADR 0082)
-        self._inked: dict[tuple[str, str], tuple[_Stamp, bool]] = {}
+        self._inked: dict[str, dict[str, tuple[_Stamp, bool]]] = {}
         self._closed = False
         self._mark_stale_pages()
         self._renderer = threading.Thread(target=self._render_loop, daemon=True)
@@ -1885,6 +1885,7 @@ class Store:
         del sheet["pages"][index]
         sheet["updated"] = _now()
         self._write_sheet(sheet)
+        self._inked.get(sheet_id, {}).pop(page_id, None)
 
     # -- changes made by an Ask Claude run (agent ADR 0020) ------------------
 
@@ -1984,37 +1985,49 @@ class Store:
     # -- ink and page PNGs --------------------------------------------------
 
     def _has_ink(self, sheet_id: str, page_id: str) -> bool:
-        """Whether a stroke or text item is on the page, reading its file only when it changed.
-        A damaged file counts: something was written there. The lock is held."""
+        """Whether a stroke or text item is on the page, for the list: it reads the file only when
+        it changed, and never writes or fails. A file that cannot be read counts: something was
+        written there. The lock is held."""
         stamp = _stamp(self._sheet_dir(sheet_id) / f"{page_id}.ink.json")
         if stamp is None:
             return False
-        known = self._inked.get((sheet_id, page_id))
-        if known is None or known[0] != stamp:
-            try:
-                known = (stamp, bool(self._read_ink(sheet_id, page_id)["strokes"]))
-            except CorruptError:
-                known = (stamp, True)
-            self._inked[(sheet_id, page_id)] = known
-        return known[1]
+        known = self._inked.get(sheet_id, {}).get(page_id)
+        if known is not None and known[0] == stamp:
+            return known[1]
+        try:
+            held = bool(self._load_ink(sheet_id, page_id)[0]["strokes"])
+        except CorruptError:  # logged by the reader
+            held = True
+        except Exception:
+            log.exception("could not read the ink of page %s/%s", sheet_id, page_id)
+            held = True
+        self._remember_ink(sheet_id, page_id, stamp, held=held)
+        return held
 
-    def _read_ink(self, sheet_id: str, page_id: str) -> Ink:
-        """The page's ink, under the lock; old strokes get ids (file rewritten)."""
+    def _remember_ink(self, sheet_id: str, page_id: str, stamp: _Stamp, *, held: bool) -> None:
+        self._inked.setdefault(sheet_id, {})[page_id] = (stamp, held)
+
+    def _load_ink(self, sheet_id: str, page_id: str) -> tuple[Ink, bool]:
+        """The page's ink, and whether the file has strokes from before ids; writes nothing."""
         path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
         stamp = _stamp(path)
         try:
             raw = json.loads(read_regular(path).decode("utf-8"))
             ink = _validate_ink(raw)  # same rules as on write, ranges excepted
         except FileNotFoundError:
-            return {"strokes": [], "erased": [], "ops": [], "rev": 0}
-        except (OSError, ValueError, InvalidError) as exc:
+            return {"strokes": [], "erased": [], "ops": [], "rev": 0}, False
+        except (OSError, ValueError, RecursionError, InvalidError) as exc:
             log.error("corrupt ink file %s: %s", path, exc)  # noqa: TRY400
             raise CorruptError("ink file for this page is corrupt") from exc
-        if any("id" not in stroke for stroke in raw["strokes"]):
-            _atomic_write(path, _dump(ink))
-            stamp = _stamp(path)
         if stamp is not None:
-            self._inked[(sheet_id, page_id)] = (stamp, bool(ink["strokes"]))
+            self._remember_ink(sheet_id, page_id, stamp, held=bool(ink["strokes"]))
+        return ink, any("id" not in stroke for stroke in raw["strokes"])
+
+    def _read_ink(self, sheet_id: str, page_id: str) -> Ink:
+        """The page's ink, under the lock; old strokes get ids (file rewritten)."""
+        ink, old = self._load_ink(sheet_id, page_id)
+        if old:
+            _atomic_write(self._sheet_dir(sheet_id) / f"{page_id}.ink.json", _dump(ink))
         return ink
 
     def get_ink(self, sheet_id: str, page_id: str) -> InkView:
@@ -2055,7 +2068,7 @@ class Store:
             path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
             _atomic_write(path, _dump(ink))
             if (stamp := _stamp(path)) is not None:
-                self._inked[(sheet_id, page_id)] = (stamp, bool(ink["strokes"]))
+                self._remember_ink(sheet_id, page_id, stamp, held=bool(ink["strokes"]))
             if changed:
                 sheet["updated"] = _now()
                 if op["type"] == "add":  # a new answer; a restore brings back an old one
@@ -2552,6 +2565,7 @@ class Store:
 
     def _trash_sheet(self, sheet_id: str, stamp: str) -> None:
         self._sheet_dir(sheet_id).rename(self.trash / f"{stamp}-{sheet_id}")
+        self._inked.pop(sheet_id, None)
 
 
 def _read_update(folder: Path) -> list[Json]:
