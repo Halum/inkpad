@@ -100,6 +100,7 @@ class Sheet(TypedDict):
     folder: NotRequired[str | None]  # id in folders.json; absent or None means no folder
     public: NotRequired[bool]  # the admin's switch (agent ADR 0034); absent means not public
     notebook: NotRequired[object]  # as stored, maybe dangling: read it through _Lists.of
+    done: NotRequired[bool]  # the owner said so (agent ADR 0082); absent means not done
 
 
 class Notebook(TypedDict):
@@ -251,6 +252,18 @@ def _fsync_dir(folder: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+_Stamp = tuple[int, int, int]
+
+
+def _stamp(path: Path) -> _Stamp | None:
+    """What changes whenever a file is written or replaced; None when there is none."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _dump(obj: object) -> bytes:
@@ -422,9 +435,9 @@ def _free_name(folders: list[Folder], name: str) -> str:
     return found
 
 
-def _public_flag(value: object) -> bool:
+def _flag(name: str, value: object) -> bool:
     if not isinstance(value, bool):
-        raise InvalidError("public must be true or false")
+        raise InvalidError(f"{name} must be true or false")
     return value
 
 
@@ -478,6 +491,9 @@ class Store:
         self._migrate_notebooks()
         self._wake = threading.Condition(self._lock)
         self._dirty: dict[tuple[str, str], None] = {}  # pages to render, oldest first
+        # (sheet, page) -> its ink file's stamp when last read or written, and whether it held ink:
+        # what the list says without reading ink again (agent ADR 0082)
+        self._inked: dict[tuple[str, str], tuple[_Stamp, bool]] = {}
         self._closed = False
         self._mark_stale_pages()
         self._renderer = threading.Thread(target=self._render_loop, daemon=True)
@@ -639,6 +655,7 @@ class Store:
                     raise UnsupportedError("the body is not audio/mp4, audio/webm or audio/ogg")
                 with self._lock:
                     self._recorder(sheet_id, recorder_id)  # the page may have gone meanwhile
+                    self._take_done_away(sheet_id)
                     self._trash_recording(sheet_id, recorder_id)
                     tmp.replace(folder / f"recording-{recorder_id}.{ext}")
                     record = {"lang": lang, "state": "transcribing", "recorded": _now()}
@@ -671,6 +688,7 @@ class Store:
                 w, h = _photo_jpeg(tmp, jpg)
                 with self._lock:
                     _room_on(self._camera(sheet_id, camera_id))  # it may have gone meanwhile
+                    self._take_done_away(sheet_id)
                     pid = _new_id()
                     photo: Photo = {
                         "id": pid,
@@ -1137,7 +1155,7 @@ class Store:
 
     def set_public(self, sheet_id: str, public: object) -> SheetView:
         """Switch a sheet's own public flag; sharing is not an edit, so `updated` stays."""
-        flag = _public_flag(public)
+        flag = _flag("public", public)
         with self._lock:
             sheet = self._read_sheet(sheet_id)
             sheet["public"] = flag
@@ -1145,7 +1163,7 @@ class Store:
             return self._full(sheet)
 
     def set_folder_public(self, folder_id: str, public: object) -> Folder:
-        flag = _public_flag(public)
+        flag = _flag("public", public)
         with self._lock:
             folders = self._read_folders()
             folder = self._find_folder(folders, folder_id)
@@ -1748,6 +1766,7 @@ class Store:
                     "pageCount": len(sheet["pages"]),
                     "folder": self._folder_of(sheet, known),
                     "public": sheet.get("public") is True,
+                    **self._standing(sheet),
                 }
                 for sheet in lists.sheets
                 if target is None or lists.of[sheet["id"]] == target
@@ -1756,6 +1775,33 @@ class Store:
         rows.sort(key=lambda r: r["created"], reverse=True)
         rows.sort(key=lambda r: r["updated"], reverse=True)
         return rows, target
+
+    def _standing(self, sheet: Sheet) -> Json:
+        """How far the sheet's owner is with it (agent ADR 0082); the lock is held."""
+        spoken = self._placed(sheet).answered()
+        pages = [p["id"] for p in sheet["pages"]]
+        count = sum(page in spoken or self._has_ink(sheet["id"], page) for page in pages)
+        state = "done" if sheet.get("done") is True else "progress" if count else "fresh"
+        return {"state": state, "answeredPages": count}
+
+    def set_done(self, sheet_id: str, done: object) -> SheetView:
+        """Mark a sheet done or take that away; its changed time stays, so its place does too."""
+        on = _flag("done", done)
+        with self._lock:
+            sheet = self._read_sheet(sheet_id)
+            if on:
+                sheet["done"] = True
+            else:
+                sheet.pop("done", None)
+            self._write_sheet(sheet)
+            return self._full(sheet)
+
+    def _take_done_away(self, sheet_id: str) -> None:
+        """A new recording or photo is about to land on the sheet; the lock is held."""
+        sheet = self._read_sheet(sheet_id)
+        if "done" in sheet:
+            del sheet["done"]
+            self._write_sheet(sheet)
 
     def get_sheet(self, sheet_id: str) -> SheetView:
         with self._lock:
@@ -1937,9 +1983,25 @@ class Store:
 
     # -- ink and page PNGs --------------------------------------------------
 
+    def _has_ink(self, sheet_id: str, page_id: str) -> bool:
+        """Whether a stroke or text item is on the page, reading its file only when it changed.
+        A damaged file counts: something was written there. The lock is held."""
+        stamp = _stamp(self._sheet_dir(sheet_id) / f"{page_id}.ink.json")
+        if stamp is None:
+            return False
+        known = self._inked.get((sheet_id, page_id))
+        if known is None or known[0] != stamp:
+            try:
+                known = (stamp, bool(self._read_ink(sheet_id, page_id)["strokes"]))
+            except CorruptError:
+                known = (stamp, True)
+            self._inked[(sheet_id, page_id)] = known
+        return known[1]
+
     def _read_ink(self, sheet_id: str, page_id: str) -> Ink:
         """The page's ink, under the lock; old strokes get ids (file rewritten)."""
         path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
+        stamp = _stamp(path)
         try:
             raw = json.loads(read_regular(path).decode("utf-8"))
             ink = _validate_ink(raw)  # same rules as on write, ranges excepted
@@ -1950,6 +2012,9 @@ class Store:
             raise CorruptError("ink file for this page is corrupt") from exc
         if any("id" not in stroke for stroke in raw["strokes"]):
             _atomic_write(path, _dump(ink))
+            stamp = _stamp(path)
+        if stamp is not None:
+            self._inked[(sheet_id, page_id)] = (stamp, bool(ink["strokes"]))
         return ink
 
     def get_ink(self, sheet_id: str, page_id: str) -> InkView:
@@ -1987,9 +2052,14 @@ class Store:
             ink["ops"] = [*ink["ops"], op_id][-MAX_REMEMBERED:]
             if changed:
                 ink["rev"] += 1
-            _atomic_write(self._sheet_dir(sheet_id) / f"{page_id}.ink.json", _dump(ink))
+            path = self._sheet_dir(sheet_id) / f"{page_id}.ink.json"
+            _atomic_write(path, _dump(ink))
+            if (stamp := _stamp(path)) is not None:
+                self._inked[(sheet_id, page_id)] = (stamp, bool(ink["strokes"]))
             if changed:
                 sheet["updated"] = _now()
+                if op["type"] == "add":  # a new answer; a restore brings back an old one
+                    sheet.pop("done", None)
                 self._write_sheet(sheet)
                 forward(op)
                 self._dirty[(sheet_id, page_id)] = None

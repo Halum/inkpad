@@ -589,6 +589,16 @@ class PlacedItems:
                 all_of.lists.update(lists)
         return all_of
 
+    def answered(self) -> set[str]:
+        """The pages that hold an answer of the writer's: a recording or a photo."""
+        return {
+            i["page"]
+            for kind in _TABLE
+            if kind.own
+            for i in self._items(kind)
+            if kind.own.current(self._folder, i["id"])
+        }
+
     def panels(self) -> list[tuple[str, float, float, float, float]]:
         """(page, x, y, width, height) of every panel that hides what is under it."""
         return [
