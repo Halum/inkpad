@@ -154,7 +154,7 @@ button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; s
 .sheet { display: flex; align-items: center; gap: var(--s3); background: #fff; border-radius: var(--radius-lg); padding: var(--s3) var(--s3) var(--s3) var(--s4); }
 .sheet .open { flex: 1; min-height: var(--touch); display: grid; align-content: center; gap: var(--s1); color: inherit; text-decoration: none; min-width: 0; }
 .sheet .name { font-weight: 500; overflow-wrap: anywhere; }
-.sheet .meta { color: var(--muted); font-size: var(--fs-meta); }
+.sheet .meta, .sheet .standing { color: var(--muted); font-size: var(--fs-meta); }
 .sheet .actions { display: flex; gap: var(--s2); flex-shrink: 0; }
 .sheet.folder { border-left: var(--s1) solid var(--accent); }
 .sheet.is-public { background: color-mix(in srgb, var(--accent) 7%, #fff); } /* public: itself or through its folder */
@@ -166,6 +166,12 @@ button.icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; s
 .sheet .grip { flex-shrink: 0; width: var(--touch); height: var(--touch); padding: 0; margin: 0 calc(-1 * var(--s2)) 0 calc(-1 * var(--s2)); border: 0; background: transparent; cursor: grab; touch-action: none; display: grid; place-items: center; }
 .sheet .grip::before { content: ""; width: 14px; height: 22px; background: radial-gradient(circle, var(--muted) 1.6px, transparent 2px) 0 0 / 7px 7.3px; }
 .sheet .grip:hover { background: var(--step); }
+/* A sheet's state (agent ADR 0082): the shape tells it, empty, half full or filled with a check; the colour only helps. */
+.sheet .state { flex-shrink: 0; width: var(--touch); padding: 0; margin: 0 calc(-1 * var(--s2)); border: 0; background: transparent; color: var(--accent); }
+.sheet .state.fresh { color: var(--muted); }
+.sheet .state svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.sheet .state.progress path + path, .sheet .state.done path:first-child { fill: currentColor; }
+.sheet .state.done path + path { stroke: #fff; stroke-width: 2.2; }
 .sheet.dragging { opacity: .4; }
 .sheet.drop-before { box-shadow: 0 -5px 0 -1px var(--accent); }
 .sheet.drop-after { box-shadow: 0 5px 0 -1px var(--accent); }
@@ -176,6 +182,8 @@ body.sorting, body.sorting * { user-select: none; -webkit-user-select: none; cur
 @media (max-width: 560px) {
   .sheet { flex-wrap: wrap; padding: var(--s3) var(--s4) var(--s4); }
   .sheet .open { flex: 1 1 100%; min-height: 0; order: -1; }
+  .sheet .state { order: -2; }
+  .sheet .state + .open { flex-basis: calc(100% - var(--touch) - var(--s4)); } /* beside the circle, on the first line */
   .sheet .actions { flex: 1 1 0; flex-wrap: wrap; } /* the admin's Public switch makes four */
   .sheet .actions button { flex: 1 1 0; }
 }

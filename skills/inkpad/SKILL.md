@@ -1,6 +1,6 @@
 ---
 name: inkpad
-description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), let a word or sentence be heard at a tap (sounds), write red marks (corrections), organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
+description: Operate an Ink Pad server, the handwriting notebook for the iPad. Use to read or check what someone wrote on a sheet, put a worksheet, PDF or image onto the iPad (a new sheet, a folder drop, an instructions sidecar), set a notebook's Ask AI guide, place audio, recorders or cameras on a page and read their transcripts and photos, hide a meaning, tip or answer behind a word (hints), let a word or sentence be heard at a tap (sounds), write red marks (corrections), see which sheets are fresh, in progress or done and mark one done, organize sheets into notebooks (list, create, switch, rename, delete, move sheets and folders between them) and nested folders or share them publicly, rename, add or delete sheets and pages, manage members, restore from the trash, set up a sheet for Ask Claude (instructions.md) or debug a run, trace a vanished stroke (debug logs).
 ---
 
 # Ink Pad (operating it as an agent)
@@ -98,7 +98,7 @@ Write `$SPACE/sheets/<sheetId>/instructions.md` (what each page asks, the answer
 
 ## Find a sheet
 
-`curl -s -b "$JAR" $API/api/sheets` lists the open notebook's sheets at any depth, newest change first (`?notebook=<id>` for another notebook; a sheet the user names may sit in any notebook, so look through each from `GET /api/notebooks`): `{ sheets: [ { id, name, created, updated, pageCount, folder, public } ], order, public: { folders, sheets }, notebook }` (`public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets and folder trees, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit. On the server machine without a session, read `$SPACE/sheets/*/sheet.json` (`name`, `updated`, `pages`, `folder`) instead.
+`curl -s -b "$JAR" $API/api/sheets` lists the open notebook's sheets at any depth, newest change first (`?notebook=<id>` for another notebook; a sheet the user names may sit in any notebook, so look through each from `GET /api/notebooks`): `{ sheets: [ { id, name, created, updated, pageCount, folder, public, state, answeredPages } ], order, public: { folders, sheets }, notebook }` (`state` is `fresh` with no answer on the sheet, `progress` with ink, a recording or a photo on `answeredPages` of its pages, `done` when its member said so; `public` on a row is the sheet's own switch; the `public` section is the admin's shared sheets and folder trees, filled only for other members). `curl -s -b "$JAR" $API/api/sheets/<id>` gives its pages in order (`pages[].id`) and its current marks. Match the sheet the user names by `name` and `updated`; ask when two fit. On the server machine without a session, read `$SPACE/sheets/*/sheet.json` (`name`, `updated`, `pages`, `folder`) instead.
 
 ## Read a page (check work)
 
@@ -226,6 +226,7 @@ To change some pages of a sheet without losing its id, folder, list place or pos
 | Action | Request |
 |---|---|
 | Rename | `PATCH /api/sheets/<id>` body `{"name": "..."}` |
+| Mark done, or take it away | `PUT /api/sheets/<id>/done` body `{"done": true}` (or `false`), only when the user asks: Done is the writer's own word, also after a check. A new answer takes it away; `fresh` and `progress` cannot be set |
 | Add a blank page | `POST /api/sheets/<id>/pages` body `{"after": "<pageId>"}`, or `{}` for the end |
 | Delete a page | `DELETE /api/sheets/<id>/pages/<pageId>` (a sheet keeps at least one page) |
 | Delete a sheet | `DELETE /api/sheets/<id>` |
